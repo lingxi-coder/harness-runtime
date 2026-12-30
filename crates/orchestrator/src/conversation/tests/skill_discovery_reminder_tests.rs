@@ -1,7 +1,6 @@
 use super::*;
-use crate::test_support::{
-    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
-};
+use crate::test_session::InlineRuntime;
+use crate::test_support::{MockApiClient, MockOutputStream};
 use crate::OrchestratorConfig;
 use async_trait::async_trait;
 use lingxi_core::types::ContentBlock;
@@ -9,30 +8,6 @@ use skill::DiscoveredSkill;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tool_api::registry::ToolRegistry;
-
-/// A runtime that actually RUNS the spawned future so the one-shot resolves.
-struct InlineRuntime;
-#[async_trait]
-impl lingxi_core::host::RuntimeSpawner for InlineRuntime {
-    async fn spawn(
-        &self,
-        name: &str,
-        task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-    ) -> Result<lingxi_core::host::BackgroundTaskHandle, lingxi_core::host::RuntimeError> {
-        tokio::spawn(task);
-        Ok(lingxi_core::host::BackgroundTaskHandle {
-            task_name: name.to_string(),
-            task_id: 0,
-        })
-    }
-    async fn sleep(&self, _d: std::time::Duration) {}
-    async fn cancel(
-        &self,
-        _h: &lingxi_core::host::BackgroundTaskHandle,
-    ) -> Result<(), lingxi_core::host::RuntimeError> {
-        Ok(())
-    }
-}
 
 fn skill(name: &str, description: &str) -> DiscoveredSkill {
     DiscoveredSkill {
@@ -44,16 +19,7 @@ fn skill(name: &str, description: &str) -> DiscoveredSkill {
 
 /// Build an orchestrator with NO skill prefetch wired (channel inert).
 fn orch_bare() -> ConversationOrchestrator {
-    ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::with_files(vec![])),
-        PathBuf::from("/work/repo"),
-    )
+    crate::test_session::empty(PathBuf::from("/work/repo"))
 }
 
 /// Build an orchestrator whose skill prefetch resolves to `seed`.
@@ -250,14 +216,11 @@ async fn skill_selector_uses_latest_admitted_source_prompt_without_changing_its_
                 Some("end_turn"),
             ),
         ]));
-        let orch = ConversationOrchestrator::new(
+        let orch = crate::test_session::new(
             OrchestratorConfig::default(),
             api.clone(),
             Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             root.path().to_path_buf(),
         );
         orch.session

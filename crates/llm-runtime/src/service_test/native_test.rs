@@ -49,12 +49,7 @@ fn native_custom_beta_route_requires_a_represented_provider_family() {
 
 #[tokio::test]
 async fn vertex_custom_beta_additions_keep_native_r_s_entries_when_b6_is_true() {
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_VERTEX_BASE_URL",
         "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
@@ -63,7 +58,7 @@ async fn vertex_custom_beta_additions_keep_native_r_s_entries_when_b6_is_true() 
     std::env::set_var("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS", "1");
 
     let model = "claude-sonnet-4-20250514";
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let service = make_adapter_for_protocol_with_transport(
         ProtocolFamily::VertexClaude,
         ProviderId::VertexClaude,
@@ -101,12 +96,7 @@ async fn vertex_custom_beta_additions_keep_native_r_s_entries_when_b6_is_true() 
 
 #[tokio::test]
 async fn bedrock_custom_beta_additions_keep_only_native_r_s_entries_when_b6_is_true() {
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_BEDROCK_BASE_URL",
         "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
@@ -115,16 +105,8 @@ async fn bedrock_custom_beta_additions_keep_only_native_r_s_entries_when_b6_is_t
     std::env::set_var("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS", "1");
 
     let model = "claude-sonnet-4-20250514";
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::BedrockClaude,
-        ProviderId::BedrockClaude,
-        "https://bedrock.example.test",
-        "bedrock",
-        model,
-        transport.clone(),
-    )
-    .with_custom_cli_betas(vec![
+    let transport = FakeTransport::successful();
+    let service = bedrock_adapter(model, transport.clone()).with_custom_cli_betas(vec![
         crate::model::betas::CONTEXT_1M.to_owned(),
         "not-in-native-static-list".to_owned(),
     ]);
@@ -181,12 +163,7 @@ async fn bedrock_custom_beta_additions_keep_only_native_r_s_entries_when_b6_is_t
 
 #[tokio::test]
 async fn native_hq_unknown_400_retires_tbc_only_after_gb_and_jk_are_known_false() {
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_BEDROCK_BASE_URL",
         "CLAUDE_CODE_SIMULATE_PROXY_USAGE",
@@ -207,14 +184,7 @@ async fn native_hq_unknown_400_retires_tbc_only_after_gb_and_jk_are_known_false(
         FakeResponse::Ok(ProviderResponse::json(200, ok_response_json())),
     ]);
     let model = "claude-opus-4-7";
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::BedrockClaude,
-        ProviderId::BedrockClaude,
-        "https://bedrock.example.test",
-        "bedrock",
-        model,
-        transport.clone(),
-    );
+    let service = bedrock_adapter(model, transport.clone());
     let scope = crate::thinking_scope::ThinkingRecoveryScope::default();
     let mut request = LlmRequest::new(model).with_user_text("Hi");
     request.profile = Some("bedrock".into());
@@ -242,12 +212,7 @@ async fn native_hq_unknown_400_retires_tbc_only_after_gb_and_jk_are_known_false(
 
 #[tokio::test]
 async fn native_hq_known_error_keeps_tbc_when_generic_claim_matches() {
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_BEDROCK_BASE_URL",
         "CLAUDE_CODE_SIMULATE_PROXY_USAGE",
@@ -265,14 +230,7 @@ async fn native_hq_known_error_keeps_tbc_when_generic_claim_matches() {
         }),
     ))]);
     let model = "claude-opus-4-7";
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::BedrockClaude,
-        ProviderId::BedrockClaude,
-        "https://bedrock.example.test",
-        "bedrock",
-        model,
-        transport.clone(),
-    );
+    let service = bedrock_adapter(model, transport.clone());
     let scope = crate::thinking_scope::ThinkingRecoveryScope::default();
     let mut request = LlmRequest::new(model).with_user_text("Hi");
     request.profile = Some("bedrock".into());
@@ -301,12 +259,7 @@ async fn native_hq_known_error_keeps_tbc_when_generic_claim_matches() {
 
 #[tokio::test]
 async fn native_hq_n_b_refusal_fallback_target_keeps_tbc() {
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_BEDROCK_BASE_URL",
         "CLAUDE_CODE_SIMULATE_PROXY_USAGE",
@@ -324,14 +277,7 @@ async fn native_hq_n_b_refusal_fallback_target_keeps_tbc() {
             }
         }),
     ))]);
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::BedrockClaude,
-        ProviderId::BedrockClaude,
-        "https://bedrock.example.test",
-        "bedrock",
-        model,
-        transport.clone(),
-    );
+    let service = bedrock_adapter(model, transport.clone());
     let scope = crate::thinking_scope::ThinkingRecoveryScope::default();
     let mut request = LlmRequest::new(model).with_user_text("Hi");
     request.profile = Some("bedrock".into());
@@ -366,14 +312,9 @@ async fn native_hq_n_b_refusal_fallback_target_keeps_tbc() {
 
 #[tokio::test]
 async fn native_tbc_h3_fact_and_final_authentication_share_one_selected_key_snapshot() {
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&["ADAPTER_TEST_KEY"]);
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let service = make_adapter_with_subscriber(transport.clone(), SubscriberState::default());
     let mut request = LlmRequest::new("claude-sonnet-4-20250514").with_user_text("Hi");
     request.profile = Some("anthropic".into());
@@ -523,14 +464,7 @@ async fn ordinary_context_1m_retry_suppresses_bedrock_wire_and_latches_after_suc
         FakeResponse::Ok(ProviderResponse::json(200, ok_response_json())),
     ]);
     let model = "claude-sonnet-4-20250514[1m]";
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::BedrockClaude,
-        ProviderId::BedrockClaude,
-        "https://bedrock.example.test",
-        "bedrock",
-        model,
-        transport.clone(),
-    );
+    let service = bedrock_adapter(model, transport.clone());
     let scope = crate::thinking_scope::ThinkingRecoveryScope::default();
     let model_key = model.encode_utf16().collect::<Vec<_>>();
     let mut request = LlmRequest::new(model).with_user_text("Hi");
@@ -592,14 +526,7 @@ async fn ordinary_context_1m_retry_ignores_custom_body_only_membership() {
         FakeResponse::Ok(ProviderResponse::json(200, ok_response_json())),
     ]);
     let model = "claude-sonnet-4-20250514";
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::BedrockClaude,
-        ProviderId::BedrockClaude,
-        "https://bedrock.example.test",
-        "bedrock",
-        model,
-        transport.clone(),
-    );
+    let service = bedrock_adapter(model, transport.clone());
     let mut request = LlmRequest::new(model).with_user_text("Hi");
     request.profile = Some("bedrock".into());
 
@@ -620,12 +547,7 @@ async fn ordinary_context_1m_retry_ignores_custom_body_only_membership() {
 
 #[tokio::test]
 async fn ordinary_context_1m_default_first_party_refusal_is_terminal_without_latching() {
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_BASE_URL",
         "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL",
@@ -663,12 +585,7 @@ async fn ordinary_context_1m_default_first_party_refusal_is_terminal_without_lat
 
 #[tokio::test]
 async fn foundry_context_1m_retry_does_not_inherit_tbc_from_bedrock() {
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_BASE_URL",
         "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL",
@@ -692,7 +609,7 @@ async fn foundry_context_1m_retry_does_not_inherit_tbc_from_bedrock() {
         transport.clone(),
     );
     let scope = crate::thinking_scope::ThinkingRecoveryScope::default();
-    let bedrock_transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let bedrock_transport = FakeTransport::successful();
     let bedrock = make_adapter_for_protocol_with_transport(
         ProtocolFamily::BedrockClaude,
         ProviderId::BedrockClaude,
@@ -757,12 +674,7 @@ async fn foundry_context_1m_retry_does_not_inherit_tbc_from_bedrock() {
 #[tokio::test]
 async fn ordinary_context_1m_generic_refusal_prefers_tbc_qee_then_retires_only_tbc_for_conversation(
 ) {
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_BASE_URL",
         "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL",
@@ -778,14 +690,7 @@ async fn ordinary_context_1m_generic_refusal_prefers_tbc_qee_then_retires_only_t
         FakeResponse::Ok(ProviderResponse::json(200, ok_response_json())),
     ]);
     let model = "claude-opus-4-7[1m]";
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::BedrockClaude,
-        ProviderId::BedrockClaude,
-        "https://bedrock.example.test",
-        "bedrock",
-        model,
-        transport.clone(),
-    );
+    let service = bedrock_adapter(model, transport.clone());
     let mut request = LlmRequest::new(model).with_user_text("Hi");
     request.profile = Some("bedrock".into());
     let scope = crate::thinking_scope::ThinkingRecoveryScope::default();
@@ -868,12 +773,7 @@ async fn ordinary_context_1m_generic_refusal_prefers_tbc_qee_then_retires_only_t
 
 #[tokio::test]
 async fn late_tbc_refusal_after_context_reset_does_not_poison_fresh_request() {
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_BASE_URL",
         "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL",
@@ -901,14 +801,7 @@ async fn late_tbc_refusal_after_context_reset_does_not_poison_fresh_request() {
         FakeResponse::Ok(ProviderResponse::json(200, ok_response_json())),
     ]);
     let model = "claude-opus-4-7[1m]";
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::BedrockClaude,
-        ProviderId::BedrockClaude,
-        "https://bedrock.example.test",
-        "bedrock",
-        model,
-        transport.clone(),
-    );
+    let service = bedrock_adapter(model, transport.clone());
     let tbc = "thinking-binding-controls-2026-08-01";
     let mut request = LlmRequest::new(model).with_user_text("Pending");
     request.profile = Some("bedrock".into());
@@ -982,7 +875,7 @@ fn keyed_proxy_for_cli_betas(model: &str, transport: Arc<dyn Transport>) -> ApiS
 #[tokio::test]
 async fn anonymous_proxy_does_not_receive_key_only_cli_betas() {
     let model = "claude-sonnet-4-20250514";
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let service = make_adapter_for_protocol_with_transport(
         ProtocolFamily::AnthropicMessages,
         ProviderId::AnthropicFirstParty,
@@ -1000,12 +893,7 @@ async fn anonymous_proxy_does_not_receive_key_only_cli_betas() {
 
 #[tokio::test]
 async fn ordinary_context_1m_generic_refusal_retries_when_tbc_is_absent() {
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_BASE_URL",
         "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL",
@@ -1044,12 +932,7 @@ async fn ordinary_context_1m_generic_refusal_retries_when_tbc_is_absent() {
 
 #[tokio::test]
 async fn ordinary_context_1m_does_not_infer_tbc_admission_from_header_alone() {
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_BASE_URL",
         "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL",
@@ -1099,12 +982,7 @@ async fn ordinary_context_1m_does_not_infer_tbc_admission_from_header_alone() {
 
 #[tokio::test]
 async fn native_tbc_first_party_uses_separate_tf_kxt_and_sl_facts() {
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_BASE_URL",
         "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL",
@@ -1248,12 +1126,7 @@ async fn native_tbc_first_party_uses_separate_tf_kxt_and_sl_facts() {
 
 #[tokio::test]
 async fn native_tbc_uses_each_selected_first_party_profile_endpoint() {
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_BASE_URL",
         "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL",
@@ -1299,7 +1172,7 @@ async fn native_tbc_uses_each_selected_first_party_profile_endpoint() {
         })
         .expect("two first-party routes with the same model"),
     );
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let service = ApiService::new(
         client,
         transport.clone(),
@@ -1352,14 +1225,7 @@ async fn ordinary_context_1m_retry_failure_does_not_commit_session_latch() {
         context_1m_refusal_response("The context-1m-2025-08-07 beta is still not supported"),
     ]);
     let model = "claude-sonnet-4-20250514[1m]";
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::BedrockClaude,
-        ProviderId::BedrockClaude,
-        "https://bedrock.example.test",
-        "bedrock",
-        model,
-        transport.clone(),
-    );
+    let service = bedrock_adapter(model, transport.clone());
     let scope = crate::thinking_scope::ThinkingRecoveryScope::default();
     let key = native_foundry_model_key(&model.encode_utf16().collect::<Vec<_>>());
     let mut request = LlmRequest::new(model).with_user_text("Hi");
@@ -1478,7 +1344,7 @@ async fn model_validation_does_not_resend_context_1m_to_native_first_party() {
 fn build_request_metadata_threaded_when_set() {
     let _g = THINKING_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_thinking_env();
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_request_adapter(transport).with_request_metadata(crate::RequestMetadata {
         user_id: "{\"session_id\":\"s1\"}".to_string(),
     });
@@ -1849,12 +1715,7 @@ async fn main_extra_body_output_config_removes_unsupported_effort() {
 
 #[tokio::test]
 async fn native_structured_output_hun_obeys_typed_disable_gates_and_preserves_extra_format() {
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_BASE_URL",
         "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
@@ -1869,7 +1730,7 @@ async fn native_structured_output_hun_obeys_typed_disable_gates_and_preserves_ex
         "https://api.anthropic.com",
         "native-hun",
         model,
-        FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+        FakeTransport::successful(),
     )
     .with_native_anthropic_endpoint("https://api.anthropic.com");
     let make_schema_request = || {
@@ -2406,7 +2267,7 @@ fn effort_display_requires_the_same_endpoint_as_dispatch() {
         endpoint,
         "native",
         model,
-        FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+        FakeTransport::successful(),
     );
     assert!(adapter
         .effort_command_snapshot(model, None)
@@ -2429,7 +2290,7 @@ async fn headless_admission_preserves_native_effort_context_and_text_display_wit
         "http://configured-anthropic-base.test",
         "native",
         "claude-sonnet-5-5",
-        FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+        FakeTransport::successful(),
     )
     .with_anthropic_client_metadata(
         lingxi_llm_client::providers::anthropic::request_policy::AnthropicClientMetadata::
@@ -2568,7 +2429,7 @@ async fn native_295_per_turn_effort_matches_prepared_first_party_and_foundry_req
             base_url,
             profile_name,
             model,
-            FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+            FakeTransport::successful(),
         )
         .with_interactive_session(false);
         if first_party {
@@ -2714,8 +2575,7 @@ async fn native_295_mctc_model_unsupported_retries_and_latches_only_canonical_mo
 
     // The Native request latch uses We(model), which canonicalizes model
     // family aliases/suffixes before its host-level model-only lookup.
-    let same_model_transport =
-        FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let same_model_transport = FakeTransport::successful();
     let same_model_alias = "claude-opus-4-8-r30-model-unsupported-alias";
     let same_model_service = make_adapter_for_protocol_with_transport(
         ProtocolFamily::AnthropicMessages,
@@ -2746,8 +2606,7 @@ async fn native_295_mctc_model_unsupported_retries_and_latches_only_canonical_mo
         .expect("same canonical model request succeeds");
     assert!(!same_model_transport.seen_headers(0)["anthropic-beta"].contains(mctc));
 
-    let other_model_transport =
-        FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let other_model_transport = FakeTransport::successful();
     let other_model = "claude-sonnet-5-5-r30-distinct-model";
     let other_model_service = make_adapter_for_protocol_with_transport(
         ProtocolFamily::AnthropicMessages,
@@ -2779,7 +2638,7 @@ async fn native_295_mctc_model_unsupported_retries_and_latches_only_canonical_mo
     assert!(other_model_transport.seen_headers(0)["anthropic-beta"].contains(mctc));
 
     // Foundry cannot encode tool-change rows even with explicit host feature gates.
-    let foundry_transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let foundry_transport = FakeTransport::successful();
     let foundry_service = make_adapter_for_protocol_with_transport(
         ProtocolFamily::FoundryClaude,
         ProviderId::OpenAICompatible {
@@ -2842,7 +2701,7 @@ async fn native_295_mctc_and_inline_beta_gates_are_independent_in_main_headers()
         ("native-inline-on", true, true, true, true),
     ] {
         let model = "claude-sonnet-5-5-r62-feature-gate";
-        let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+        let transport = FakeTransport::successful();
         let service = make_adapter_for_protocol_with_transport(
             ProtocolFamily::AnthropicMessages,
             ProviderId::AnthropicFirstParty,
@@ -2910,7 +2769,7 @@ async fn foundry_main_route_excludes_tool_changes_and_inline_tools() {
     let inline_tools = "inline-tools-2026-09-15";
     for (profile, inline_gate) in [("foundry-mctc-only", false), ("foundry-inline-on", true)] {
         let model = "claude-sonnet-5-5-r62-foundry-feature-gate";
-        let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+        let transport = FakeTransport::successful();
         let service = make_adapter_for_protocol_with_transport(
             ProtocolFamily::FoundryClaude,
             ProviderId::OpenAICompatible {
@@ -3321,7 +3180,7 @@ async fn native_295_tty_main_request_projections_match_prepared_host_calls() {
             base_url,
             profile_name,
             model,
-            FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+            FakeTransport::successful(),
         )
         .with_interactive_session(true);
         if first_party {
@@ -3503,7 +3362,7 @@ async fn resumed_system_effort_preserves_text_and_options_on_success() {
     ]);
     let model = "claude-sonnet-5-5";
     let url = "https://api.anthropic.com";
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let service = make_adapter_for_protocol_with_transport(
         ProtocolFamily::AnthropicMessages,
         ProviderId::AnthropicFirstParty,
@@ -3701,7 +3560,7 @@ async fn foundry_effort_from_successful_response_replays_as_history_marker() {
 
 #[test]
 fn main_request_retains_exact_model_source_utf16_units() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let service = make_adapter(transport);
     let source =
         lingxi_core::types::utf16_json::Utf16JsonProjection::parse(r#""model-\ud800""#).unwrap();

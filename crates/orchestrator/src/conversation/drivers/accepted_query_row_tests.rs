@@ -12,10 +12,7 @@ use std::sync::{Arc, Mutex};
 use tool_api::context::ToolUseContext;
 use tool_api::progress::ToolProgressSender;
 use tool_api::registry::ToolRegistry;
-use tool_api::tool_trait::{
-    DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
-    ValidationError,
-};
+use tool_api::tool_trait::{DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError};
 
 #[test]
 fn post_tool_batch_retains_duplicate_and_unmatched_completions_in_arrival_order() {
@@ -69,49 +66,9 @@ impl Tool for ContextCaptureTool {
         "ContextCapture"
     }
 
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<lingxi_core::types::utf16_json::Utf16JsonProjection> =
-            once_cell::sync::Lazy::new(|| {
-                tool_api::tool_trait::generated_builtin_schema(&json!({"type":"object"}))
-            });
-        &SCHEMA
-    }
+    crate::test_tool::schema!({"type": "object"});
 
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        use tool_api::tool_trait::{
-            ToolInputRepairMetadata, ToolInputRepairSchema, ToolInputSchemaProvenance,
-        };
-
-        ToolInputRepairMetadata::Known {
-            schema: ToolInputRepairSchema::Advertised,
-            schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-
-    fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-        true
-    }
-
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-
-    fn is_concurrency_safe(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-
-    fn is_read_only(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-
-    async fn validate_input(
-        &self,
-        _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _: &ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
+    crate::test_tool::metadata!(max_chars = 1024, concurrent = true, read_only = true);
 
     async fn check_permissions(
         &self,
@@ -199,14 +156,9 @@ async fn accepted_assistant_row_is_w1_current_row_but_not_prequery_history() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let mut tool_registry = ToolRegistry::new();
     tool_registry.register_builtin(Arc::new(ContextCaptureTool(calls.clone())));
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(Vec::new())),
+    let orch = crate::test_session::with_tools(
         Arc::new(tool_registry),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         root.path().to_path_buf(),
     )
     .with_hook_registry(Arc::new(tokio::sync::RwLock::new(hook_registry)));
@@ -305,16 +257,7 @@ async fn accepted_assistant_row_is_w1_current_row_but_not_prequery_history() {
 #[tokio::test]
 async fn appended_batched_tool_injection_contributes_query_user_event() {
     let root = tempfile::tempdir().expect("tempdir");
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(Vec::new())),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        root.path().to_path_buf(),
-    );
+    let orch = crate::test_session::empty(root.path().to_path_buf());
     orch.begin_turn_metrics();
 
     crate::turn_loop::append_tool_injected_messages(
@@ -343,45 +286,9 @@ impl Tool for QueryRowTool {
         "QueryRow"
     }
 
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<lingxi_core::types::utf16_json::Utf16JsonProjection> =
-            once_cell::sync::Lazy::new(|| {
-                tool_api::tool_trait::generated_builtin_schema(&json!({"type":"object"}))
-            });
-        &SCHEMA
-    }
+    crate::test_tool::schema!({"type": "object"});
 
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-
-    fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-        true
-    }
-
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-
-    fn is_concurrency_safe(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-
-    fn is_read_only(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-
-    async fn validate_input(
-        &self,
-        _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _: &ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
+    crate::test_tool::metadata!(max_chars = 1024, concurrent = true, read_only = true);
 
     async fn check_permissions(
         &self,
@@ -462,14 +369,11 @@ async fn completed_multirow_query() -> (
     let mut tool_registry = ToolRegistry::new();
     tool_registry.register_builtin(Arc::new(QueryRowTool));
     let output = Arc::new(MockOutputStream::new());
-    let orch = Arc::new(ConversationOrchestrator::new(
+    let orch = Arc::new(crate::test_session::new(
         OrchestratorConfig::default(),
         Arc::new(MockApiClient::new(vec![tool_response, final_response])),
         Arc::new(tool_registry),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         output.clone(),
-        Arc::new(StaticMemoryProvider::empty()),
         root.path().to_path_buf(),
     ));
 
@@ -887,16 +791,7 @@ async fn human_question_with_empty_response_still_gets_one_visible_output_recove
 #[tokio::test]
 async fn human_input_during_notification_rewake_restores_visible_answer_requirement() {
     let root = tempfile::tempdir().unwrap();
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        root.path().to_path_buf(),
-    );
+    let orch = crate::test_session::empty(root.path().to_path_buf());
     let old_user = ConversationMessage::user(MessageId::new(), "original request".into());
     orch.session.lock().await.history.push(old_user.clone());
     let mut state = super::TurnLoopState::new(&orch, old_user.id(), None);

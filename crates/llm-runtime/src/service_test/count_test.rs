@@ -3,16 +3,10 @@ use super::*;
 /// Without unified rate-limit headers the cached info stays `None`.
 #[tokio::test]
 async fn rate_limit_info_none_when_no_unified_headers() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     let _ = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await
         .expect("ok");
 

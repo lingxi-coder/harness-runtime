@@ -1,7 +1,5 @@
 use super::*;
-use crate::test_support::{
-    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
-};
+use crate::test_support::{MockApiClient, MockOutputStream};
 use crate::OrchestratorConfig;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -15,6 +13,28 @@ use tracing_subscriber::prelude::*;
 use tracing_subscriber::Registry;
 
 type SourceJson = lingxi_core::types::utf16_json::Utf16JsonProjection;
+
+fn compacted_summary() -> compaction::IterationCompactionResult {
+    compaction::IterationCompactionResult {
+        messages: vec![ConversationMessage::user(
+            MessageId::new(),
+            "summary".to_string(),
+        )],
+        layers_applied: vec![compaction::CompactionLayer::Autocompact],
+        total_tokens_freed: 1,
+        cache_hit: false,
+        consecutive_failures: 0,
+        was_compacted: true,
+        rapid_refill_breaker_tripped: false,
+        consecutive_rapid_refills: 0,
+        messages_to_preserve: Vec::new(),
+        media_analysis_to_preserve: Vec::new(),
+        compaction_usage: None,
+        compaction_model: None,
+        compaction_profile: None,
+        raw_summary_text: "test summary".into(),
+    }
+}
 
 #[tokio::test]
 async fn native_322_clipped_nested_instruction_requires_full_read_even_after_restore() {
@@ -173,14 +193,11 @@ async fn orch_with_bus(
     context.read_file_state = map.clone();
     let mut tools = ToolRegistry::new();
     tools.register_builtin(Arc::new(tool_file::FileReadTool::new(context)));
-    ConversationOrchestrator::new(
+    crate::test_session::new(
         config,
         Arc::new(MockApiClient::new(vec![])),
         Arc::new(tools),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::with_files(vec![])),
         cwd,
     )
     .with_analytics_bus(bus)
@@ -1110,25 +1127,7 @@ async fn cancelled_compact_keeps_model_visible_read_state_untouched() {
     .await;
     let cancel = tokio_util::sync::CancellationToken::new();
     cancel.cancel();
-    let result = compaction::IterationCompactionResult {
-        messages: vec![ConversationMessage::user(
-            MessageId::new(),
-            "summary".to_string(),
-        )],
-        layers_applied: vec![compaction::CompactionLayer::Autocompact],
-        total_tokens_freed: 1,
-        cache_hit: false,
-        consecutive_failures: 0,
-        was_compacted: true,
-        rapid_refill_breaker_tripped: false,
-        consecutive_rapid_refills: 0,
-        messages_to_preserve: Vec::new(),
-        media_analysis_to_preserve: Vec::new(),
-        compaction_usage: None,
-        compaction_model: None,
-        compaction_profile: None,
-        raw_summary_text: "test summary".into(),
-    };
+    let result = compacted_summary();
 
     let applied = orch
         .apply_post_compact(
@@ -1165,25 +1164,7 @@ async fn apply_post_compact_clears_cached_git_status() {
         probe: None,
         block: Some("stale git status".to_string()),
     });
-    let result = compaction::IterationCompactionResult {
-        messages: vec![ConversationMessage::user(
-            MessageId::new(),
-            "summary".to_string(),
-        )],
-        layers_applied: vec![compaction::CompactionLayer::Autocompact],
-        total_tokens_freed: 1,
-        cache_hit: false,
-        consecutive_failures: 0,
-        was_compacted: true,
-        rapid_refill_breaker_tripped: false,
-        consecutive_rapid_refills: 0,
-        messages_to_preserve: Vec::new(),
-        media_analysis_to_preserve: Vec::new(),
-        compaction_usage: None,
-        compaction_model: None,
-        compaction_profile: None,
-        raw_summary_text: "test summary".into(),
-    };
+    let result = compacted_summary();
 
     let applied = orch
         .apply_post_compact(

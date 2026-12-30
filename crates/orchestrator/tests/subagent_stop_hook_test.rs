@@ -24,68 +24,35 @@
 //! 4. A non-Agent tool never fires `SubagentStop`.
 //! 5. A `SubagentStop` hook that itself fails does NOT break the turn
 //!    (best-effort, like the `PostToolUse`/`WorktreeCreate` arms).
-use llm_runtime::ContentBlock as LlmContentBlock;
+#[path = "common/hook_action.rs"]
+mod hook_action;
+use hook_action::HookAction;
+#[path = "common/hook_turn.rs"]
+mod hook_turn;
+use hook_turn::{orch_with, two_turn_api};
+#[path = "common/builtin_hook.rs"]
+mod builtin_hook;
+use builtin_hook::builtin_hook;
+#[path = "common/unused_host.rs"]
+mod unused_host;
+use unused_host::{UnusedHttp, UnusedRuntime};
+#[path = "common/always_ok.rs"]
+mod always_ok;
+use always_ok::AlwaysOkTool;
 
 use async_trait::async_trait;
-use hooks::definition::{HookDefinition, HookExecutor as DefHookExecutor, HookSource};
 use hooks::events::{HookEvent, HookEventType};
 use hooks::executor::BuiltinHookHandler;
 use hooks::registry::{HookContext, HookRegistry};
 use hooks::response::{HookOutcome, HookResult};
 use hooks::HookExecutorImpl;
-use lingxi_core::host::{HttpError, HttpTransport, RuntimeError, RuntimeSpawner};
-use lingxi_core::types::{HookId, HttpRequest, HttpResponse, ToolUseId};
-use orchestrator::test_support::{
-    mock_message_response, MockApiClient, MockOutputStream, NoOpPermissionGate,
-    StaticMemoryProvider,
-};
-use orchestrator::{ConversationOrchestrator, ConversationOutcome, OrchestratorConfig};
-use permission::result::PermissionMetadata;
-use permission::{PermissionDecisionReason, PermissionResult};
+use lingxi_core::types::ToolUseId;
+use orchestrator::ConversationOutcome;
 use serde_json::json;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use tokio::sync::RwLock;
-use tool_api::progress::ToolProgressSender;
 use tool_api::registry::ToolRegistry;
-use tool_api::tool_trait::{
-    DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
-    ValidationError,
-};
-
-// ---- unused HTTP / Runtime stubs (Builtin hooks never touch them) ----
-struct UnusedHttp;
-#[async_trait]
-impl HttpTransport for UnusedHttp {
-    async fn request(&self, _req: HttpRequest) -> Result<HttpResponse, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-    async fn stream_sse(
-        &self,
-        _req: HttpRequest,
-    ) -> Result<lingxi_core::host::http::SseStream, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-}
-struct UnusedRuntime;
-#[async_trait]
-impl RuntimeSpawner for UnusedRuntime {
-    async fn spawn(
-        &self,
-        _name: &str,
-        _task: Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-    ) -> Result<lingxi_core::host::BackgroundTaskHandle, RuntimeError> {
-        Err(RuntimeError::Internal("unused".into()))
-    }
-    async fn sleep(&self, _d: Duration) {}
-    async fn cancel(
-        &self,
-        _h: &lingxi_core::host::BackgroundTaskHandle,
-    ) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-}
+use tool_api::tool_trait::{ToolCallResult, ToolError};
 
 // ---- Tools ----
 
@@ -102,80 +69,16 @@ struct FakeAgentTool {
 
 static FAKE_AGENT_CHILD_ID: once_cell::sync::Lazy<lingxi_core::types::AgentId> =
     once_cell::sync::Lazy::new(lingxi_core::types::AgentId::new);
-#[async_trait]
-impl Tool for FakeAgentTool {
+impl HookAction for FakeAgentTool {
+    const DESCRIPTION: &'static str = "run a subagent";
+    const READ_ONLY: bool = false;
     fn name(&self) -> &str {
         self.name
     }
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<serde_json::Value> =
-            once_cell::sync::Lazy::new(|| json!({"type": "object"}));
-        static SCHEMA_SOURCE: once_cell::sync::Lazy<
-            lingxi_core::types::utf16_json::Utf16JsonProjection,
-        > = once_cell::sync::Lazy::new(|| tool_api::tool_trait::generated_builtin_schema(&SCHEMA));
-        &SCHEMA_SOURCE
-    }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) -> bool {
-        false
-    }
-    fn is_read_only(&self, _input: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        false
-    }
-    async fn validate_input(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &tool_api::context::ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
-    async fn check_permissions(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &tool_api::context::ToolUseContext,
-    ) -> PermissionResult {
-        PermissionResult::Allow {
-            reason: PermissionDecisionReason::Other {
-                reason: "test".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: PermissionMetadata::default(),
-        }
-    }
-    async fn description(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _opts: &DescriptionOptions,
-    ) -> String {
-        "run a subagent".into()
-    }
-    async fn prompt(
-        &self,
-        _opts: &PromptOptions,
-    ) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
-        String::new().into()
-    }
-    async fn call(
+
+    fn run(
         &self,
         input: lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: tool_api::context::ToolUseContext,
-        _tx: ToolProgressSender,
     ) -> Result<ToolCallResult, ToolError> {
         if self.fail {
             return Err(ToolError::SubagentFailed {
@@ -191,95 +94,6 @@ impl Tool for FakeAgentTool {
                 "result": "done",
                 "agentId": FAKE_AGENT_CHILD_ID.as_uuid().to_string(),
             })),
-            model_content: None,
-            new_messages: vec![],
-            context_modifier: None,
-            is_error: false,
-            subagent_hooks_fired: false,
-            mcp_meta: None,
-        })
-    }
-}
-
-/// A non-Agent tool (different name) that always succeeds.
-struct AlwaysOkTool;
-#[async_trait]
-impl Tool for AlwaysOkTool {
-    fn name(&self) -> &str {
-        "AlwaysOk"
-    }
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<serde_json::Value> =
-            once_cell::sync::Lazy::new(|| json!({"type": "object"}));
-        static SCHEMA_SOURCE: once_cell::sync::Lazy<
-            lingxi_core::types::utf16_json::Utf16JsonProjection,
-        > = once_cell::sync::Lazy::new(|| tool_api::tool_trait::generated_builtin_schema(&SCHEMA));
-        &SCHEMA_SOURCE
-    }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) -> bool {
-        true
-    }
-    fn is_read_only(&self, _input: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    async fn validate_input(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &tool_api::context::ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
-    async fn check_permissions(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &tool_api::context::ToolUseContext,
-    ) -> PermissionResult {
-        PermissionResult::Allow {
-            reason: PermissionDecisionReason::Other {
-                reason: "test".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: PermissionMetadata::default(),
-        }
-    }
-    async fn description(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _opts: &DescriptionOptions,
-    ) -> String {
-        "ok".into()
-    }
-    async fn prompt(
-        &self,
-        _opts: &PromptOptions,
-    ) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
-        String::new().into()
-    }
-    async fn call(
-        &self,
-        _input: lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: tool_api::context::ToolUseContext,
-        _tx: ToolProgressSender,
-    ) -> Result<ToolCallResult, ToolError> {
-        Ok(ToolCallResult {
-            data: tool_api::tool_trait::generated_builtin_result(&json!({ "content": "all good" })),
             model_content: None,
             new_messages: vec![],
             context_modifier: None,
@@ -350,28 +164,6 @@ impl BuiltinHookHandler for FailingStopHook {
     }
 }
 
-fn builtin_hook(handler_id: &str, event_type: HookEventType) -> HookDefinition {
-    HookDefinition {
-        id: HookId::new(),
-        name: handler_id.into(),
-        events: vec![event_type],
-        if_condition: None,
-        executor: DefHookExecutor::Builtin {
-            handler_id: handler_id.into(),
-        },
-        source: HookSource::Settings(lingxi_core::types::SettingsScope::User),
-        blocking: true,
-        timeout: None,
-        priority: 0,
-        once: false,
-        status_message: None,
-        async_rewake: false,
-        async_timeout: None,
-        rewake_message: None,
-        on_failure: None,
-    }
-}
-
 async fn exec_recording(log: Arc<Mutex<Vec<SeenStop>>>) -> Arc<HookExecutorImpl> {
     let registry = Arc::new(RwLock::new(HookRegistry::new()));
     registry.write().await.register(builtin_hook(
@@ -381,52 +173,6 @@ async fn exec_recording(log: Arc<Mutex<Vec<SeenStop>>>) -> Arc<HookExecutorImpl>
     let mut exec = HookExecutorImpl::new(registry, Arc::new(UnusedHttp), Arc::new(UnusedRuntime));
     exec.register_builtin(Arc::new(RecordingHandler { log }));
     Arc::new(exec)
-}
-
-fn orch_with(
-    api: Arc<MockApiClient>,
-    hooks: Arc<HookExecutorImpl>,
-    tools: ToolRegistry,
-) -> ConversationOrchestrator {
-    ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        api,
-        Arc::new(tools),
-        hooks,
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::env::temp_dir(),
-    )
-}
-
-/// Two API turns: turn 1 emits a `tool_use` for `tool_name` with `input`, turn 2 ends.
-fn two_turn_api(
-    tool_use_id: ToolUseId,
-    tool_name: &str,
-    input: serde_json::Value,
-) -> Arc<MockApiClient> {
-    Arc::new(MockApiClient::new(vec![
-        mock_message_response(
-            vec![LlmContentBlock::ToolCall {
-                id: tool_use_id.to_string(),
-                name: tool_name.into(),
-                input: llm_runtime::services::sdk::protocol::JsonPayload::from_generated_value(
-                    &input,
-                )
-                .expect("generated tool input fixture"),
-            }],
-            Some("tool_use"),
-        ),
-        mock_message_response(
-            vec![LlmContentBlock::Text {
-                text: "done".into(),
-                cache_control: None,
-                citations: None,
-            }],
-            Some("end_turn"),
-        ),
-    ]))
 }
 
 #[tokio::test]
@@ -440,10 +186,13 @@ async fn successful_agent_fires_subagent_stop_completed() {
     let log = Arc::new(Mutex::new(Vec::<SeenStop>::new()));
     let hooks = exec_recording(log.clone()).await;
     let mut registry = ToolRegistry::new();
-    registry.register_builtin(Arc::new(FakeAgentTool {
-        name: "Agent",
-        fail: false,
-    }));
+    registry.register_builtin(
+        FakeAgentTool {
+            name: "Agent",
+            fail: false,
+        }
+        .registered(),
+    );
     let orch = orch_with(api, hooks, registry);
 
     let outcome = orch.run_turn("spawn an agent").await.expect("turn ok");
@@ -474,10 +223,13 @@ async fn failed_agent_still_fires_subagent_stop_failed() {
     let log = Arc::new(Mutex::new(Vec::<SeenStop>::new()));
     let hooks = exec_recording(log.clone()).await;
     let mut registry = ToolRegistry::new();
-    registry.register_builtin(Arc::new(FakeAgentTool {
-        name: "Agent",
-        fail: true,
-    }));
+    registry.register_builtin(
+        FakeAgentTool {
+            name: "Agent",
+            fail: true,
+        }
+        .registered(),
+    );
     let orch = orch_with(api, hooks, registry);
 
     let outcome = orch.run_turn("spawn an agent").await.expect("turn ok");
@@ -505,10 +257,13 @@ async fn removed_task_alias_does_not_fire_subagent_stop() {
     let log = Arc::new(Mutex::new(Vec::<SeenStop>::new()));
     let hooks = exec_recording(log.clone()).await;
     let mut registry = ToolRegistry::new();
-    registry.register_builtin(Arc::new(FakeAgentTool {
-        name: "Task",
-        fail: false,
-    }));
+    registry.register_builtin(
+        FakeAgentTool {
+            name: "Task",
+            fail: false,
+        }
+        .registered(),
+    );
     let orch = orch_with(api, hooks, registry);
 
     let outcome = orch.run_turn("spawn a task").await.expect("turn ok");
@@ -528,7 +283,10 @@ async fn non_agent_tool_does_not_fire_subagent_stop() {
     let log = Arc::new(Mutex::new(Vec::<SeenStop>::new()));
     let hooks = exec_recording(log.clone()).await;
     let mut registry = ToolRegistry::new();
-    registry.register_builtin(Arc::new(AlwaysOkTool));
+    registry.register_builtin(Arc::new(AlwaysOkTool {
+        description: "ok",
+        data: json!({"content": "all good"}),
+    }));
     let orch = orch_with(api, hooks, registry);
 
     let outcome = orch.run_turn("do it").await.expect("turn ok");
@@ -562,10 +320,13 @@ async fn failing_subagent_stop_hook_does_not_break_turn() {
     let hooks = Arc::new(exec);
 
     let mut tools = ToolRegistry::new();
-    tools.register_builtin(Arc::new(FakeAgentTool {
-        name: "Agent",
-        fail: false,
-    }));
+    tools.register_builtin(
+        FakeAgentTool {
+            name: "Agent",
+            fail: false,
+        }
+        .registered(),
+    );
     let orch = orch_with(api.clone(), hooks, tools);
 
     let outcome = orch

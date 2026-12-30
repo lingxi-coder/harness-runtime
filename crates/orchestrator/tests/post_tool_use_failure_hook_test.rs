@@ -12,6 +12,13 @@
 //! 2. A tool that SUCCEEDS fires `PostToolUse` (and NOT `PostToolUseFailure`).
 //! 3. A `PostToolUseFailure` hook that itself returns an error outcome does NOT
 //!    break the turn (the loop still reaches `end_turn`).
+#[path = "common/unused_host.rs"]
+mod unused_host;
+use unused_host::{UnusedHttp, UnusedRuntime};
+#[path = "common/always_ok.rs"]
+mod always_ok;
+use always_ok::AlwaysOkTool;
+
 use async_trait::async_trait;
 use hooks::definition::{HookDefinition, HookExecutor as DefHookExecutor, HookSource};
 use hooks::events::{HookEvent, HookEventType};
@@ -19,11 +26,7 @@ use hooks::executor::BuiltinHookHandler;
 use hooks::registry::{HookContext, HookRegistry};
 use hooks::response::{HookOutcome, HookResponse, HookResult};
 use hooks::HookExecutorImpl;
-use lingxi_core::host::{HttpError, HttpTransport, RuntimeError, RuntimeSpawner};
-use lingxi_core::types::{
-    utf16_json::Utf16JsonProjection, ConversationMessage, HookId, HttpRequest, HttpResponse,
-    ToolUseId,
-};
+use lingxi_core::types::{utf16_json::Utf16JsonProjection, ConversationMessage, HookId, ToolUseId};
 use llm_runtime::ContentBlock as LlmContentBlock;
 use orchestrator::test_support::{
     mock_message_response, MockApiClient, MockOutputStream, NoOpPermissionGate,
@@ -33,9 +36,7 @@ use orchestrator::{ConversationOrchestrator, ConversationOutcome, OrchestratorCo
 use permission::result::PermissionMetadata;
 use permission::{PermissionDecisionReason, PermissionResult};
 use serde_json::json;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use tokio::sync::RwLock;
 use tool_api::progress::ToolProgressSender;
 use tool_api::registry::ToolRegistry;
@@ -52,116 +53,7 @@ fn generated_schema() -> &'static Utf16JsonProjection {
     &SCHEMA
 }
 
-// ---- unused HTTP / Runtime stubs (Builtin hooks never touch them) ----
-struct UnusedHttp;
-#[async_trait]
-impl HttpTransport for UnusedHttp {
-    async fn request(&self, _req: HttpRequest) -> Result<HttpResponse, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-    async fn stream_sse(
-        &self,
-        _req: HttpRequest,
-    ) -> Result<lingxi_core::host::http::SseStream, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-}
-struct UnusedRuntime;
-#[async_trait]
-impl RuntimeSpawner for UnusedRuntime {
-    async fn spawn(
-        &self,
-        _name: &str,
-        _task: Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-    ) -> Result<lingxi_core::host::BackgroundTaskHandle, RuntimeError> {
-        Err(RuntimeError::Internal("unused".into()))
-    }
-    async fn sleep(&self, _d: Duration) {}
-    async fn cancel(
-        &self,
-        _h: &lingxi_core::host::BackgroundTaskHandle,
-    ) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-}
-
 // ---- Tools: one that always succeeds, one that always errors ----
-
-/// A no-op tool that ALWAYS succeeds with a fixed payload.
-struct AlwaysOkTool;
-#[async_trait]
-impl Tool for AlwaysOkTool {
-    fn name(&self) -> &str {
-        "AlwaysOk"
-    }
-    fn input_schema(&self) -> &Utf16JsonProjection {
-        generated_schema()
-    }
-    fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-        ToolInputRepairMetadata::Known {
-            schema: ToolInputRepairSchema::Advertised,
-            schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(&self, _input: &Utf16JsonProjection) -> bool {
-        true
-    }
-    fn is_read_only(&self, _input: &Utf16JsonProjection) -> bool {
-        true
-    }
-    async fn validate_input(
-        &self,
-        _input: &Utf16JsonProjection,
-        _ctx: &tool_api::context::ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
-    async fn check_permissions(
-        &self,
-        _input: &Utf16JsonProjection,
-        _ctx: &tool_api::context::ToolUseContext,
-    ) -> PermissionResult {
-        PermissionResult::Allow {
-            reason: PermissionDecisionReason::Other {
-                reason: "test".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: PermissionMetadata::default(),
-        }
-    }
-    async fn description(
-        &self,
-        _input: &Utf16JsonProjection,
-        _opts: &DescriptionOptions,
-    ) -> String {
-        "ok".into()
-    }
-    async fn prompt(
-        &self,
-        _opts: &PromptOptions,
-    ) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
-        String::new().into()
-    }
-    async fn call(
-        &self,
-        _input: Utf16JsonProjection,
-        _ctx: tool_api::context::ToolUseContext,
-        _tx: ToolProgressSender,
-    ) -> Result<ToolCallResult, ToolError> {
-        Ok(ToolCallResult::from_data(
-            Utf16JsonProjection::from_serde_value(&json!({ "content": "all good" }))
-                .expect("generated tool result is valid"),
-        ))
-    }
-}
 
 /// A tool that ALWAYS errors with a fixed message.
 struct AlwaysFailTool;
@@ -478,7 +370,10 @@ async fn succeeded_tool_fires_post_tool_use_not_failure() {
     let log = Arc::new(Mutex::new(Vec::<Seen>::new()));
     let hooks = exec_recording(log.clone()).await;
     let mut registry = ToolRegistry::new();
-    registry.register_builtin(Arc::new(AlwaysOkTool));
+    registry.register_builtin(Arc::new(AlwaysOkTool {
+        description: "ok",
+        data: json!({"content": "all good"}),
+    }));
     let orch = orch_with(api, hooks, registry);
 
     let outcome = orch.run_turn("do it").await.expect("turn ok");

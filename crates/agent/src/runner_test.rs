@@ -13,6 +13,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::mpsc;
 
+type TestStreamResult = Result<
+    futures::stream::BoxStream<'static, Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>>,
+    llm_runtime::LlmError,
+>;
+
 fn projection_matches_json(projection: &Utf16JsonProjection, expected: &serde_json::Value) -> bool {
     Utf16JsonProjection::from_serde_value(expected)
         .is_ok_and(|expected| projection.semantically_eq(&expected))
@@ -254,14 +259,11 @@ fn cumulative_usage_keeps_reasoning_as_output_subset() {
     assert_eq!(total.counts().reasoning_tokens, 12);
 }
 
-#[test]
-fn tool_invocation_carries_native_query_depth_separately_from_spawn_depth() {
-    let mut ctx = fresh_subagent_ctx();
-    ctx.native_query_depth = 7;
-    ctx.depth = 2;
-
-    let invocation = invocation_context_for_tool(
-        &ctx,
+fn test_agent_invocation(
+    ctx: &SubagentContext,
+) -> lingxi_core::host::tool_invoker::SubagentInvocationContext {
+    invocation_context_for_tool(
+        ctx,
         "Agent",
         &ToolUseId::new(),
         MessageId::new(),
@@ -271,7 +273,16 @@ fn tool_invocation_carries_native_query_depth_separately_from_spawn_depth() {
         None,
         &ctx.allowed_tools,
         None,
-    );
+    )
+}
+
+#[test]
+fn tool_invocation_carries_native_query_depth_separately_from_spawn_depth() {
+    let mut ctx = fresh_subagent_ctx();
+    ctx.native_query_depth = 7;
+    ctx.depth = 2;
+
+    let invocation = test_agent_invocation(&ctx);
 
     assert_eq!(invocation.native_query_depth, Some(7));
     assert_eq!(invocation.depth, 2);
@@ -286,18 +297,7 @@ fn native_319_nested_fork_captures_the_dispatching_agents_wire_effort() {
     ] {
         let mut ctx = fresh_subagent_ctx();
         ctx.agent_definition.effort = effort.clone();
-        let invocation = invocation_context_for_tool(
-            &ctx,
-            "Agent",
-            &ToolUseId::new(),
-            MessageId::new(),
-            &[],
-            None,
-            "test-model",
-            None,
-            &ctx.allowed_tools,
-            None,
-        );
+        let invocation = test_agent_invocation(&ctx);
         assert_eq!(
             invocation.fork_context.unwrap().parent_effort,
             effort.as_ref().map(crate::definition::AgentEffort::to_wire)
@@ -316,18 +316,7 @@ async fn native_319_nested_tool_context_separates_session_mode_from_background_p
             lingxi_core::host::session_flags::scope_non_interactive_session(
                 non_interactive,
                 async {
-                    let invocation = invocation_context_for_tool(
-                        &ctx,
-                        "Agent",
-                        &ToolUseId::new(),
-                        MessageId::new(),
-                        &[],
-                        None,
-                        "test-model",
-                        None,
-                        &ctx.allowed_tools,
-                        None,
-                    );
+                    let invocation = test_agent_invocation(&ctx);
                     assert_eq!(invocation.session_interactive, Some(interactive));
                     assert_eq!(invocation.is_non_interactive_session, non_interactive);
                     assert_eq!(invocation.is_async, is_async);
@@ -502,16 +491,7 @@ impl MockSubagentApiClient {
 
 #[async_trait]
 impl crate::api::SubagentApiClient for MockSubagentApiClient {
-    async fn stream(
-        &self,
-        request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
         let request_for_capture = request.clone();
         let _model = request.model.as_str();
         let _system = request.system.as_ref();
@@ -626,16 +606,7 @@ impl crate::api::SubagentApiClient for StreamingMockApiClient {
         Ok(self.refusal_snapshot.lock().unwrap().clone())
     }
 
-    async fn stream(
-        &self,
-        request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
         let request_for_capture = request.clone();
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.models.lock().unwrap().push(request.model);
@@ -676,16 +647,7 @@ struct ToolThenStreamErrorApi;
 
 #[async_trait]
 impl crate::api::SubagentApiClient for ToolThenStreamErrorApi {
-    async fn stream(
-        &self,
-        _request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, _request: crate::api::SubagentApiRequest) -> TestStreamResult {
         let events = vec![
             ev_message_start(),
             llm_runtime::HistoryEvent::ContentBlockStart {
@@ -799,16 +761,7 @@ impl GatedFallbackApiClient {
 
 #[async_trait]
 impl crate::api::SubagentApiClient for GatedFallbackApiClient {
-    async fn stream(
-        &self,
-        request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         self.models.lock().unwrap().push(request.model.clone());
         if call == 0 {
@@ -1990,16 +1943,7 @@ impl crate::api::SubagentApiClient for NearLimitHintApiClient {
         self.near_limit_observations.fetch_add(1, Ordering::SeqCst);
     }
 
-    async fn stream(
-        &self,
-        request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
         let _model = request.model.as_str();
         let _system = request.system.as_ref();
         let mut messages = request.messages;
@@ -2835,9 +2779,7 @@ async fn agent_terminal_paths_await_cleanup_for_the_exact_agent_and_session() {
         let session = lingxi_core::types::SessionId::new();
         ctx.origin_session_id = Some(session);
         let agent = ctx.agent_id;
-        let (_event_tx, event_rx) = mpsc::channel(8);
-        let (out_tx, out_rx) = mpsc::channel(64);
-        run_subagent(ctx, event_rx, out_tx).await;
+        let (_event_tx, out_rx) = run_with_channels(ctx, 64).await;
         assert!(invoker
             .cleanups
             .lock()
@@ -3118,9 +3060,7 @@ async fn transient_input_cleanup_retries_before_completed_publication() {
         Some(invoker.clone()),
         1,
     );
-    let (_event_tx, event_rx) = mpsc::channel(8);
-    let (out_tx, out_rx) = mpsc::channel(64);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_event_tx, out_rx) = run_with_channels(ctx, 64).await;
     let events = drain(out_rx).await;
     assert!(events
         .iter()
@@ -3137,16 +3077,7 @@ struct PendingAfterInputApi {
 }
 #[async_trait]
 impl crate::api::SubagentApiClient for PendingAfterInputApi {
-    async fn stream(
-        &self,
-        request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
         if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
             self.first.stream(request).await
         } else {
@@ -3398,10 +3329,7 @@ async fn server_fallback_updates_only_the_child_route_for_its_next_request() {
     ctx.server_fallback_model_enforcement =
         Some(active_model_enforcement(&["server-selected-model"]));
     let caller_context = ctx.clone();
-    let (_event_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(32);
-
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_event_tx, out_rx) = run_with_channels(ctx, 32).await;
     let events = drain(out_rx).await;
 
     assert_eq!(api.models(), ["primary-model", "server-selected-model"]);
@@ -3444,10 +3372,7 @@ async fn response_without_server_fallback_keeps_child_model_and_profile() {
     ctx.agent_definition.model = AgentModel::Explicit("primary-model".into());
     ctx.model_profile = Some("origin-provider".into());
     ctx.server_fallback_model_enforcement = Some(active_model_enforcement(&["other-model"]));
-    let (_event_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(32);
-
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_event_tx, out_rx) = run_with_channels(ctx, 32).await;
     let events = drain(out_rx).await;
 
     assert_eq!(api.models(), ["primary-model", "primary-model"]);
@@ -3483,10 +3408,7 @@ async fn other_server_fallback_reason_is_not_adopted_by_the_child_query() {
     ctx.agent_definition.model = AgentModel::Explicit("primary-model".into());
     ctx.model_profile = Some("origin-provider".into());
     ctx.server_fallback_model_enforcement = Some(active_model_enforcement(&["other-model"]));
-    let (_event_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(32);
-
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_event_tx, out_rx) = run_with_channels(ctx, 32).await;
     let events = drain(out_rx).await;
 
     assert_eq!(api.models(), ["primary-model", "primary-model"]);
@@ -3521,10 +3443,7 @@ async fn managed_denial_discards_received_fallback_before_tools_or_reply() {
     )];
     ctx.server_fallback_model_enforcement =
         Some(active_model_enforcement(&["allowed-declared-model"]));
-    let (_event_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(32);
-
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_event_tx, out_rx) = run_with_channels(ctx, 32).await;
     let events = drain(out_rx).await;
 
     assert_eq!(api.call_count(), 1);
@@ -3593,10 +3512,7 @@ async fn denied_refusal_fallback_terminates_without_entering_child_cascade() {
     ctx.refusal_fallback_chain = vec!["local-fallback-model".into()];
     ctx.server_fallback_model_enforcement =
         Some(active_model_enforcement(&["allowed-declared-model"]));
-    let (_event_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(32);
-
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_event_tx, out_rx) = run_with_channels(ctx, 32).await;
     let events = drain(out_rx).await;
     let public_events = events
         .iter()
@@ -3636,10 +3552,7 @@ async fn denied_refusal_fallback_uses_the_source_route_snapshot_and_preserves_na
     ctx.agent_definition.model = AgentModel::Explicit(source_model.into());
     ctx.model_profile = Some(profile.into());
     ctx.server_fallback_model_enforcement = Some(active_model_enforcement(&[source_model]));
-    let (_event_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(32);
-
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_event_tx, out_rx) = run_with_channels(ctx, 32).await;
     let events = drain(out_rx).await;
 
     assert_eq!(
@@ -3731,10 +3644,7 @@ async fn streamed_declined_refusal_uses_event_source_profile_and_emits_typed_row
     ctx.agent_definition.model = AgentModel::Explicit(source_model.into());
     ctx.model_profile = Some("request-profile-before-resolution".into());
     ctx.server_fallback_model_enforcement = Some(active_model_enforcement(&[source_model]));
-    let (_event_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(32);
-
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_event_tx, out_rx) = run_with_channels(ctx, 32).await;
     let events = drain(out_rx).await;
 
     assert_eq!(
@@ -3778,10 +3688,7 @@ async fn refusal_snapshot_after_an_accepted_hop_uses_the_current_source_route() 
     ctx.model_profile = Some("origin-provider".into());
     ctx.server_fallback_model_enforcement =
         Some(active_model_enforcement(&["server-selected-model"]));
-    let (_event_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(32);
-
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_event_tx, out_rx) = run_with_channels(ctx, 32).await;
     let events = drain(out_rx).await;
 
     assert_eq!(api.models(), ["primary-model", "server-selected-model"]);
@@ -3841,10 +3748,7 @@ async fn same_request_refusal_decline_uses_the_last_accepted_hop_not_lane_source
         accepted_model,
         accepted_wire_model,
     ]));
-    let (_event_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(32);
-
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_event_tx, out_rx) = run_with_channels(ctx, 32).await;
     let events = drain(out_rx).await;
 
     assert_eq!(
@@ -3943,10 +3847,7 @@ async fn completed_response_fallback_metadata_advances_source_across_hops() {
         accepted_model,
         accepted_wire_model,
     ]));
-    let (_event_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(32);
-
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_event_tx, out_rx) = run_with_channels(ctx, 32).await;
     let events = drain(out_rx).await;
 
     assert_eq!(api.call_count(), 1);
@@ -3986,16 +3887,7 @@ struct CacheTtlProbeClient {
 
 #[async_trait]
 impl crate::api::SubagentApiClient for CacheTtlProbeClient {
-    async fn stream(
-        &self,
-        request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
         let _model = request.model.as_str();
         let _system = request.system.as_ref();
         let _messages = request.messages;
@@ -4105,6 +3997,20 @@ async fn write_result_injects_independent_lsp_diagnostics_before_next_round_trip
         diagnostics_closed.load(Ordering::SeqCst),
         "the agent terminal path must release its workspace diagnostics source"
     );
+}
+
+// Keep the input channel open until the caller has finished inspecting output.
+async fn run_with_channels(
+    ctx: SubagentContext,
+    output_capacity: usize,
+) -> (
+    mpsc::Sender<lingxi_core::Event>,
+    mpsc::Receiver<SubagentEvent>,
+) {
+    let (event_tx, event_rx) = mpsc::channel(8);
+    let (out_tx, out_rx) = mpsc::channel(output_capacity);
+    run_subagent(ctx, event_rx, out_tx).await;
+    (event_tx, out_rx)
 }
 
 /// Drain the `SubagentEvent` receiver into a `Vec`.
@@ -4435,16 +4341,7 @@ struct TimeoutAfterToolApi {
 
 #[async_trait]
 impl crate::api::SubagentApiClient for TimeoutAfterToolApi {
-    async fn stream(
-        &self,
-        request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
         let _model = request.model.as_str();
         let _system = request.system.as_ref();
         let _messages = request.messages;
@@ -4785,16 +4682,7 @@ struct PendingApiClient;
 
 #[async_trait]
 impl crate::api::SubagentApiClient for PendingApiClient {
-    async fn stream(
-        &self,
-        _request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, _request: crate::api::SubagentApiRequest) -> TestStreamResult {
         std::future::pending().await
     }
 }
@@ -4837,9 +4725,7 @@ async fn loop_single_end_turn_completes_with_aggregated_text() {
     let api = MockSubagentApiClient::new(vec![Ok(text_response("final answer", Some("end_turn")))]);
     let ctx = loop_ctx(api.clone(), None, 4);
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     assert_eq!(api.call_count(), 1, "exactly one model round-trip");
@@ -4847,6 +4733,100 @@ async fn loop_single_end_turn_completes_with_aggregated_text() {
     assert_eq!(result.string_at("/text"), Some("final answer"));
     assert_eq!(result.string_at("/stop_reason"), Some("end_turn"));
 }
+
+async fn load_test_mod(
+    name: &str,
+    root: &std::path::Path,
+    module: &std::path::Path,
+) -> Arc<hooks::mods::ModHost> {
+    let host = hooks::mods::ModHost::start(None).await.unwrap();
+    host.load(name, root, module, test_projection(&serde_json::json!({})))
+        .await
+        .unwrap();
+    host
+}
+
+fn test_mod_executor(host: Arc<hooks::mods::ModHost>) -> Arc<hooks::HookExecutorImpl> {
+    let mut registry = hooks::HookRegistry::new();
+    registry.set_mod_host(host);
+    Arc::new(hooks::HookExecutorImpl::new(
+        Arc::new(tokio::sync::RwLock::new(registry)),
+        Arc::new(test_harness::mocks::MockHttpTransport::new()),
+        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
+    ))
+}
+
+async fn wait_for_mod_event(
+    host: &hooks::mods::ModHost,
+    ready: impl Fn(&serde_json::Value) -> bool,
+    message: &str,
+) -> serde_json::Value {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let result = host
+                .dispatch(
+                    "prompt.submit",
+                    test_projection(&serde_json::json!({"text":"probe"})),
+                    |event| async move { Ok(event) },
+                )
+                .await
+                .unwrap();
+            let event: serde_json::Value = serde_json::from_str(
+                result
+                    .get_property("text")
+                    .and_then(|value| value.as_str())
+                    .unwrap(),
+            )
+            .unwrap();
+            if ready(&event) {
+                break event;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect(message)
+}
+
+fn assistant_message_texts(events: &[SubagentEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            SubagentEvent::Message { message, .. } => try_conversation_message_from_projection(
+                message,
+            )
+            .and_then(|message| match message {
+                ConversationMessage::Assistant { content, .. } => Some(
+                    content
+                        .iter()
+                        .filter_map(|block| match block {
+                            ContentBlock::Text { text, .. } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+const TWO_NEXT_CHILD_MOD: &str = r#"let seen;
+export function register(on) {
+  on('turn.step', async function* ($, e, next) {
+    const first = next(e);
+    for await (const _chunk of first) {}
+    const second = next(e);
+    for await (const chunk of second) yield chunk;
+    return await second.result;
+  });
+  on('turn.complete', ($, e, next) => {
+    seen = e;
+    return next(e);
+  });
+  on('prompt.submit', ($, e, next) => next({ ...e, text: JSON.stringify(seen ?? null) }));
+}"#;
 
 #[tokio::test]
 async fn child_turn_complete_mod_covers_answer_error_and_abort() {
@@ -4865,22 +4845,8 @@ export function register(on) {
 }"#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "child-turn-complete",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host.clone());
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    let host = load_test_mod("child-turn-complete", dir.path(), &module).await;
+    let executor = test_mod_executor(host.clone());
     let mut response = text_response("child answer", Some("end_turn"));
     response.usage.counts_mut().input_tokens = 17;
     response.usage.counts_mut().output_tokens = 9;
@@ -4889,38 +4855,17 @@ export function register(on) {
     ctx.hook_executor = Some(executor.clone());
     ctx.hook_cwd = dir.path().to_path_buf();
     let agent_id = ctx.agent_id.to_string();
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     assert_eq!(
         one_completed(&drain(out_rx).await).string_at("/text"),
         Some("child answer")
     );
-    let observed = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            let result = host
-                .dispatch(
-                    "prompt.submit",
-                    test_projection(&serde_json::json!({"text":"probe"})),
-                    |event| async move { Ok(event) },
-                )
-                .await
-                .unwrap();
-            if result.get_property("text").and_then(|value| value.as_str()) != Some("null") {
-                break result;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("child turn.complete dispatches");
-    let event: serde_json::Value = serde_json::from_str(
-        observed
-            .get_property("text")
-            .and_then(|value| value.as_str())
-            .unwrap(),
+    let event = wait_for_mod_event(
+        &host,
+        |event| !event.is_null(),
+        "child turn.complete dispatches",
     )
-    .unwrap();
+    .await;
     assert_eq!(event["agentId"], agent_id);
     assert_eq!(event["answer"], "child answer");
     assert_eq!(event["reason"], "answer");
@@ -4935,38 +4880,17 @@ export function register(on) {
     failing_ctx.hook_executor = Some(executor.clone());
     failing_ctx.hook_cwd = dir.path().to_path_buf();
     let failing_id = failing_ctx.agent_id.to_string();
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(failing_ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(failing_ctx, 16).await;
     assert!(drain(out_rx)
         .await
         .iter()
         .any(|event| matches!(event, SubagentEvent::Failed { .. })));
-    let failed_event = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            let result = host
-                .dispatch(
-                    "prompt.submit",
-                    test_projection(&serde_json::json!({"text":"probe"})),
-                    |event| async move { Ok(event) },
-                )
-                .await
-                .unwrap();
-            let event: serde_json::Value = serde_json::from_str(
-                result
-                    .get_property("text")
-                    .and_then(|value| value.as_str())
-                    .unwrap(),
-            )
-            .unwrap();
-            if event["agentId"] == failing_id {
-                break event;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("failed child dispatches turn.complete");
+    let failed_event = wait_for_mod_event(
+        &host,
+        |event| event["agentId"] == failing_id,
+        "failed child dispatches turn.complete",
+    )
+    .await;
     assert_eq!(failed_event["reason"], "error");
     assert!(failed_event.get("usage").is_none());
     assert_eq!(failed_event["probeCount"], 2);
@@ -4988,31 +4912,12 @@ export function register(on) {
         .await
         .iter()
         .any(|event| matches!(event, SubagentEvent::Killed { .. })));
-    let aborted_event = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            let result = host
-                .dispatch(
-                    "prompt.submit",
-                    test_projection(&serde_json::json!({"text":"probe"})),
-                    |event| async move { Ok(event) },
-                )
-                .await
-                .unwrap();
-            let event: serde_json::Value = serde_json::from_str(
-                result
-                    .get_property("text")
-                    .and_then(|value| value.as_str())
-                    .unwrap(),
-            )
-            .unwrap();
-            if event["agentId"] == abort_id {
-                break event;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("aborted child dispatches turn.complete");
+    let aborted_event = wait_for_mod_event(
+        &host,
+        |event| event["agentId"] == abort_id,
+        "aborted child dispatches turn.complete",
+    )
+    .await;
     assert_eq!(aborted_event["reason"], "aborted");
     assert_eq!(aborted_event["isAborted"], true);
     assert_eq!(aborted_event["probeCount"], 3);
@@ -5028,38 +4933,17 @@ export function register(on) {
     multi_ctx.hook_executor = Some(executor);
     multi_ctx.hook_cwd = dir.path().to_path_buf();
     let multi_id = multi_ctx.agent_id.to_string();
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(multi_ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(multi_ctx, 16).await;
     assert_eq!(
         one_completed(&drain(out_rx).await).string_at("/text"),
         Some("after tool")
     );
-    let multi_event = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            let result = host
-                .dispatch(
-                    "prompt.submit",
-                    test_projection(&serde_json::json!({"text":"probe"})),
-                    |event| async move { Ok(event) },
-                )
-                .await
-                .unwrap();
-            let event: serde_json::Value = serde_json::from_str(
-                result
-                    .get_property("text")
-                    .and_then(|value| value.as_str())
-                    .unwrap(),
-            )
-            .unwrap();
-            if event["agentId"] == multi_id {
-                break event;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("multi-response child dispatches turn.complete");
+    let multi_event = wait_for_mod_event(
+        &host,
+        |event| event["agentId"] == multi_id,
+        "multi-response child dispatches turn.complete",
+    )
+    .await;
     assert_eq!(multi_event["answer"], "after tool");
     assert_eq!(multi_event["usage"]["input_tokens"], 21);
     assert_eq!(multi_event["usage"]["output_tokens"], 11);
@@ -5113,28 +4997,14 @@ async fn child_turn_complete_mod_uses_bound_session_ui() {
 }"#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "child-ui",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
+    let host = load_test_mod("child-ui", dir.path(), &module).await;
     let logs = Arc::new(tokio::sync::Mutex::new(Vec::new()));
     let session: Arc<dyn hooks::mods::ModSessionContext> = Arc::new(ChildSession {
         cwd: dir.path().to_path_buf(),
         logs: logs.clone(),
     });
     host.attach_background_context(Arc::downgrade(&session));
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host);
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    let executor = test_mod_executor(host);
     let api = MockSubagentApiClient::new(vec![Ok(text_response("visible", Some("end_turn")))]);
     let mut ctx = loop_ctx(api, None, 1);
     ctx.hook_executor = Some(executor.clone());
@@ -5146,9 +5016,7 @@ async fn child_turn_complete_mod_uses_bound_session_ui() {
     let child_cwd = dir.path().join("child");
     std::fs::create_dir(&child_cwd).unwrap();
     ctx.cwd = Some(child_cwd.clone());
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     assert_eq!(
         one_completed(&drain(out_rx).await).string_at("/text"),
         Some("visible")
@@ -5283,16 +5151,7 @@ async fn child_turn_step_mod_rewrites_provider_model_and_visible_text() {
     }
     #[async_trait]
     impl crate::api::SubagentApiClient for CapturingApi {
-        async fn stream(
-            &self,
-            request: crate::api::SubagentApiRequest,
-        ) -> Result<
-            futures::stream::BoxStream<
-                'static,
-                Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-            >,
-            llm_runtime::LlmError,
-        > {
+        async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
             use futures::StreamExt;
             self.models.lock().unwrap().push(request.model);
             let mut response = text_response("physical text", Some("end_turn"));
@@ -5329,22 +5188,8 @@ export function register(on) {
 }"#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "child-step",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host.clone());
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    let host = load_test_mod("child-step", dir.path(), &module).await;
+    let executor = test_mod_executor(host.clone());
     let models = Arc::new(Mutex::new(Vec::new()));
     let api = Arc::new(CapturingApi {
         models: models.clone(),
@@ -5373,31 +5218,12 @@ export function register(on) {
         Some("hooked child text")
     );
     assert_eq!(*models.lock().unwrap(), vec!["child-rewrite-model"]);
-    let event = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            let result = host
-                .dispatch(
-                    "prompt.submit",
-                    test_projection(&serde_json::json!({"text":"probe"})),
-                    |event| async move { Ok(event) },
-                )
-                .await
-                .unwrap();
-            let event: serde_json::Value = serde_json::from_str(
-                result
-                    .get_property("text")
-                    .and_then(|value| value.as_str())
-                    .unwrap(),
-            )
-            .unwrap();
-            if !event.is_null() {
-                break event;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("physical usage reaches turn.complete");
+    let event = wait_for_mod_event(
+        &host,
+        |event| !event.is_null(),
+        "physical usage reaches turn.complete",
+    )
+    .await;
     assert_eq!(event["answer"], "hooked child text");
     assert_eq!(event["usage"]["input_tokens"], 11);
     assert_eq!(event["usage"]["output_tokens"], 7);
@@ -5421,22 +5247,8 @@ export function register(on) {
 }"#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "stream-result",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host.clone());
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    let host = load_test_mod("stream-result", dir.path(), &module).await;
+    let executor = test_mod_executor(host.clone());
     let mut response = text_response("streamed child", Some("end_turn"));
     response.usage.counts_mut().input_tokens = 11;
     response.usage.counts_mut().output_tokens = 7;
@@ -5463,31 +5275,12 @@ export function register(on) {
         Some("streamed child")
     );
     assert_eq!(api.call_count(), 1);
-    let result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            let result = host
-                .dispatch(
-                    "prompt.submit",
-                    test_projection(&serde_json::json!({"text":"probe"})),
-                    |event| async move { Ok(event) },
-                )
-                .await
-                .unwrap();
-            let result: serde_json::Value = serde_json::from_str(
-                result
-                    .get_property("text")
-                    .and_then(|value| value.as_str())
-                    .unwrap(),
-            )
-            .unwrap();
-            if !result.is_null() {
-                break result;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("streamed next.result settles");
+    let result = wait_for_mod_event(
+        &host,
+        |result| !result.is_null(),
+        "streamed next.result settles",
+    )
+    .await;
     assert_eq!(result["answer"], "streamed child");
     assert_eq!(result["stopReason"], "end_turn");
     assert_eq!(result["usage"]["input_tokens"], 11);
@@ -5545,16 +5338,7 @@ async fn child_turn_step_managed_policy_rejects_model_rewrite() {
             })
         }
 
-        async fn stream(
-            &self,
-            request: crate::api::SubagentApiRequest,
-        ) -> Result<
-            futures::stream::BoxStream<
-                'static,
-                Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-            >,
-            llm_runtime::LlmError,
-        > {
+        async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
             use futures::StreamExt;
             self.0.lock().unwrap().push(request.model);
             let events = llm_runtime::stream_accumulator::response_to_stream_events(text_response(
@@ -5578,15 +5362,7 @@ async fn child_turn_step_managed_policy_rejects_model_rewrite() {
 }"#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "deny-child-model",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
+    let host = load_test_mod("deny-child-model", dir.path(), &module).await;
     let checked = Arc::new(Mutex::new(Vec::new()));
     let mut registry = hooks::HookRegistry::new();
     registry.attach_mod_model_policy(Arc::new(DenyRewrite {
@@ -5644,59 +5420,20 @@ export function register(on) {
 }"#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "child-synthetic-step",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host.clone());
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    let host = load_test_mod("child-synthetic-step", dir.path(), &module).await;
+    let executor = test_mod_executor(host.clone());
     let api = MockSubagentApiClient::new(vec![]);
     let mut ctx = loop_ctx(api.clone(), None, 1);
     ctx.hook_executor = Some(executor);
     ctx.hook_cwd = dir.path().to_path_buf();
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     assert_eq!(
         one_completed(&drain(out_rx).await).string_at("/text"),
         Some("synthetic child")
     );
     assert_eq!(api.call_count(), 0);
-    let event = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            let result = host
-                .dispatch(
-                    "prompt.submit",
-                    test_projection(&serde_json::json!({"text":"probe"})),
-                    |event| async move { Ok(event) },
-                )
-                .await
-                .unwrap();
-            let event: serde_json::Value = serde_json::from_str(
-                result
-                    .get_property("text")
-                    .and_then(|value| value.as_str())
-                    .unwrap(),
-            )
-            .unwrap();
-            if !event.is_null() {
-                break event;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("synthetic turn completes");
+    let event =
+        wait_for_mod_event(&host, |event| !event.is_null(), "synthetic turn completes").await;
     assert_eq!(event["answer"], "synthetic child");
     assert!(event.get("usage").is_none(), "event: {event}");
 }
@@ -5717,22 +5454,8 @@ async fn child_turn_step_keeps_synthetic_and_physical_responses_in_one_step() {
 }"#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "child-two-records",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host);
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    let host = load_test_mod("child-two-records", dir.path(), &module).await;
+    let executor = test_mod_executor(host);
     let api =
         MockSubagentApiClient::new(vec![Ok(text_response("physical second", Some("end_turn")))]);
     let mut ctx = loop_ctx(api.clone(), None, 1);
@@ -5748,27 +5471,7 @@ async fn child_turn_step_keeps_synthetic_and_physical_responses_in_one_step() {
     .expect("child Mod stream completes");
     assert_eq!(api.call_count(), 1);
     let events = drain(out_rx).await;
-    let assistant_texts: Vec<String> = events
-        .iter()
-        .filter_map(|event| match event {
-            SubagentEvent::Message { message, .. } => try_conversation_message_from_projection(
-                message,
-            )
-            .and_then(|message| match message {
-                ConversationMessage::Assistant { content, .. } => Some(
-                    content
-                        .iter()
-                        .filter_map(|block| match block {
-                            ContentBlock::Text { text, .. } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect(),
-                ),
-                _ => None,
-            }),
-            _ => None,
-        })
-        .collect();
+    let assistant_texts = assistant_message_texts(&events);
     assert_eq!(assistant_texts.len(), 2, "{events:?}");
     assert!(assistant_texts[0].contains("synthetic first"));
     assert!(assistant_texts[1].contains("physical second"));
@@ -5796,22 +5499,8 @@ async fn child_turn_step_drains_tool_before_later_response() {
 }"#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "child-tool-then-answer",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host);
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    let host = load_test_mod("child-tool-then-answer", dir.path(), &module).await;
+    let executor = test_mod_executor(host);
     let api = MockSubagentApiClient::new(vec![Ok(text_response(
         "after child tool",
         Some("end_turn"),
@@ -5894,22 +5583,8 @@ async fn child_turn_step_two_visible_next_calls_share_one_turn_index() {
 }"#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "child-two-visible-next",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host);
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    let host = load_test_mod("child-two-visible-next", dir.path(), &module).await;
+    let executor = test_mod_executor(host);
     let mut first = text_response("first physical", Some("end_turn"));
     first.usage.counts_mut().output_tokens = 3;
     let mut second = text_response("second physical", Some("end_turn"));
@@ -5928,27 +5603,7 @@ async fn child_turn_step_two_visible_next_calls_share_one_turn_index() {
     .expect("two visible child responses complete");
     assert_eq!(api.call_count(), 2);
     let events = drain(out_rx).await;
-    let texts: Vec<String> = events
-        .iter()
-        .filter_map(|event| match event {
-            SubagentEvent::Message { message, .. } => try_conversation_message_from_projection(
-                message,
-            )
-            .and_then(|message| match message {
-                ConversationMessage::Assistant { content, .. } => Some(
-                    content
-                        .iter()
-                        .filter_map(|block| match block {
-                            ContentBlock::Text { text, .. } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect(),
-                ),
-                _ => None,
-            }),
-            _ => None,
-        })
-        .collect();
+    let texts = assistant_message_texts(&events);
     assert_eq!(texts, ["first physical", "second physical"]);
     assert_eq!(
         one_completed(&events).string_at("/text"),
@@ -6009,41 +5664,9 @@ async fn child_turn_step_two_visible_next_calls_share_one_turn_index() {
 async fn child_turn_step_multiple_next_calls_meter_all_physical_responses() {
     let dir = tempfile::tempdir().unwrap();
     let module = dir.path().join("child-multiple-next.js");
-    std::fs::write(
-        &module,
-        r#"let seen;
-export function register(on) {
-  on('turn.step', async function* ($, e, next) {
-    const first = next(e);
-    for await (const _chunk of first) {}
-    const second = next(e);
-    for await (const chunk of second) yield chunk;
-    return await second.result;
-  });
-  on('turn.complete', ($, e, next) => {
-    seen = e;
-    return next(e);
-  });
-  on('prompt.submit', ($, e, next) => next({ ...e, text: JSON.stringify(seen ?? null) }));
-}"#,
-    )
-    .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "child-multiple-next",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host.clone());
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    std::fs::write(&module, TWO_NEXT_CHILD_MOD).unwrap();
+    let host = load_test_mod("child-multiple-next", dir.path(), &module).await;
+    let executor = test_mod_executor(host.clone());
     let mut first = text_response("hidden first", Some("end_turn"));
     first.usage.counts_mut().input_tokens = 11;
     first.usage.counts_mut().output_tokens = 7;
@@ -6054,9 +5677,7 @@ export function register(on) {
     let mut ctx = loop_ctx(api.clone(), None, 1);
     ctx.hook_executor = Some(executor);
     ctx.hook_cwd = dir.path().to_path_buf();
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     assert_eq!(api.call_count(), 2);
     let events = drain(out_rx).await;
     assert_eq!(
@@ -6074,31 +5695,8 @@ export function register(on) {
         .unwrap();
     assert_eq!(completed_usage.input_tokens, 24);
     assert_eq!(completed_usage.output_tokens, 12);
-    let event = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            let result = host
-                .dispatch(
-                    "prompt.submit",
-                    test_projection(&serde_json::json!({"text":"probe"})),
-                    |event| async move { Ok(event) },
-                )
-                .await
-                .unwrap();
-            let event: serde_json::Value = serde_json::from_str(
-                result
-                    .get_property("text")
-                    .and_then(|value| value.as_str())
-                    .unwrap(),
-            )
-            .unwrap();
-            if !event.is_null() {
-                break event;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("multi-next turn completes");
+    let event =
+        wait_for_mod_event(&host, |event| !event.is_null(), "multi-next turn completes").await;
     assert_eq!(event["answer"], "visible second");
     assert_eq!(event["usage"]["input_tokens"], 24);
     assert_eq!(event["usage"]["output_tokens"], 12);
@@ -6113,16 +5711,7 @@ async fn child_turn_step_cancel_after_paid_next_keeps_usage() {
     }
     #[async_trait]
     impl crate::api::SubagentApiClient for FirstThenPending {
-        async fn stream(
-            &self,
-            _request: crate::api::SubagentApiRequest,
-        ) -> Result<
-            futures::stream::BoxStream<
-                'static,
-                Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-            >,
-            llm_runtime::LlmError,
-        > {
+        async fn stream(&self, _request: crate::api::SubagentApiRequest) -> TestStreamResult {
             use futures::StreamExt;
             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 let events =
@@ -6135,41 +5724,9 @@ async fn child_turn_step_cancel_after_paid_next_keeps_usage() {
     }
     let dir = tempfile::tempdir().unwrap();
     let module = dir.path().join("child-cancel-step.js");
-    std::fs::write(
-        &module,
-        r#"let seen;
-export function register(on) {
-  on('turn.step', async function* ($, e, next) {
-    const first = next(e);
-    for await (const _chunk of first) {}
-    const second = next(e);
-    for await (const chunk of second) yield chunk;
-    return await second.result;
-  });
-  on('turn.complete', ($, e, next) => {
-    seen = e;
-    return next(e);
-  });
-  on('prompt.submit', ($, e, next) => next({ ...e, text: JSON.stringify(seen ?? null) }));
-}"#,
-    )
-    .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "child-cancel-step",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host.clone());
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    std::fs::write(&module, TWO_NEXT_CHILD_MOD).unwrap();
+    let host = load_test_mod("child-cancel-step", dir.path(), &module).await;
+    let executor = test_mod_executor(host.clone());
     let mut first = text_response("paid first", Some("end_turn"));
     first.usage.counts_mut().input_tokens = 11;
     first.usage.counts_mut().output_tokens = 7;
@@ -6204,31 +5761,12 @@ export function register(on) {
         .iter()
         .any(|event| matches!(event, SubagentEvent::Killed { .. })));
     assert_eq!(api.calls.load(Ordering::SeqCst), 2);
-    let event = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            let result = host
-                .dispatch(
-                    "prompt.submit",
-                    test_projection(&serde_json::json!({"text":"probe"})),
-                    |event| async move { Ok(event) },
-                )
-                .await
-                .unwrap();
-            let event: serde_json::Value = serde_json::from_str(
-                result
-                    .get_property("text")
-                    .and_then(|value| value.as_str())
-                    .unwrap(),
-            )
-            .unwrap();
-            if !event.is_null() {
-                break event;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("cancelled child turn completes");
+    let event = wait_for_mod_event(
+        &host,
+        |event| !event.is_null(),
+        "cancelled child turn completes",
+    )
+    .await;
     assert_eq!(event["reason"], "aborted");
     assert_eq!(event["usage"]["input_tokens"], 11);
     assert_eq!(event["usage"]["output_tokens"], 7);
@@ -6248,52 +5786,16 @@ async fn child_turn_step_failure_before_next_runs_original_request() {
 }"#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "child-fallback-step",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host);
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    let host = load_test_mod("child-fallback-step", dir.path(), &module).await;
+    let executor = test_mod_executor(host);
     let api = MockSubagentApiClient::new(vec![Ok(text_response("fallback", Some("end_turn")))]);
     let mut ctx = loop_ctx(api.clone(), None, 1);
     ctx.hook_executor = Some(executor);
     ctx.hook_cwd = dir.path().to_path_buf();
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let events = drain(out_rx).await;
     assert_eq!(one_completed(&events).string_at("/text"), Some("fallback"));
-    let texts: Vec<String> = events
-        .iter()
-        .filter_map(|event| match event {
-            SubagentEvent::Message { message, .. } => try_conversation_message_from_projection(
-                message,
-            )
-            .and_then(|message| match message {
-                ConversationMessage::Assistant { content, .. } => Some(
-                    content
-                        .iter()
-                        .filter_map(|block| match block {
-                            ContentBlock::Text { text, .. } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect(),
-                ),
-                _ => None,
-            }),
-            _ => None,
-        })
-        .collect();
+    let texts = assistant_message_texts(&events);
     assert_eq!(
         texts,
         ["fallback"],
@@ -6322,9 +5824,7 @@ async fn fusion_panel_tools_receive_the_trusted_deterministic_policy() {
     let mut ctx = loop_ctx(api, Some(invoker.clone()), 3);
     ctx.agent_definition.agent_type = lingxi_core::host::FUSION_PANEL_TYPE.to_string();
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     drop(drain(out_rx).await);
 
     assert_eq!(
@@ -6340,9 +5840,7 @@ async fn loop_completed_result_carries_claude_content_array() {
     // blocks (one per text block), not only the joined `text` string.
     let api = MockSubagentApiClient::new(vec![Ok(text_response("final answer", Some("end_turn")))]);
     let ctx = loop_ctx(api.clone(), None, 4);
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
     let result = one_completed(&evs);
     let content = result.get_property("content").expect("content array");
@@ -6380,9 +5878,7 @@ async fn loop_g2_backward_scan_recovers_text_from_earlier_turn() {
     ]);
     let invoker = CountingInvoker::new();
     let ctx = loop_ctx(api.clone(), Some(invoker.clone()), 4);
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
     let result = one_completed(&evs);
     // The final turn was tool-only; the backward scan recovered turn 1's text.
@@ -6425,9 +5921,7 @@ async fn schema_forces_structured_output_and_returns_the_tool_input() {
     let invoker = CountingInvoker::new();
     let mut ctx = loop_ctx(api, Some(invoker.clone()), 4);
     ctx.schema = Some(r#"{"type":"object"}"#.to_string());
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
     // The Completed result IS the captured StructuredOutput tool input.
     assert!(projection_matches_json(&one_completed(&evs), &structured));
@@ -6441,10 +5935,7 @@ async fn structured_output_schema_setup_failure_precedes_provider_request() {
     ctx.structured_output_validator = Some(failing_structured_output_validator(
         "scripted schema setup failure",
     ));
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
 
     let events = drain(out_rx).await;
     assert_eq!(api.call_count(), 0, "schema setup fails before any query");
@@ -6481,9 +5972,7 @@ async fn schema_invalid_output_retried_then_captured() {
     ctx.structured_output_validator = Some(scripted_structured_output_validator([
         invalid_structured_output("type mismatch"),
     ]));
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
     assert!(
         projection_matches_json(&one_completed(&evs), &valid),
@@ -6535,9 +6024,7 @@ async fn schema_rejected_attempt_is_not_surfaced_beside_its_retry() {
     ctx.structured_output_validator = Some(scripted_structured_output_validator([
         invalid_structured_output("type mismatch"),
     ]));
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     // Exactly one terminal Completed (one_completed asserts uniqueness) whose
@@ -6618,9 +6105,7 @@ async fn schema_no_call_nudges_twice_then_aborts() {
     let api2 = api.clone();
     let mut ctx = loop_ctx(api, Some(invoker), 10);
     ctx.schema = Some(r#"{"type":"object"}"#.to_string());
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
     let err = evs
         .iter()
@@ -6665,15 +6150,7 @@ impl StructuredOutputModeCapturingApiClient {
         self.messages_seen.lock().unwrap().clone()
     }
 
-    fn next_stream(
-        &self,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    fn next_stream(&self) -> TestStreamResult {
         use futures::StreamExt;
         let resp = self
             .responses
@@ -6688,16 +6165,7 @@ impl StructuredOutputModeCapturingApiClient {
 
 #[async_trait]
 impl crate::api::SubagentApiClient for StructuredOutputModeCapturingApiClient {
-    async fn stream(
-        &self,
-        request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
         self.forced_calls
             .lock()
             .unwrap()
@@ -6737,9 +6205,7 @@ async fn when_done_uses_auto_tool_choice_until_the_last_turn() {
     let mut ctx = loop_ctx(api.clone(), Some(invoker.clone()), 3);
     ctx.schema = Some(r#"{"type":"object"}"#.to_string());
     ctx.structured_output_mode = lingxi_core::host::subagent_spawn::StructuredOutputMode::WhenDone;
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
     assert!(
         projection_matches_json(&one_completed(&evs), &structured),
@@ -6791,9 +6257,7 @@ async fn when_done_forces_the_last_turn_even_with_other_tools_still_advertised()
         source_tool("Read", "", serde_json::json!({"type": "object"})),
         source_tool("Grep", "", serde_json::json!({"type": "object"})),
     ];
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
     assert!(
         projection_matches_json(&one_completed(&evs), &structured),
@@ -6830,9 +6294,7 @@ async fn when_done_forces_after_two_consecutive_idle_turns() {
     let mut ctx = loop_ctx(api.clone(), Some(CountingInvoker::new()), 5);
     ctx.schema = Some(r#"{"type":"object"}"#.to_string());
     ctx.structured_output_mode = lingxi_core::host::subagent_spawn::StructuredOutputMode::WhenDone;
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
     assert!(
         projection_matches_json(&one_completed(&evs), &structured),
@@ -6866,9 +6328,7 @@ async fn when_done_idle_turn_appends_a_user_message_before_looping_back() {
     let mut ctx = loop_ctx(api.clone(), Some(CountingInvoker::new()), 5);
     ctx.schema = Some(r#"{"type":"object"}"#.to_string());
     ctx.structured_output_mode = lingxi_core::host::subagent_spawn::StructuredOutputMode::WhenDone;
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
     assert!(
         projection_matches_json(&one_completed(&evs), &structured),
@@ -6905,9 +6365,7 @@ async fn forced_mode_forces_every_turn_including_the_first() {
     // set explicitly here so the test documents the invariant rather than
     // relying on the struct's field order.
     ctx.structured_output_mode = lingxi_core::host::subagent_spawn::StructuredOutputMode::Forced;
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
     assert!(projection_matches_json(&one_completed(&evs), &structured));
     assert_eq!(api.forced_calls(), vec![true]);
@@ -6965,13 +6423,7 @@ impl RecordingForceApiClient {
         &self,
         messages: Vec<ConversationMessage>,
         forced_tool: Option<&str>,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    ) -> TestStreamResult {
         use futures::StreamExt;
         self.forced_tools
             .lock()
@@ -6986,16 +6438,7 @@ impl RecordingForceApiClient {
 
 #[async_trait]
 impl crate::api::SubagentApiClient for RecordingForceApiClient {
-    async fn stream(
-        &self,
-        request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
         self.record_and_stream(request.messages, request.forced_tool.as_deref())
     }
 }
@@ -7039,9 +6482,7 @@ async fn schema_with_other_tools_never_pins_tool_choice_even_after_a_nudge() {
         r#"{"type":"object","required":["answer"],"properties":{"answer":{"type":"integer"}}}"#
             .to_string(),
     );
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     // (d) unchanged capture + schema validation.
@@ -7103,9 +6544,7 @@ async fn schema_only_tool_in_registry_forces_from_round_one() {
         r#"{"type":"object","required":["answer"],"properties":{"answer":{"type":"integer"}}}"#
             .to_string(),
     );
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     assert!(
@@ -7147,9 +6586,7 @@ async fn schema_run_exhausting_max_turns_fails_instead_of_completing_off_schema(
         r#"{"type":"object","required":["answer"],"properties":{"answer":{"type":"integer"}}}"#
             .to_string(),
     );
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     // The precondition this test exists for: the run really did burn all 3
@@ -7229,9 +6666,7 @@ async fn loop_g1_completed_carries_final_turn_usage_and_tool_count() {
     ]);
     let invoker = CountingInvoker::new();
     let ctx = loop_ctx(api.clone(), Some(invoker.clone()), 4);
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
     let (usage, tool_count) = evs
         .iter()
@@ -7305,9 +6740,7 @@ async fn loop_completed_cumulative_usage_sums_turns_and_reports_real_uncapped_ou
         ConversationMessage::user(MessageId::new(), "keep-me".into()),
         ConversationMessage::user(MessageId::new(), "x".repeat(200)),
     ];
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
     let (usage, cumulative) = evs
         .iter()
@@ -7390,16 +6823,7 @@ impl OptsOnlyCapturingApiClient {
         self.opts_seen.lock().unwrap().clone()
     }
 
-    fn record_and_stream(
-        &self,
-        opts: crate::api::SubagentApiCallOpts,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    fn record_and_stream(&self, opts: crate::api::SubagentApiCallOpts) -> TestStreamResult {
         use futures::StreamExt;
         self.opts_seen.lock().unwrap().push(opts);
         let resp = self
@@ -7415,16 +6839,7 @@ impl OptsOnlyCapturingApiClient {
 
 #[async_trait]
 impl crate::api::SubagentApiClient for OptsOnlyCapturingApiClient {
-    async fn stream(
-        &self,
-        request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
         self.record_and_stream(request.opts)
     }
 }
@@ -7442,9 +6857,7 @@ async fn registered_panel_rounds_derive_fresh_calls_and_preserve_registration() 
         .context(lingxi_core::host::ModelAttemptStage::Panel, Some(2))
         .unwrap();
     ctx.model_attempt = Some(original.clone());
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     assert!(drain(out_rx)
         .await
         .iter()
@@ -7479,9 +6892,7 @@ async fn workflow_watchdog_wrapper_threads_opts_to_the_inner_client() {
     let mut ctx = loop_ctx(wrapped, Some(invoker.clone()), 4);
     ctx.max_output_tokens_per_turn = Some(4096);
     ctx.query_source_label = Some("fusion_panel".to_string());
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
     assert!(
         evs.iter()
@@ -7521,9 +6932,7 @@ async fn loop_consumes_streaming_seam_end_to_end() {
     let invoker = CountingInvoker::new();
     let ctx = loop_ctx(api.clone(), Some(invoker.clone()), 4);
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     assert_eq!(api.call_count(), 2, "two streamed round-trips");
@@ -7544,9 +6953,7 @@ async fn synchronous_child_dispatch_preserves_scheduled_headless_session_mode() 
     ctx.is_async = false;
     ctx.session_interactive = Some(false);
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let _ = drain(out_rx).await;
 
     assert_eq!(
@@ -7570,9 +6977,7 @@ async fn loop_advertises_context_tool_schemas_to_the_seam() {
     let expected_tools = llm_runtime::convert::to_tool_declarations(schemas.clone()).unwrap();
     ctx.tool_schemas = schemas;
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let _ = drain(out_rx).await;
 
     assert_eq!(
@@ -7609,9 +7014,7 @@ async fn schema_replaces_inherited_structured_output_tool() {
     });
     ctx.schema = Some(stage_schema.to_string());
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let _ = drain(out_rx).await;
 
     let tools = api.last_tools();
@@ -7651,9 +7054,7 @@ async fn loop_streaming_protocol_error_surfaces_failed() {
     let api = StreamingMockApiClient::new(vec![truncated]);
     let ctx = loop_ctx(api.clone(), None, 4);
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     let failed = evs.iter().find_map(|e| match e {
@@ -7677,9 +7078,7 @@ async fn loop_refuses_tool_outside_allowed_list_without_dispatching() {
     let mut ctx = loop_ctx(api.clone(), Some(invoker.clone()), 4);
     ctx.allowed_tools = vec!["Bash".to_string()];
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     assert_eq!(
@@ -7759,9 +7158,7 @@ async fn memory_358_disabled_read_matches_worker_result_without_dispatch() {
             tool_error_content(&ctx, "Read", &missing).string_at(""),
             Some(expected)
         );
-        let (_tx, event_rx) = mpsc::channel(8);
-        let (out_tx, out_rx) = mpsc::channel(32);
-        run_subagent(ctx, event_rx, out_tx).await;
+        let (_tx, out_rx) = run_with_channels(ctx, 32).await;
         one_completed(&drain(out_rx).await);
         assert_eq!(invoker.call_count(), 0);
         let calls = api.physical_calls();
@@ -7848,9 +7245,7 @@ async fn loop_nke_tool_refusal_includes_companion_note() {
         let mut ctx = loop_ctx(api.clone(), Some(invoker.clone()), 4);
         ctx.allowed_tools = vec!["Read".to_string()];
 
-        let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-        let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-        run_subagent(ctx, event_rx, out_tx).await;
+        let (_tx, out_rx) = run_with_channels(ctx, 16).await;
         let evs = drain(out_rx).await;
 
         let refusal_text = evs.iter().find_map(|e| {
@@ -7903,9 +7298,7 @@ async fn loop_non_nke_tool_refusal_has_no_companion_note() {
     let mut ctx = loop_ctx(api.clone(), Some(invoker.clone()), 4);
     ctx.allowed_tools = vec!["Read".to_string()];
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     let companion_note_absent = evs.iter().all(|e| {
@@ -7941,9 +7334,7 @@ async fn loop_allows_tool_in_allowed_list() {
     let mut ctx = loop_ctx(api.clone(), Some(invoker.clone()), 4);
     ctx.allowed_tools = vec!["Read".to_string()];
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let _ = drain(out_rx).await;
 
     assert_eq!(
@@ -7969,9 +7360,7 @@ async fn loop_budget_exhausted_stops_before_any_round_trip() {
     token.started();
     ctx.agent_spawn_token = Some(token);
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
     assert_eq!(statistics.snapshot().killed.system, 1);
     assert_eq!(statistics.snapshot().failed, 0);
@@ -8011,9 +7400,7 @@ async fn loop_budget_ok_does_not_interfere_with_completion() {
     let mut ctx = loop_ctx(api.clone(), None, 4);
     ctx.budget = Some(Arc::new(MockBudget { exceeded: false }));
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     assert_eq!(api.call_count(), 1, "exactly one model round-trip");
@@ -8034,9 +7421,7 @@ async fn loop_tool_use_then_end_turn_invokes_tool_and_runs_two_turns() {
     let invoker = CountingInvoker::new();
     let ctx = loop_ctx(api.clone(), Some(invoker.clone()), 4);
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     assert_eq!(api.call_count(), 2, "two model round-trips");
@@ -8058,9 +7443,7 @@ async fn permission_abort_fails_subagent_without_recoverable_tool_result() {
     ]);
     let ctx = loop_ctx(api.clone(), Some(Arc::new(AbortInvoker)), 4);
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let events = drain(out_rx).await;
 
     assert_eq!(api.call_count(), 1, "the abort must stop the model loop");
@@ -8092,9 +7475,7 @@ async fn loop_end_turn_with_tool_use_still_dispatches_then_completes() {
     let invoker = CountingInvoker::new();
     let ctx = loop_ctx(api.clone(), Some(invoker.clone()), 4);
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     assert_eq!(
@@ -8121,9 +7502,7 @@ async fn loop_truncated_tool_use_terminates_instead_of_looping() {
     let invoker = CountingInvoker::new();
     let ctx = loop_ctx(api.clone(), Some(invoker.clone()), 4);
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     assert_eq!(
@@ -8176,9 +7555,7 @@ async fn memory_forks_settle_provider_400_as_an_assistant_error_only() {
             task_deliveries: Default::default(),
             model_source: None,
         }));
-        let (_tx, event_rx) = mpsc::channel(8);
-        let (out_tx, out_rx) = mpsc::channel(16);
-        run_subagent(ctx, event_rx, out_tx).await;
+        let (_tx, out_rx) = run_with_channels(ctx, 16).await;
         let events = drain(out_rx).await;
         if settled {
             let result = one_completed(&events);
@@ -8202,9 +7579,7 @@ async fn loop_api_error_surfaces_failed() {
     })]);
     let ctx = loop_ctx(api.clone(), None, 4);
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     let failed = evs.iter().find_map(|e| match e {
@@ -8232,9 +7607,7 @@ async fn loop_api_error_persists_seed_and_terminal_reason() {
     )];
     let agent_id = ctx.agent_id;
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let _ = drain(out_rx).await;
 
     let path = dir.path().join(format!("agent-{agent_id}.jsonl"));
@@ -8264,9 +7637,7 @@ async fn loop_tool_use_without_invoker_fails() {
     let api = MockSubagentApiClient::new(vec![Ok(tool_use_response("Read", Some("tool_use")))]);
     let ctx = loop_ctx(api.clone(), None, 4);
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     let failed = evs.iter().find_map(|e| match e {
@@ -8294,9 +7665,7 @@ async fn loop_exhausts_max_turns_when_never_terminal() {
     let invoker = CountingInvoker::new();
     let ctx = loop_ctx(api.clone(), Some(invoker.clone()), 3);
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     assert_eq!(api.call_count(), 3, "exactly max_turns model round-trips");
@@ -8380,16 +7749,7 @@ async fn persistent_resume_emits_user_message_before_stalled_provider_once() {
     }
     #[async_trait]
     impl crate::api::SubagentApiClient for ResumeApi {
-        async fn stream(
-            &self,
-            request: crate::api::SubagentApiRequest,
-        ) -> Result<
-            futures::stream::BoxStream<
-                'static,
-                Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-            >,
-            llm_runtime::LlmError,
-        > {
+        async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
             let _model = request.model.as_str();
             let _system = request.system.as_ref();
             let _messages = request.messages;
@@ -8631,22 +7991,8 @@ export function register(on) {
 }"#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "persistent-turn-complete",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host.clone());
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    let host = load_test_mod("persistent-turn-complete", dir.path(), &module).await;
+    let executor = test_mod_executor(host.clone());
     let mut first = text_response("first turn", Some("end_turn"));
     first.usage.counts_mut().input_tokens = 3;
     first.usage.counts_mut().output_tokens = 2;
@@ -8728,9 +8074,7 @@ export function register(on) {
     rejected.hook_executor = Some(executor);
     rejected.hook_cwd = dir.path().to_path_buf();
     rejected.budget = Some(Arc::new(MockBudget { exceeded: true }));
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(rejected, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(rejected, 16).await;
     assert!(drain(out_rx)
         .await
         .iter()
@@ -8926,16 +8270,7 @@ impl StuckThenCapturingApiClient {
 }
 #[async_trait]
 impl crate::api::SubagentApiClient for StuckThenCapturingApiClient {
-    async fn stream(
-        &self,
-        request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
         let _model = request.model.as_str();
         let _system = request.system.as_ref();
         let messages = request.messages;
@@ -9088,16 +8423,7 @@ impl ToolUseThenCapturingApiClient {
 }
 #[async_trait]
 impl crate::api::SubagentApiClient for ToolUseThenCapturingApiClient {
-    async fn stream(
-        &self,
-        request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
         let _model = request.model.as_str();
         let _system = request.system.as_ref();
         let messages = request.messages;
@@ -9243,16 +8569,7 @@ impl CapturingApiClient {
 }
 #[async_trait]
 impl crate::api::SubagentApiClient for CapturingApiClient {
-    async fn stream(
-        &self,
-        request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
         let _model = request.model.as_str();
         let _system = request.system.as_ref();
         let messages = request.messages;
@@ -9302,19 +8619,17 @@ impl hooks::executor::BuiltinHookHandler for AdditionalContextStartHook {
     }
 }
 
-/// Build an `Arc<HookExecutorImpl>` with ONE registered SubagentStart hook
-/// that returns `context` as additionalContext.
-async fn exec_with_start_context(context: &str) -> Arc<hooks::HookExecutorImpl> {
+async fn start_hook_executor(name: &str, handler_id: &str) -> hooks::HookExecutorImpl {
     use hooks::definition::{HookDefinition, HookExecutor, HookSource};
     use hooks::events::HookEventType;
     let registry = Arc::new(tokio::sync::RwLock::new(hooks::HookRegistry::new()));
     registry.write().await.register(HookDefinition {
         id: lingxi_core::types::HookId::new(),
-        name: "additional-context-start".into(),
+        name: name.into(),
         events: vec![HookEventType::SubagentStart],
         if_condition: None,
         executor: HookExecutor::Builtin {
-            handler_id: "additional-context-start".into(),
+            handler_id: handler_id.into(),
         },
         source: HookSource::Settings(lingxi_core::types::SettingsScope::User),
         blocking: true,
@@ -9327,11 +8642,18 @@ async fn exec_with_start_context(context: &str) -> Arc<hooks::HookExecutorImpl> 
         rewake_message: None,
         on_failure: None,
     });
-    let mut exec = hooks::HookExecutorImpl::new(
+    hooks::HookExecutorImpl::new(
         registry,
         Arc::new(test_harness::mocks::MockHttpTransport::new()),
         Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    );
+    )
+}
+
+/// Build an `Arc<HookExecutorImpl>` with ONE registered SubagentStart hook
+/// that returns `context` as additionalContext.
+async fn exec_with_start_context(context: &str) -> Arc<hooks::HookExecutorImpl> {
+    let mut exec =
+        start_hook_executor("additional-context-start", "additional-context-start").await;
     exec.register_builtin(Arc::new(AdditionalContextStartHook {
         handler_id: "additional-context-start".into(),
         context: context.to_string(),
@@ -9659,8 +8981,6 @@ async fn runner_fires_subagent_start_and_frontmatter_stop_exactly_once_each() {
     // fire) and the frontmatter SubagentStop EXACTLY once (agent-scoped,
     // BEFORE clear_agent_hooks). This is the assertion the orchestrator-side
     // FakeAgentTool fixtures (no runner) cannot make.
-    use hooks::definition::{HookDefinition, HookExecutor, HookSource};
-    use hooks::events::HookEventType;
 
     let starts = Arc::new(Mutex::new(0u32));
     let stops = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -9668,31 +8988,7 @@ async fn runner_fires_subagent_start_and_frontmatter_stop_exactly_once_each() {
     // One executor with: a SESSION-level SubagentStart hook (fires in G4) and
     // the frontmatter Stop hook is supplied via `frontmatter_hooks` below
     // (the runner registers + retargets it to SubagentStop, isAgent=true).
-    let registry = Arc::new(tokio::sync::RwLock::new(hooks::HookRegistry::new()));
-    registry.write().await.register(HookDefinition {
-        id: lingxi_core::types::HookId::new(),
-        name: "r7-start".into(),
-        events: vec![HookEventType::SubagentStart],
-        if_condition: None,
-        executor: HookExecutor::Builtin {
-            handler_id: "r7-start-stop-counter".into(),
-        },
-        source: HookSource::Settings(lingxi_core::types::SettingsScope::User),
-        blocking: true,
-        timeout: None,
-        priority: 0,
-        once: false,
-        status_message: None,
-        async_rewake: false,
-        async_timeout: None,
-        rewake_message: None,
-        on_failure: None,
-    });
-    let mut exec = hooks::HookExecutorImpl::new(
-        registry,
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    );
+    let mut exec = start_hook_executor("r7-start", "r7-start-stop-counter").await;
     exec.register_builtin(Arc::new(StartStopCounter {
         starts: starts.clone(),
         stops: stops.clone(),
@@ -9869,33 +9165,7 @@ async fn exec_with_counting_start_context(
     calls: Arc<Mutex<u32>>,
     context: &str,
 ) -> Arc<hooks::HookExecutorImpl> {
-    use hooks::definition::{HookDefinition, HookExecutor, HookSource};
-    use hooks::events::HookEventType;
-    let registry = Arc::new(tokio::sync::RwLock::new(hooks::HookRegistry::new()));
-    registry.write().await.register(HookDefinition {
-        id: lingxi_core::types::HookId::new(),
-        name: "g008-counting-start".into(),
-        events: vec![HookEventType::SubagentStart],
-        if_condition: None,
-        executor: HookExecutor::Builtin {
-            handler_id: "g008-counting-start-hook".into(),
-        },
-        source: HookSource::Settings(lingxi_core::types::SettingsScope::User),
-        blocking: true,
-        timeout: None,
-        priority: 0,
-        once: false,
-        status_message: None,
-        async_rewake: false,
-        async_timeout: None,
-        rewake_message: None,
-        on_failure: None,
-    });
-    let mut exec = hooks::HookExecutorImpl::new(
-        registry,
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    );
+    let mut exec = start_hook_executor("g008-counting-start", "g008-counting-start-hook").await;
     exec.register_builtin(Arc::new(CountingAdditionalContextStartHook {
         calls,
         context: context.to_string(),
@@ -10315,16 +9585,7 @@ impl ResultStreamMockApiClient {
 }
 #[async_trait]
 impl crate::api::SubagentApiClient for ResultStreamMockApiClient {
-    async fn stream(
-        &self,
-        request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
         self.histories.lock().unwrap().push(request.messages);
         self.calls.fetch_add(1, Ordering::SeqCst);
         let events = self.turns.lock().unwrap().pop_front().unwrap_or_default();
@@ -10736,9 +9997,7 @@ async fn structured_agent_midstream_error_does_not_complete_with_partial_prose()
         r#"{"type":"object","required":["design"],"properties":{"design":{"type":"object"}}}"#
             .to_string(),
     );
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let events = drain(out_rx).await;
 
     assert!(
@@ -11562,9 +10821,7 @@ async fn rate_limit_midstream_recovers_partial_with_cutoff_note() {
         dir.path().to_path_buf(),
     )) as Arc<dyn lingxi_core::host::FileSystem>);
     let agent_id = ctx.agent_id;
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
 
     // No Failed event — the partial was preserved as a completion.
@@ -11623,9 +10880,7 @@ async fn qualifying_error_with_no_content_fails() {
         scope: None,
     })]);
     let ctx = loop_ctx(api, Some(CountingInvoker::new()), 10);
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
     assert!(
         evs.iter()
@@ -11656,9 +10911,7 @@ async fn nonqualifying_error_after_content_still_fails() {
     );
     let api = ResultStreamMockApiClient::new(vec![turn1, turn2]);
     let ctx = loop_ctx(api, Some(CountingInvoker::new()), 10);
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let evs = drain(out_rx).await;
     assert!(
         evs.iter()
@@ -11692,9 +10945,7 @@ async fn run_subagent_persists_its_conversation_to_the_agent_transcript() {
     )];
     let agent_id = ctx.agent_id;
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let events = drain(out_rx).await;
     let snapshot = events
         .iter()
@@ -11807,9 +11058,7 @@ async fn run_subagent_without_a_transcript_fs_writes_nothing() {
     ctx.transcript_subdir = dir.path().to_path_buf();
     let agent_id = ctx.agent_id;
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let _ = drain(out_rx).await;
 
     assert!(!dir.path().join(format!("agent-{agent_id}.jsonl")).exists());
@@ -11843,9 +11092,7 @@ async fn a_resumed_history_replaces_the_seed_rather_than_prefixing_it() {
         "<system-reminder>\nMOBILE WORKSPACE MUST NOT DUPLICATE\n</system-reminder>",
     ));
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let _ = drain(out_rx).await;
 
     let sent = api.last_messages();
@@ -11890,9 +11137,7 @@ async fn a_restored_run_appends_only_new_messages_to_its_transcript() {
     )]);
     let agent_id = ctx.agent_id;
 
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let _ = drain(out_rx).await;
 
     let body = std::fs::read_to_string(dir.path().join(format!("agent-{agent_id}.jsonl"))).unwrap();
@@ -11961,10 +11206,7 @@ async fn oversized_mandatory_prompt_is_rejected_before_provider_call() {
         "TASK-MARKER: ".to_string() + &"x".repeat(10_000),
     )];
     ctx.max_input_bytes_per_turn = Some(128);
-    let (_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(16);
-
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_tx, out_rx) = run_with_channels(ctx, 16).await;
     let events = drain(out_rx).await;
     assert_eq!(
         api.call_count(),
@@ -12438,6 +11680,21 @@ struct OwnerNotificationRegistry {
     revision: tokio::sync::watch::Sender<u64>,
 }
 impl OwnerNotificationRegistry {
+    fn new(owner: lingxi_core::types::AgentId) -> Self {
+        Self {
+            park_foreground: false,
+            rest_acknowledged: AtomicBool::new(true),
+            wake_checked: tokio::sync::Notify::new(),
+            drains: AtomicUsize::new(0),
+            parked_fold: tokio::sync::Notify::new(),
+            owner,
+            pending: Mutex::new(vec![]),
+            agent_fact_updates: Mutex::new(vec![]),
+            records: Mutex::new(vec![]),
+            revision: tokio::sync::watch::channel(0).0,
+        }
+    }
+
     fn publish(&self) {
         self.pending
             .lock()
@@ -12583,18 +11840,7 @@ async fn local_agent_idle_fact_tracks_native_outstanding_agent_tool_set() {
     ]);
     let invoker = CountingInvoker::new();
     let mut ctx = loop_ctx(api.clone(), Some(invoker.clone()), 3);
-    let registry = Arc::new(OwnerNotificationRegistry {
-        park_foreground: false,
-        rest_acknowledged: AtomicBool::new(true),
-        wake_checked: tokio::sync::Notify::new(),
-        drains: AtomicUsize::new(0),
-        parked_fold: tokio::sync::Notify::new(),
-        owner: ctx.agent_id,
-        pending: Mutex::new(vec![]),
-        agent_fact_updates: Mutex::new(vec![]),
-        records: Mutex::new(vec![]),
-        revision: tokio::sync::watch::channel(0).0,
-    });
+    let registry = Arc::new(OwnerNotificationRegistry::new(ctx.agent_id));
     ctx.task_registry = Some(registry.clone());
 
     let (_event_tx, event_rx) = mpsc::channel(8);
@@ -12737,18 +11983,7 @@ async fn owner_notification_wakes_parked_runner_without_user_message() {
     ]);
     let mut ctx = loop_ctx(api.clone(), None, 4);
     ctx.persistent = true;
-    let registry = Arc::new(OwnerNotificationRegistry {
-        park_foreground: false,
-        rest_acknowledged: AtomicBool::new(true),
-        wake_checked: tokio::sync::Notify::new(),
-        drains: AtomicUsize::new(0),
-        parked_fold: tokio::sync::Notify::new(),
-        owner: ctx.agent_id,
-        pending: Mutex::new(vec![]),
-        agent_fact_updates: Mutex::new(vec![]),
-        records: Mutex::new(vec![]),
-        revision: tokio::sync::watch::channel(0).0,
-    });
+    let registry = Arc::new(OwnerNotificationRegistry::new(ctx.agent_id));
     ctx.task_registry = Some(registry.clone());
     let (event_tx, event_rx) = mpsc::channel(8);
     let (out_tx, mut out_rx) = mpsc::channel(32);
@@ -12801,16 +12036,7 @@ struct NotificationDuringRequestApi {
 }
 #[async_trait]
 impl crate::api::SubagentApiClient for NotificationDuringRequestApi {
-    async fn stream(
-        &self,
-        request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
         let messages = request.messages;
         let response: Result<llm_runtime::HistoryResponse, llm_runtime::LlmError> = async {
             *self.last_messages.lock().unwrap() = messages;
@@ -12832,18 +12058,7 @@ impl crate::api::SubagentApiClient for NotificationDuringRequestApi {
 #[tokio::test]
 async fn owner_notification_folds_after_inflight_request_without_cancelling_it() {
     let mut ctx = fresh_subagent_ctx();
-    let registry = Arc::new(OwnerNotificationRegistry {
-        park_foreground: false,
-        rest_acknowledged: AtomicBool::new(true),
-        wake_checked: tokio::sync::Notify::new(),
-        drains: AtomicUsize::new(0),
-        parked_fold: tokio::sync::Notify::new(),
-        owner: ctx.agent_id,
-        pending: Mutex::new(vec![]),
-        agent_fact_updates: Mutex::new(vec![]),
-        records: Mutex::new(vec![]),
-        revision: tokio::sync::watch::channel(0).0,
-    });
+    let registry = Arc::new(OwnerNotificationRegistry::new(ctx.agent_id));
     let api = Arc::new(NotificationDuringRequestApi {
         registry: registry.clone(),
         completed: AtomicBool::new(false),
@@ -12882,16 +12097,8 @@ async fn owner_notification_waits_for_handler_rest_acknowledgement() {
     let mut ctx = loop_ctx(api.clone(), None, 4);
     ctx.persistent = true;
     let registry = Arc::new(OwnerNotificationRegistry {
-        park_foreground: false,
         rest_acknowledged: AtomicBool::new(false),
-        wake_checked: tokio::sync::Notify::new(),
-        drains: AtomicUsize::new(0),
-        parked_fold: tokio::sync::Notify::new(),
-        owner: ctx.agent_id,
-        pending: Mutex::new(vec![]),
-        agent_fact_updates: Mutex::new(vec![]),
-        records: Mutex::new(vec![]),
-        revision: tokio::sync::watch::channel(0).0,
+        ..OwnerNotificationRegistry::new(ctx.agent_id)
     });
     ctx.task_registry = Some(registry.clone());
     let (event_tx, event_rx) = mpsc::channel(8);
@@ -13778,22 +12985,8 @@ async fn child_tool_context_is_one_plugin_attachment_in_the_model_snapshot() {
 }"#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "child-attachment",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host.clone());
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    let host = load_test_mod("child-attachment", dir.path(), &module).await;
+    let executor = test_mod_executor(host.clone());
     let api = ResultStreamMockApiClient::new(vec![
         streamed_tool_use_turn("Read", "tool_use")
             .into_iter()
@@ -13931,22 +13124,8 @@ async fn child_session_append_runs_without_a_transcript_filesystem() {
 }"#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "append-without-transcript",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host.clone());
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    let host = load_test_mod("append-without-transcript", dir.path(), &module).await;
+    let executor = test_mod_executor(host.clone());
     let api = MockSubagentApiClient::new(vec![Ok(text_response("done", Some("end_turn")))]);
     let mut ctx = loop_ctx(api, None, 1);
     ctx.hook_executor = Some(executor);
@@ -13995,22 +13174,8 @@ async fn accepted_text_only_session_append_updates_query_row_without_changing_to
 }"#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "accepted-tool-row",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host.clone());
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    let host = load_test_mod("accepted-tool-row", dir.path(), &module).await;
+    let executor = test_mod_executor(host.clone());
 
     let tool_id = "toolu_accepted_row_original";
     let tool_input = serde_json::json!({"command":"echo original input"});
@@ -14030,9 +13195,7 @@ async fn accepted_text_only_session_append_updates_query_row_without_changing_to
     )));
     let agent_file_id = ctx.agent_id.to_string();
 
-    let (_event_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(32);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_event_tx, out_rx) = run_with_channels(ctx, 32).await;
     let events = drain(out_rx).await;
     assert_eq!(
         one_completed(&events).string_at("/text"),
@@ -14220,22 +13383,8 @@ async fn complete_only_assistant_row_keeps_one_native_row_for_mod_and_sibling_to
 }"#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "complete-row",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host.clone());
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    let host = load_test_mod("complete-row", dir.path(), &module).await;
+    let executor = test_mod_executor(host.clone());
 
     let tool_a_id = "toolu_complete_a";
     let tool_b_id = "toolu_complete_b";
@@ -14304,9 +13453,7 @@ async fn complete_only_assistant_row_keeps_one_native_row_for_mod_and_sibling_to
     )));
     let agent_file_id = ctx.agent_id.to_string();
 
-    let (_event_tx, event_rx) = mpsc::channel::<lingxi_core::Event>(8);
-    let (out_tx, out_rx) = mpsc::channel::<SubagentEvent>(32);
-    run_subagent(ctx, event_rx, out_tx).await;
+    let (_event_tx, out_rx) = run_with_channels(ctx, 32).await;
     let events = drain(out_rx).await;
     assert_eq!(
         one_completed(&events).string_at("/text"),
@@ -14518,22 +13665,8 @@ async fn cold_resumed_child_screens_source_attachment_without_sending_restore_ma
 }"#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "resume-attachment",
-        dir.path(),
-        &module,
-        test_projection(&serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let mut registry = hooks::HookRegistry::new();
-    registry.set_mod_host(host);
-    let executor = Arc::new(hooks::HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(test_harness::mocks::MockHttpTransport::new()),
-        Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-    ));
+    let host = load_test_mod("resume-attachment", dir.path(), &module).await;
+    let executor = test_mod_executor(host);
     let original = ConversationMessage::user_meta(
         MessageId::new(),
         "<system-reminder>\ntool.call hook additional context: original\n</system-reminder>".into(),
@@ -14619,15 +13752,7 @@ async fn foreground_park_publishes_idle_and_preserves_notification_wake() {
         let mut ctx = loop_ctx(api.clone(), Some(CountingInvoker::new()), 1);
         let registry = Arc::new(OwnerNotificationRegistry {
             park_foreground: true,
-            rest_acknowledged: AtomicBool::new(true),
-            wake_checked: tokio::sync::Notify::new(),
-            drains: AtomicUsize::new(0),
-            parked_fold: tokio::sync::Notify::new(),
-            owner: ctx.agent_id,
-            pending: Mutex::new(vec![]),
-            agent_fact_updates: Mutex::new(vec![]),
-            records: Mutex::new(vec![]),
-            revision: tokio::sync::watch::channel(0).0,
+            ..OwnerNotificationRegistry::new(ctx.agent_id)
         });
         ctx.task_registry = Some(registry.clone());
         let (event_tx, event_rx) = mpsc::channel(8);
@@ -15469,22 +14594,10 @@ impl lingxi_core::host::FileSystem for CommitBoundaryFs {
     }
 }
 
-#[tokio::test]
-#[allow(clippy::await_holding_lock)]
-async fn agent_skill_cancellation_and_commit_are_ordered_at_journal_permit() {
+fn pending_skill_activation(
+    scope: lingxi_core::host::invoked_skills::InvokedSkillScopeRef<'_>,
+) -> (MessageId, ConversationMessage) {
     use lingxi_core::host::invoked_skills as skills;
-    let _guard = skills::TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    skills::reset_for_test();
-    let dir = tempfile::tempdir().unwrap();
-    let fs = Arc::new(CommitBoundaryFs::default());
-    let mut ctx = fresh_subagent_ctx();
-    let session = lingxi_core::types::SessionId::new();
-    ctx.origin_session_id = Some(session);
-    let session_text = session.to_string();
-    let agent_text = ctx.agent_id.to_string();
-    let scope = skills::InvokedSkillScopeRef::new(Some(&session_text), Some(&agent_text));
     let old_id = MessageId::new();
     skills::register_activation_with_message(
         &"review".into(),
@@ -15502,6 +14615,26 @@ async fn agent_skill_cancellation_and_commit_are_ordered_at_journal_permit() {
             &"definition".into(),
         ),
     );
+    (old_id, message)
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn agent_skill_cancellation_and_commit_are_ordered_at_journal_permit() {
+    use lingxi_core::host::invoked_skills as skills;
+    let _guard = skills::TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    skills::reset_for_test();
+    let dir = tempfile::tempdir().unwrap();
+    let fs = Arc::new(CommitBoundaryFs::default());
+    let mut ctx = fresh_subagent_ctx();
+    let session = lingxi_core::types::SessionId::new();
+    ctx.origin_session_id = Some(session);
+    let session_text = session.to_string();
+    let agent_text = ctx.agent_id.to_string();
+    let scope = skills::InvokedSkillScopeRef::new(Some(&session_text), Some(&agent_text));
+    let (old_id, message) = pending_skill_activation(scope);
     let writer = crate::transcript::AgentTranscriptWriter::new(
         dir.path().join("agent.jsonl"),
         ctx.agent_id,
@@ -15630,23 +14763,7 @@ async fn pool_hard_abort_drains_skill_publication_after_disk_write() {
         let session_text = session.to_string();
         let agent_text = ctx.agent_id.to_string();
         let scope = skills::InvokedSkillScopeRef::new(Some(&session_text), Some(&agent_text));
-        let old_id = MessageId::new();
-        skills::register_activation_with_message(
-            &"review".into(),
-            std::path::Path::new("/skills/review"),
-            &"old".into(),
-            None,
-            scope,
-            old_id,
-        );
-        let message = ConversationMessage::user(MessageId::new(), "accepted".into()).with_origin(
-            skills::skill_activation_origin_with_definition(
-                0,
-                &"review".into(),
-                std::path::Path::new("/skills/review"),
-                &"definition".into(),
-            ),
-        );
+        let (old_id, message) = pending_skill_activation(scope);
         let writer = crate::transcript::AgentTranscriptWriter::new(
             dir.path().join("agent.jsonl"),
             ctx.agent_id,
@@ -15943,9 +15060,7 @@ async fn prompt_native_environment_survives_runner_input_cap() {
         replace_initial_context: false,
     }));
     context.max_input_bytes_per_turn = Some(cap);
-    let (_event_tx, event_rx) = mpsc::channel(8);
-    let (out_tx, out_rx) = mpsc::channel(64);
-    run_subagent(context, event_rx, out_tx).await;
+    let (_event_tx, out_rx) = run_with_channels(context, 64).await;
     let events = drain(out_rx).await;
     assert_eq!(api.call_count(), 1, "{events:?}");
     assert_eq!(api.last_messages(), required);
@@ -16099,16 +15214,7 @@ async fn prompt_child_mod_rewrite_rebinds_native_role_and_assignment_prefix() {
             model == "claude-sonnet-5-5"
         }
 
-        async fn stream(
-            &self,
-            request: crate::SubagentApiRequest,
-        ) -> Result<
-            futures::stream::BoxStream<
-                'static,
-                Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-            >,
-            llm_runtime::LlmError,
-        > {
+        async fn stream(&self, request: crate::SubagentApiRequest) -> TestStreamResult {
             *self.0.lock().unwrap() = Some(request);
             Ok(Box::pin(futures::stream::empty()))
         }

@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn concurrent_attempts_keep_their_own_staged_429() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     let binding = adapter.bind_test_rate_limit_route("anthropic", None);
     let older_headers = adapter.observe_rate_limit_headers(Some(binding), 429);
@@ -670,13 +670,7 @@ async fn terminal_429_with_unified_headers_records_limits_copy() {
         },
     );
     let result = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await;
     assert!(
         matches!(
@@ -700,13 +694,7 @@ async fn terminal_429_with_unified_headers_records_limits_copy() {
 
     let error = result.unwrap_err();
     let response = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await
         .unwrap();
     assert_eq!(adapter.last_rate_limit_error_message(), None);
@@ -730,7 +718,7 @@ async fn terminal_429_with_unified_headers_records_limits_copy() {
 /// still updates.
 #[test]
 fn stale_parallel_response_does_not_flip_rate_limit_warning_off() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
 
     // t=1000: the account is at its weekly limit (rejected).
@@ -762,7 +750,7 @@ fn stale_parallel_response_does_not_flip_rate_limit_warning_off() {
 /// timestamps always record (the production path uses wall-clock `now_ms`).
 #[test]
 fn equal_or_increasing_timestamps_always_record() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     adapter.record_rate_limit_from_headers_at(&unified_headers("allowed"), "", 5000);
     adapter.record_rate_limit_from_headers_at(&unified_headers("rejected"), "", 5000);
@@ -775,7 +763,7 @@ fn equal_or_increasing_timestamps_always_record() {
 
 #[test]
 fn near_limit_wrap_up_hint_consumes_once_per_window() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     let reset = reset_in(24 * 60 * 60);
 
@@ -791,7 +779,7 @@ fn near_limit_wrap_up_hint_consumes_once_per_window() {
 
 #[test]
 fn near_limit_wrap_up_hint_rearms_only_after_window_changes() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     let first_reset = reset_in(60 * 60);
     let second_reset = reset_in(2 * 60 * 60);
@@ -826,7 +814,7 @@ fn near_limit_wrap_up_hint_rearms_only_after_window_changes() {
 
 #[test]
 fn stale_parallel_response_does_not_clear_pending_near_limit_wrap_up() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     let reset = reset_in(60 * 60);
 
@@ -845,7 +833,7 @@ fn stale_parallel_response_does_not_clear_pending_near_limit_wrap_up() {
 
 #[test]
 fn near_limit_wrap_up_overage_warning_clears_pending_hint() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     let reset = reset_in(60 * 60);
 
@@ -877,7 +865,7 @@ fn near_limit_wrap_up_overage_warning_clears_pending_hint() {
 
 #[test]
 fn near_limit_wrap_up_threshold_uses_max20x_tier() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter_with_subscriber(transport, SubscriberState::default())
         .with_subscription(shared_slot(Some(
             lingxi_core::host::subscription::SubscriptionSnapshot {
@@ -912,7 +900,7 @@ fn near_limit_wrap_up_threshold_uses_max20x_tier() {
 
 #[test]
 fn near_limit_wrap_up_uses_future_reset_not_a_five_hour_countdown() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     let now = u64::try_from(ApiService::now_ms() / 1000).unwrap_or(u64::MAX);
 
@@ -939,7 +927,7 @@ fn near_limit_wrap_up_threshold_uses_exact_rate_limit_tier() {
     let reset = reset_in(60 * 60);
 
     let ordinary_subscriber = make_adapter_with_subscriber(
-        FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+        FakeTransport::successful(),
         SubscriberState {
             is_subscriber: true,
             is_enterprise: false,
@@ -955,16 +943,14 @@ fn near_limit_wrap_up_threshold_uses_exact_rate_limit_tier() {
         "subscriber status alone does not select the max-5x threshold"
     );
 
-    let max5 = make_adapter_with_subscriber(
-        FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
-        SubscriberState::default(),
-    )
-    .with_subscription(shared_slot(Some(
-        lingxi_core::host::subscription::SubscriptionSnapshot {
-            rate_limit_tier: Some("default_claude_max_5x".to_string()),
-            ..Default::default()
-        },
-    )));
+    let max5 =
+        make_adapter_with_subscriber(FakeTransport::successful(), SubscriberState::default())
+            .with_subscription(shared_slot(Some(
+                lingxi_core::host::subscription::SubscriptionSnapshot {
+                    rate_limit_tier: Some("default_claude_max_5x".to_string()),
+                    ..Default::default()
+                },
+            )));
     max5.record_rate_limit_from_headers_at(&near_limit_headers("0.989", reset, None), "", 1_000);
     assert!(!max5.consume_pending_near_limit_wrap_up_hint());
     max5.record_rate_limit_from_headers_at(&near_limit_headers("0.99", reset, None), "", 2_000);
@@ -1023,13 +1009,7 @@ async fn terminal_429_promotes_snapshot_and_raw() {
         },
     );
     let result = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await;
     assert!(
         matches!(
@@ -1057,7 +1037,7 @@ async fn terminal_429_promotes_snapshot_and_raw() {
 /// snapshot with the EMPTY parse so stale statusline state can be cleared.
 #[test]
 fn terminal_429_without_raw_headers_clears_raw_snapshot() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
 
     adapter.record_rate_limit_from_headers(
@@ -1133,13 +1113,7 @@ async fn retried_429_does_not_update_limits_snapshot() {
         },
     );
     let result = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await;
     assert!(result.is_ok(), "429 then 200 must recover: {result:?}");
 
@@ -1241,13 +1215,7 @@ async fn stale_pending_429_not_promoted_across_drives() {
     // Drive A: 429(seven_day) (retried, pending set) → 400 (terminal,
     // non-RateLimited → no promotion). Pending lingers with A's snapshot.
     let a = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-haiku-4-20250307",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-haiku-4-20250307"))
         .await;
     assert!(
         matches!(classified_error(&a), Some(LlmError::InvalidRequest { .. })),
@@ -1257,13 +1225,7 @@ async fn stale_pending_429_not_promoted_across_drives() {
     // Drive B: 429(five_hour) (retried, pending OVERWRITTEN with B's
     // snapshot) → 429(five_hour) terminal → promotes B's snapshot.
     let b = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-haiku-4-20250307",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-haiku-4-20250307"))
         .await;
     assert!(
         matches!(classified_error(&b), Some(LlmError::RateLimited { .. })),
@@ -1306,13 +1268,7 @@ async fn terminal_429_without_unified_headers_records_no_copy() {
         },
     );
     let result = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await;
     assert!(result.is_err());
     assert_eq!(
@@ -1353,13 +1309,7 @@ async fn terminal_429_sonnet_copy_uses_pro_subscription_wording() {
         },
     );
     let _ = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await;
     assert_eq!(
         adapter.last_rate_limit_error_message().as_deref(),
@@ -1382,13 +1332,7 @@ async fn terminal_429_sonnet_copy_uses_pro_subscription_wording() {
         },
     )));
     let _ = pro
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await;
     assert_eq!(
         pro.last_rate_limit_error_message().as_deref(),
@@ -1426,13 +1370,7 @@ async fn enterprise_subscriber_429_retries_in_adapter() {
         },
     );
     let result = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await;
     assert!(
         result.is_ok(),
@@ -1477,13 +1415,7 @@ async fn last_retry_count_reflects_429_retry() {
     // No drive yet ⇒ zero.
     assert_eq!(adapter.last_retry_count(), 0);
     let result = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await;
     assert_eq!(result.unwrap().diagnostics().unwrap().retries, 1);
     // Exactly one budget-consuming retry was performed.

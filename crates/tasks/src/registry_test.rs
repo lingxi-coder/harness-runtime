@@ -2637,25 +2637,7 @@ async fn spawn_invokes_handler_and_returns_handler_task_id() {
     );
 }
 
-/// A Fusion row goes terminal BEFORE its `<fusion-result>` append resolves —
-/// the per-session terminal recorder returns its receipt before status is
-/// flipped. Print mode's waiter
-/// (`apps/cli/src/run.rs::fusion_result_ready`) is built on exactly that: it
-/// keeps polling while `publication_status` is `Pending`.
-///
-/// The notification sweep has per-type retention for `LocalAgent`,
-/// `LocalWorkflow` and `McpTask`, and `_ => true` for everything else. Fusion
-/// lands in the catch-all and is dropped on the first pass after it is
-/// notified, consulting no deadline at all — so the row the waiter is polling
-/// disappears and a `/fusion` run that actually succeeded reports a runtime
-/// error instead.
-#[tokio::test]
-async fn a_fusion_row_survives_the_sweep_until_its_publication_settles() {
-    let (_d, mut registry) = make_registry();
-    registry.register_handler(
-        TaskType::LocalFusion,
-        RecordingHandler::new(TaskType::LocalFusion, "fsweep1"),
-    );
+async fn spawn_quality_fusion(registry: &TaskRegistry) -> String {
     let request = lingxi_core::host::FusionRequest {
         strategy: None,
         strategy_revision: None,
@@ -2675,7 +2657,7 @@ async fn a_fusion_row_survives_the_sweep_until_its_publication_settles() {
         mode: Default::default(),
         verify_commands: Vec::new(),
     };
-    let id = registry
+    registry
         .spawn(
             TaskType::LocalFusion,
             TaskSpawnInput::LocalFusion {
@@ -2685,7 +2667,29 @@ async fn a_fusion_row_survives_the_sweep_until_its_publication_settles() {
             "Fusion quality same-provider: review this".into(),
         )
         .await
-        .expect("spawn");
+        .expect("spawn")
+}
+
+/// A Fusion row goes terminal BEFORE its `<fusion-result>` append resolves —
+/// the per-session terminal recorder returns its receipt before status is
+/// flipped. Print mode's waiter
+/// (`apps/cli/src/run.rs::fusion_result_ready`) is built on exactly that: it
+/// keeps polling while `publication_status` is `Pending`.
+///
+/// The notification sweep has per-type retention for `LocalAgent`,
+/// `LocalWorkflow` and `McpTask`, and `_ => true` for everything else. Fusion
+/// lands in the catch-all and is dropped on the first pass after it is
+/// notified, consulting no deadline at all — so the row the waiter is polling
+/// disappears and a `/fusion` run that actually succeeded reports a runtime
+/// error instead.
+#[tokio::test]
+async fn a_fusion_row_survives_the_sweep_until_its_publication_settles() {
+    let (_d, mut registry) = make_registry();
+    registry.register_handler(
+        TaskType::LocalFusion,
+        RecordingHandler::new(TaskType::LocalFusion, "fsweep1"),
+    );
+    let id = spawn_quality_fusion(&registry).await;
 
     registry
         .finish_fusion_terminal(
@@ -2762,36 +2766,7 @@ async fn a_finished_fusion_run_wakes_an_idle_host_with_the_material_as_result() 
         TaskType::LocalFusion,
         RecordingHandler::new(TaskType::LocalFusion, "fwake1"),
     );
-    let request = lingxi_core::host::FusionRequest {
-        strategy: None,
-        strategy_revision: None,
-        strategy_snapshot: None,
-        verify_claims: false,
-        schema_version: 1,
-        origin: lingxi_core::host::FusionOrigin::Slash,
-        prompt: "review this".into(),
-        preset: lingxi_core::host::FusionPreset::Quality,
-        models: None,
-        dimensions: vec!["coverage".into()],
-        partial_ok: true,
-        max_panel: None,
-        cross_provider: false,
-        parent_profile: "openai".into(),
-        parent_model: "gpt-5.4".into(),
-        mode: Default::default(),
-        verify_commands: Vec::new(),
-    };
-    let id = registry
-        .spawn(
-            TaskType::LocalFusion,
-            TaskSpawnInput::LocalFusion {
-                request,
-                conversation_id: "11111111-2222-4333-8444-555555555555".into(),
-            },
-            "Fusion quality same-provider: review this".into(),
-        )
-        .await
-        .expect("spawn");
+    let id = spawn_quality_fusion(&registry).await;
 
     // Subscribe before checking pending, as the trait documents.
     let mut revisions = registry.subscribe_task_notifications();
@@ -2844,37 +2819,7 @@ async fn spawn_publishes_the_handlers_captured_fusion_timeout_on_the_task_state(
         TaskType::LocalFusion,
         RecordingHandler::with_fusion_timeout("ftimeout1", TIMEOUT_MS),
     );
-    let request = lingxi_core::host::FusionRequest {
-        strategy: None,
-        strategy_revision: None,
-        strategy_snapshot: None,
-        verify_claims: false,
-        schema_version: 1,
-        origin: lingxi_core::host::FusionOrigin::Slash,
-        prompt: "review this".into(),
-        preset: lingxi_core::host::FusionPreset::Quality,
-        models: None,
-        dimensions: vec!["coverage".into()],
-        partial_ok: true,
-        max_panel: None,
-        cross_provider: false,
-        parent_profile: "openai".into(),
-        parent_model: "gpt-5.4".into(),
-        mode: Default::default(),
-        verify_commands: Vec::new(),
-    };
-
-    let id = registry
-        .spawn(
-            TaskType::LocalFusion,
-            TaskSpawnInput::LocalFusion {
-                request,
-                conversation_id: "11111111-2222-4333-8444-555555555555".into(),
-            },
-            "Fusion quality same-provider: review this".into(),
-        )
-        .await
-        .expect("spawn");
+    let id = spawn_quality_fusion(&registry).await;
 
     let state = registry.get(&id).await.expect("fusion state published");
     let TaskState::LocalFusion(fusion) = state else {
@@ -2980,7 +2925,6 @@ async fn spawn_local_agent_dispatches_once_registered() {
 
 #[tokio::test]
 async fn budget_stop_matches_claude_background_agent_filter() {
-    use crate::state::LocalAgentTaskState;
     use lingxi_core::host::task_registry::TaskRegistryHandle;
 
     let (_d, mut registry) = make_registry();
@@ -3025,44 +2969,12 @@ async fn budget_stop_matches_claude_background_agent_filter() {
     // A running foreground agent is explicitly excluded by Claude's
     // `isBackgrounded === false` guard, even though it shares the same task
     // type and status as the background agent.
+    let mut foreground = local_agent_row("aforegrnd", TaskStatus::Running);
+    foreground.base.description = "foreground".into();
+    foreground.subagent_type = "general-purpose".into();
+    foreground.is_backgrounded = false;
     registry
-        .insert_state_for_test(TaskState::LocalAgent(LocalAgentTaskState {
-            handback: None,
-            handback_history: Vec::new(),
-
-            agent_spawn_provenance: Default::default(),
-            agent_list_lifecycle: Default::default(),
-            spawned_description: None,
-            is_parked: false,
-            is_observer: false,
-            observed_agent_id: None,
-            base: TaskStateBase {
-                id: "aforegrnd".into(),
-                task_type: TaskType::LocalAgent,
-                status: TaskStatus::Running,
-                description: "foreground".into(),
-                tool_use_id: None,
-                start_time: SystemTime::now(),
-                end_time: None,
-                total_paused_ms: 0,
-                output_file: PathBuf::from("/tmp/tasks/aforegrnd.output"),
-                evict_after: None,
-                output_offset: 0,
-                notified: false,
-                creator_teammate_name: None,
-                creator_team_name: None,
-                creator_agent_id: None,
-            },
-            agent_id: lingxi_core::types::AgentId::nil(),
-            subagent_type: "general-purpose".into(),
-            prompt: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            error: None,
-            messages: vec![],
-            pending_messages: vec![],
-            is_backgrounded: false,
-            outcome: Default::default(),
-            forked_skill_name: None,
-        }))
+        .insert_state_for_test(TaskState::LocalAgent(foreground))
         .await;
 
     let announced = std::sync::atomic::AtomicBool::new(false);
@@ -5600,48 +5512,13 @@ async fn workflow_notification_omits_default_progress_counts() {
 
 #[tokio::test]
 async fn take_pending_carries_agent_error() {
-    use crate::state::{LocalAgentTaskState, TaskState, TaskStateBase};
     let (_d, registry) = make_registry();
     // Build a terminal (failed) LocalAgent with an error message.
-    let base = TaskStateBase {
-        id: "afailed01".into(),
-        task_type: TaskType::LocalAgent,
-        status: TaskStatus::Failed,
-        description: "research".into(),
-        tool_use_id: Some("toolu_7".into()),
-        start_time: SystemTime::now(),
-        end_time: None,
-        total_paused_ms: 0,
-        output_file: std::path::PathBuf::from("/tmp/tasks/afailed01.output"),
-        evict_after: None,
-        output_offset: 0,
-        notified: false,
-        creator_teammate_name: None,
-        creator_team_name: None,
-        creator_agent_id: None,
-    };
+    let mut failed = local_agent_row("afailed01", TaskStatus::Failed);
+    failed.base.tool_use_id = Some("toolu_7".into());
+    failed.error = Some("rate limited".into());
     registry
-        .insert_state_for_test(TaskState::LocalAgent(LocalAgentTaskState {
-            handback: None,
-            handback_history: Vec::new(),
-
-            agent_spawn_provenance: Default::default(),
-            agent_list_lifecycle: Default::default(),
-            spawned_description: None,
-            is_parked: false,
-            is_observer: false,
-            observed_agent_id: None,
-            base,
-            agent_id: lingxi_core::types::AgentId::nil(),
-            subagent_type: String::new(),
-            prompt: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            error: Some("rate limited".into()),
-            messages: vec![],
-            pending_messages: vec![],
-            is_backgrounded: true,
-            outcome: Default::default(),
-            forked_skill_name: None,
-        }))
+        .insert_state_for_test(TaskState::LocalAgent(failed))
         .await;
 
     let drained = registry
@@ -5659,9 +5536,12 @@ async fn take_pending_carries_agent_error() {
 }
 
 /// Build a `local_agent` state in `status`, ready for `insert_state_for_test`.
-fn agent_state(id: &str, status: TaskStatus) -> crate::state::TaskState {
-    use crate::state::{LocalAgentTaskState, TaskState, TaskStateBase};
-    TaskState::LocalAgent(LocalAgentTaskState {
+fn agent_state(id: &str, status: TaskStatus) -> TaskState {
+    TaskState::LocalAgent(local_agent_row(id, status))
+}
+
+fn local_agent_row(id: &str, status: TaskStatus) -> crate::state::LocalAgentTaskState {
+    crate::state::LocalAgentTaskState {
         handback: None,
         handback_history: Vec::new(),
 
@@ -5697,7 +5577,7 @@ fn agent_state(id: &str, status: TaskStatus) -> crate::state::TaskState {
         is_backgrounded: true,
         outcome: Default::default(),
         forked_skill_name: None,
-    })
+    }
 }
 
 /// The terminating run's payload reaches the drained notification: `<result>`,
@@ -6442,49 +6322,14 @@ async fn workflow_run_id_reservation_and_paused_cleanup_respect_liveness_and_ses
 
 #[tokio::test]
 async fn rested_agent_surfaces_once_per_rest_without_eviction() {
-    use crate::state::{LocalAgentTaskState, TaskState, TaskStateBase};
     let (_d, registry) = make_registry();
 
     // A PERSISTENT (backgrounded) agent that came to rest: NON-terminal.
-    let base = TaskStateBase {
-        id: "a-rest-1".into(),
-        task_type: TaskType::LocalAgent,
-        status: TaskStatus::Running,
-        description: "bg agent".into(),
-        tool_use_id: Some("toolu_r".into()),
-        start_time: SystemTime::now(),
-        end_time: None,
-        total_paused_ms: 0,
-        output_file: std::path::PathBuf::from("/tmp/tasks/a-rest-1.output"),
-        evict_after: None,
-        output_offset: 0,
-        notified: false,
-        creator_teammate_name: None,
-        creator_team_name: None,
-        creator_agent_id: None,
-    };
+    let mut running = local_agent_row("a-rest-1", TaskStatus::Running);
+    running.base.description = "bg agent".into();
+    running.base.tool_use_id = Some("toolu_r".into());
     registry
-        .insert_state_for_test(TaskState::LocalAgent(LocalAgentTaskState {
-            handback: None,
-            handback_history: Vec::new(),
-
-            agent_spawn_provenance: Default::default(),
-            agent_list_lifecycle: Default::default(),
-            spawned_description: None,
-            is_parked: false,
-            is_observer: false,
-            observed_agent_id: None,
-            base,
-            agent_id: lingxi_core::types::AgentId::nil(),
-            subagent_type: String::new(),
-            prompt: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            error: None,
-            messages: vec![],
-            pending_messages: vec![],
-            is_backgrounded: true,
-            outcome: Default::default(),
-            forked_skill_name: None,
-        }))
+        .insert_state_for_test(TaskState::LocalAgent(running))
         .await;
 
     // No rest armed yet ⇒ a Running task surfaces NOTHING.
@@ -6578,50 +6423,62 @@ async fn rested_agent_surfaces_once_per_rest_without_eviction() {
     );
 }
 
+fn resting_parent(
+    id: &str,
+    agent_id: lingxi_core::types::AgentId,
+    description: &str,
+    tool_use_id: &str,
+) -> TaskState {
+    let mut row = local_agent_row(id, TaskStatus::Running);
+    row.agent_id = agent_id;
+    row.base.description = description.into();
+    row.base.tool_use_id = Some(tool_use_id.into());
+    TaskState::LocalAgent(row)
+}
+
+fn live_background_child(owner: Option<lingxi_core::types::AgentId>) -> TaskState {
+    TaskState::LocalBash(crate::state::LocalBashTaskState {
+        is_adopted: false,
+        stop_cause: None,
+        caller: None,
+        base: TaskStateBase {
+            id: "b-child-live".into(),
+            task_type: TaskType::LocalBash,
+            status: TaskStatus::Running,
+            description: "child".into(),
+            tool_use_id: None,
+            start_time: SystemTime::now(),
+            end_time: None,
+            total_paused_ms: 0,
+            output_file: std::path::PathBuf::from("/tmp/tasks/b-child-live.output"),
+            evict_after: None,
+            output_offset: 0,
+            notified: false,
+            creator_teammate_name: Some("reviewer".into()),
+            creator_team_name: Some("alpha".into()),
+            creator_agent_id: owner,
+        },
+        command: "sleep 1".into(),
+        pid: None,
+        exit_code: None,
+        cwd: None,
+        is_backgrounded: None,
+    })
+}
+
 #[tokio::test]
 async fn unnamed_rested_agent_waits_for_live_non_agent_children_before_notifying() {
-    use crate::state::{LocalAgentTaskState, LocalWorkflowTaskState, TaskState, TaskStateBase};
+    use crate::state::LocalWorkflowTaskState;
     let (_d, registry) = make_registry();
     let parent_agent_id = lingxi_core::types::AgentId::new();
 
     registry
-        .insert_state_for_test(TaskState::LocalAgent(LocalAgentTaskState {
-            handback: None,
-            handback_history: Vec::new(),
-
-            agent_spawn_provenance: Default::default(),
-            agent_list_lifecycle: Default::default(),
-            spawned_description: None,
-            is_parked: false,
-            is_observer: false,
-            observed_agent_id: None,
-            base: TaskStateBase {
-                id: "a-rest-parent".into(),
-                task_type: TaskType::LocalAgent,
-                status: TaskStatus::Running,
-                description: "bg agent".into(),
-                tool_use_id: Some("toolu_parent".into()),
-                start_time: SystemTime::now(),
-                end_time: None,
-                total_paused_ms: 0,
-                output_file: std::path::PathBuf::from("/tmp/tasks/a-rest-parent.output"),
-                evict_after: None,
-                output_offset: 0,
-                notified: false,
-                creator_teammate_name: None,
-                creator_team_name: None,
-                creator_agent_id: None,
-            },
-            agent_id: parent_agent_id,
-            subagent_type: String::new(),
-            prompt: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            error: None,
-            messages: vec![],
-            pending_messages: vec![],
-            is_backgrounded: true,
-            outcome: Default::default(),
-            forked_skill_name: None,
-        }))
+        .insert_state_for_test(resting_parent(
+            "a-rest-parent",
+            parent_agent_id,
+            "bg agent",
+            "toolu_parent",
+        ))
         .await;
     registry
         .insert_state_for_test(TaskState::LocalWorkflow(LocalWorkflowTaskState {
@@ -6758,45 +6615,12 @@ async fn seed_agent_described(
     status: TaskStatus,
     description: &str,
 ) {
-    use crate::state::{LocalAgentTaskState, TaskStateBase};
+    let mut row = local_agent_row(id, status);
+    row.agent_id = agent_id;
+    row.base.creator_agent_id = parent;
+    row.base.description = description.into();
     registry
-        .insert_state_for_test(TaskState::LocalAgent(LocalAgentTaskState {
-            handback: None,
-            handback_history: Vec::new(),
-
-            agent_spawn_provenance: Default::default(),
-            agent_list_lifecycle: Default::default(),
-            spawned_description: None,
-            is_parked: false,
-            is_observer: false,
-            observed_agent_id: None,
-            base: TaskStateBase {
-                id: id.into(),
-                task_type: TaskType::LocalAgent,
-                status,
-                description: description.into(),
-                tool_use_id: None,
-                start_time: SystemTime::now(),
-                end_time: None,
-                total_paused_ms: 0,
-                output_file: std::path::PathBuf::from(format!("/tmp/tasks/{id}.output")),
-                evict_after: None,
-                output_offset: 0,
-                notified: false,
-                creator_teammate_name: None,
-                creator_team_name: None,
-                creator_agent_id: parent,
-            },
-            agent_id,
-            subagent_type: String::new(),
-            prompt: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            error: None,
-            messages: vec![],
-            pending_messages: vec![],
-            is_backgrounded: true,
-            outcome: Default::default(),
-            forked_skill_name: None,
-        }))
+        .insert_state_for_test(TaskState::LocalAgent(row))
         .await;
 }
 
@@ -7320,76 +7144,18 @@ async fn a_cyclic_parent_chain_terminates() {
 
 #[tokio::test]
 async fn named_rested_agent_waits_for_live_background_children_before_notifying() {
-    use crate::state::{LocalAgentTaskState, LocalBashTaskState, TaskState, TaskStateBase};
     let (_d, registry) = make_registry();
 
     registry
-        .insert_state_for_test(TaskState::LocalAgent(LocalAgentTaskState {
-            handback: None,
-            handback_history: Vec::new(),
-
-            agent_spawn_provenance: Default::default(),
-            agent_list_lifecycle: Default::default(),
-            spawned_description: None,
-            is_parked: false,
-            is_observer: false,
-            observed_agent_id: None,
-            base: TaskStateBase {
-                id: "a-rest-parent".into(),
-                task_type: TaskType::LocalAgent,
-                status: TaskStatus::Running,
-                description: "bg agent".into(),
-                tool_use_id: Some("toolu_parent".into()),
-                start_time: SystemTime::now(),
-                end_time: None,
-                total_paused_ms: 0,
-                output_file: std::path::PathBuf::from("/tmp/tasks/a-rest-parent.output"),
-                evict_after: None,
-                output_offset: 0,
-                notified: false,
-                creator_teammate_name: None,
-                creator_team_name: None,
-                creator_agent_id: None,
-            },
-            agent_id: lingxi_core::types::AgentId::nil(),
-            subagent_type: String::new(),
-            prompt: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            error: None,
-            messages: vec![],
-            pending_messages: vec![],
-            is_backgrounded: true,
-            outcome: Default::default(),
-            forked_skill_name: None,
-        }))
+        .insert_state_for_test(resting_parent(
+            "a-rest-parent",
+            lingxi_core::types::AgentId::nil(),
+            "bg agent",
+            "toolu_parent",
+        ))
         .await;
     registry
-        .insert_state_for_test(TaskState::LocalBash(LocalBashTaskState {
-            is_adopted: false,
-            stop_cause: None,
-            caller: None,
-            base: TaskStateBase {
-                id: "b-child-live".into(),
-                task_type: TaskType::LocalBash,
-                status: TaskStatus::Running,
-                description: "child".into(),
-                tool_use_id: None,
-                start_time: SystemTime::now(),
-                end_time: None,
-                total_paused_ms: 0,
-                output_file: std::path::PathBuf::from("/tmp/tasks/b-child-live.output"),
-                evict_after: None,
-                output_offset: 0,
-                notified: false,
-                creator_teammate_name: Some("reviewer".into()),
-                creator_team_name: Some("alpha".into()),
-                creator_agent_id: None,
-            },
-            command: "sleep 1".into(),
-            pid: None,
-            exit_code: None,
-            cwd: None,
-            is_backgrounded: None,
-        }))
+        .insert_state_for_test(live_background_child(None))
         .await;
 
     registry
@@ -7444,76 +7210,18 @@ async fn named_rested_agent_waits_for_live_background_children_before_notifying(
 
 #[tokio::test]
 async fn deferred_rest_requeue_preserves_newer_payload() {
-    use crate::state::{LocalAgentTaskState, LocalBashTaskState, TaskState, TaskStateBase};
     let (_d, registry) = make_registry();
 
     registry
-        .insert_state_for_test(TaskState::LocalAgent(LocalAgentTaskState {
-            handback: None,
-            handback_history: Vec::new(),
-
-            agent_spawn_provenance: Default::default(),
-            agent_list_lifecycle: Default::default(),
-            spawned_description: None,
-            is_parked: false,
-            is_observer: false,
-            observed_agent_id: None,
-            base: TaskStateBase {
-                id: "a-rest-parent".into(),
-                task_type: TaskType::LocalAgent,
-                status: TaskStatus::Running,
-                description: "bg agent".into(),
-                tool_use_id: Some("toolu_parent".into()),
-                start_time: SystemTime::now(),
-                end_time: None,
-                total_paused_ms: 0,
-                output_file: std::path::PathBuf::from("/tmp/tasks/a-rest-parent.output"),
-                evict_after: None,
-                output_offset: 0,
-                notified: false,
-                creator_teammate_name: None,
-                creator_team_name: None,
-                creator_agent_id: None,
-            },
-            agent_id: lingxi_core::types::AgentId::nil(),
-            subagent_type: String::new(),
-            prompt: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            error: None,
-            messages: vec![],
-            pending_messages: vec![],
-            is_backgrounded: true,
-            outcome: Default::default(),
-            forked_skill_name: None,
-        }))
+        .insert_state_for_test(resting_parent(
+            "a-rest-parent",
+            lingxi_core::types::AgentId::nil(),
+            "bg agent",
+            "toolu_parent",
+        ))
         .await;
     registry
-        .insert_state_for_test(TaskState::LocalBash(LocalBashTaskState {
-            is_adopted: false,
-            stop_cause: None,
-            caller: None,
-            base: TaskStateBase {
-                id: "b-child-live".into(),
-                task_type: TaskType::LocalBash,
-                status: TaskStatus::Running,
-                description: "child".into(),
-                tool_use_id: None,
-                start_time: SystemTime::now(),
-                end_time: None,
-                total_paused_ms: 0,
-                output_file: std::path::PathBuf::from("/tmp/tasks/b-child-live.output"),
-                evict_after: None,
-                output_offset: 0,
-                notified: false,
-                creator_teammate_name: Some("reviewer".into()),
-                creator_team_name: Some("alpha".into()),
-                creator_agent_id: None,
-            },
-            command: "sleep 1".into(),
-            pid: None,
-            exit_code: None,
-            cwd: None,
-            is_backgrounded: None,
-        }))
+        .insert_state_for_test(live_background_child(None))
         .await;
 
     registry
@@ -7577,117 +7285,28 @@ async fn deferred_rest_requeue_preserves_newer_payload() {
 
 #[tokio::test]
 async fn rested_agent_id_ignores_same_name_children_owned_by_someone_else() {
-    use crate::state::{LocalAgentTaskState, LocalBashTaskState, TaskState, TaskStateBase};
     let (_d, registry) = make_registry();
     let owner_a = lingxi_core::types::AgentId::new();
     let owner_b = lingxi_core::types::AgentId::new();
 
     registry
-        .insert_state_for_test(TaskState::LocalAgent(LocalAgentTaskState {
-            handback: None,
-            handback_history: Vec::new(),
-
-            agent_spawn_provenance: Default::default(),
-            agent_list_lifecycle: Default::default(),
-            spawned_description: None,
-            is_parked: false,
-            is_observer: false,
-            observed_agent_id: None,
-            base: TaskStateBase {
-                id: "a-rest-a".into(),
-                task_type: TaskType::LocalAgent,
-                status: TaskStatus::Running,
-                description: "bg agent a".into(),
-                tool_use_id: Some("toolu_parent_a".into()),
-                start_time: SystemTime::now(),
-                end_time: None,
-                total_paused_ms: 0,
-                output_file: std::path::PathBuf::from("/tmp/tasks/a-rest-a.output"),
-                evict_after: None,
-                output_offset: 0,
-                notified: false,
-                creator_teammate_name: None,
-                creator_team_name: None,
-                creator_agent_id: None,
-            },
-            agent_id: owner_a,
-            subagent_type: String::new(),
-            prompt: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            error: None,
-            messages: vec![],
-            pending_messages: vec![],
-            is_backgrounded: true,
-            outcome: Default::default(),
-            forked_skill_name: None,
-        }))
+        .insert_state_for_test(resting_parent(
+            "a-rest-a",
+            owner_a,
+            "bg agent a",
+            "toolu_parent_a",
+        ))
         .await;
     registry
-        .insert_state_for_test(TaskState::LocalAgent(LocalAgentTaskState {
-            handback: None,
-            handback_history: Vec::new(),
-
-            agent_spawn_provenance: Default::default(),
-            agent_list_lifecycle: Default::default(),
-            spawned_description: None,
-            is_parked: false,
-            is_observer: false,
-            observed_agent_id: None,
-            base: TaskStateBase {
-                id: "a-rest-b".into(),
-                task_type: TaskType::LocalAgent,
-                status: TaskStatus::Running,
-                description: "bg agent b".into(),
-                tool_use_id: Some("toolu_parent_b".into()),
-                start_time: SystemTime::now(),
-                end_time: None,
-                total_paused_ms: 0,
-                output_file: std::path::PathBuf::from("/tmp/tasks/a-rest-b.output"),
-                evict_after: None,
-                output_offset: 0,
-                notified: false,
-                creator_teammate_name: None,
-                creator_team_name: None,
-                creator_agent_id: None,
-            },
-            agent_id: owner_b,
-            subagent_type: String::new(),
-            prompt: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            error: None,
-            messages: vec![],
-            pending_messages: vec![],
-            is_backgrounded: true,
-            outcome: Default::default(),
-            forked_skill_name: None,
-        }))
+        .insert_state_for_test(resting_parent(
+            "a-rest-b",
+            owner_b,
+            "bg agent b",
+            "toolu_parent_b",
+        ))
         .await;
     registry
-        .insert_state_for_test(TaskState::LocalBash(LocalBashTaskState {
-            is_adopted: false,
-            stop_cause: None,
-            caller: None,
-            base: TaskStateBase {
-                id: "b-child-live".into(),
-                task_type: TaskType::LocalBash,
-                status: TaskStatus::Running,
-                description: "child".into(),
-                tool_use_id: None,
-                start_time: SystemTime::now(),
-                end_time: None,
-                total_paused_ms: 0,
-                output_file: std::path::PathBuf::from("/tmp/tasks/b-child-live.output"),
-                evict_after: None,
-                output_offset: 0,
-                notified: false,
-                creator_teammate_name: Some("reviewer".into()),
-                creator_team_name: Some("alpha".into()),
-                creator_agent_id: Some(owner_b),
-            },
-            command: "sleep 1".into(),
-            pid: None,
-            exit_code: None,
-            cwd: None,
-            is_backgrounded: None,
-        }))
+        .insert_state_for_test(live_background_child(Some(owner_b)))
         .await;
 
     registry
@@ -10889,43 +10508,12 @@ async fn a_shell_whose_handler_flips_the_row_mid_kill_still_gets_the_trailer() {
 // launch metadata lives, it could not have known WHO killed it.
 
 fn agent_row(id: &str) -> crate::state::LocalAgentTaskState {
-    crate::state::LocalAgentTaskState {
-        handback: None,
-        handback_history: Vec::new(),
-
-        agent_spawn_provenance: Default::default(),
-        agent_list_lifecycle: Default::default(),
-        spawned_description: None,
-        is_parked: false,
-        is_observer: false,
-        observed_agent_id: None,
-        base: crate::state::TaskStateBase {
-            id: id.to_string(),
-            task_type: TaskType::LocalAgent,
-            status: TaskStatus::Running,
-            description: "dig into it".into(),
-            tool_use_id: None,
-            start_time: SystemTime::now(),
-            end_time: None,
-            total_paused_ms: 0,
-            output_file: std::path::PathBuf::from("/tmp/tasks/agent-under-test.output"),
-            evict_after: None,
-            output_offset: 0,
-            notified: false,
-            creator_teammate_name: None,
-            creator_team_name: None,
-            creator_agent_id: None,
-        },
-        agent_id: lingxi_core::types::AgentId::new(),
-        subagent_type: "researcher".into(),
-        prompt: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-        error: None,
-        messages: vec![],
-        pending_messages: vec![],
-        is_backgrounded: true,
-        outcome: Default::default(),
-        forked_skill_name: None,
-    }
+    let mut row = local_agent_row(id, TaskStatus::Running);
+    row.base.description = "dig into it".into();
+    row.base.output_file = PathBuf::from("/tmp/tasks/agent-under-test.output");
+    row.agent_id = lingxi_core::types::AgentId::new();
+    row.subagent_type = "researcher".into();
+    row
 }
 
 async fn terminated_reasons(sink: &telemetry::InMemorySink) -> Vec<String> {
@@ -11897,14 +11485,16 @@ async fn interrupted_agent_wait_releases_notification_and_settled_watch_does_not
         .unwrap();
 }
 
-#[tokio::test(start_paused = true)]
-async fn dropped_agent_wait_after_claim_releases_before_later_completion() {
+async fn start_agent_wait(
+    registry: &Arc<TaskRegistry>,
+    task_id: &str,
+) -> tokio::task::JoinHandle<
+    Result<
+        lingxi_core::host::task_registry::AgentTerminalWaitOutcome,
+        lingxi_core::host::task_registry::TaskRegistryError,
+    >,
+> {
     use lingxi_core::host::task_registry::TaskRegistryHandle;
-
-    let (_dir, registry) = make_registry();
-    let registry = Arc::new(registry);
-    registry.bind_self(&registry);
-    let task_id = "agent-dropped-wait-live";
     let mut agent = agent_row(task_id);
     agent.agent_list_lifecycle =
         lingxi_core::host::task_registry::AgentListLocalLifecycleFacts::initialized_local_agent();
@@ -11931,6 +11521,16 @@ async fn dropped_agent_wait_after_claim_releases_before_later_completion() {
         }
         tokio::task::yield_now().await;
     }
+    waiting
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropped_agent_wait_after_claim_releases_before_later_completion() {
+    let (_dir, registry) = make_registry();
+    let registry = Arc::new(registry);
+    registry.bind_self(&registry);
+    let task_id = "agent-dropped-wait-live";
+    let waiting = start_agent_wait(&registry, task_id).await;
     assert!(registry.get(task_id).await.unwrap().base().notified);
 
     waiting.abort();
@@ -11974,32 +11574,7 @@ async fn dropped_agent_wait_racing_completion_finishes_terminal_finalizing() {
     let registry = Arc::new(registry);
     registry.bind_self(&registry);
     let task_id = "agent-dropped-wait-terminal-race";
-    let mut agent = agent_row(task_id);
-    agent.agent_list_lifecycle =
-        lingxi_core::host::task_registry::AgentListLocalLifecycleFacts::initialized_local_agent();
-    let agent_id = agent.agent_id;
-    registry
-        .insert_state_for_test(TaskState::LocalAgent(agent))
-        .await;
-
-    let waiting = {
-        let registry = registry.clone();
-        tokio::spawn(async move {
-            TaskRegistryHandle::wait_for_agent_terminal(
-                registry.as_ref(),
-                &agent_id.as_uuid().to_string(),
-                tokio_util::sync::CancellationToken::new(),
-                None,
-            )
-            .await
-        })
-    };
-    for _ in 0..20 {
-        if registry.get(task_id).await.unwrap().base().notified {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    let waiting = start_agent_wait(&registry, task_id).await;
     assert!(registry.get(task_id).await.unwrap().base().notified);
 
     registry

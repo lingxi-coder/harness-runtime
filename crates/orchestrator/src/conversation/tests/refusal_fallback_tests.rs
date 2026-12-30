@@ -19,14 +19,11 @@ fn orch_with_refusal_fallback(
         refusal_fallback_model: cfg_fallback.map(str::to_string),
         ..OrchestratorConfig::default()
     };
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         cfg,
         Arc::new(MockApiClient::new(vec![])),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(out.clone()),
-        Arc::new(StaticMemoryProvider::with_files(vec![])),
         PathBuf::from("/work/repo"),
     );
     (orch, out)
@@ -39,14 +36,11 @@ fn orch_with_refusal_chain(chain: &[&str]) -> (ConversationOrchestrator, MockOut
         refusal_fallback_chain: chain.iter().map(|s| (*s).to_string()).collect(),
         ..OrchestratorConfig::default()
     };
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         cfg,
         Arc::new(MockApiClient::new(vec![])),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(out.clone()),
-        Arc::new(StaticMemoryProvider::with_files(vec![])),
         PathBuf::from("/work/repo"),
     );
     (orch, out)

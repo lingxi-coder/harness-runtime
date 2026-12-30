@@ -21,7 +21,7 @@ fn api_service_interactivity_is_session_local() {
 
 #[test]
 fn prewarm_eligibility_follows_the_selected_route_and_transport() {
-    let transport = || FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = || FakeTransport::successful();
     let anthropic = make_adapter_for_protocol_with_websocket(
         ProtocolFamily::AnthropicMessages,
         ProviderId::AnthropicFirstParty,
@@ -200,7 +200,7 @@ fn native_mid_conversation_system_cache_keeps_provider_profiles_separate() {
 /// provider request IDs and must not appear in this persisted field.
 #[test]
 fn last_request_id_captures_request_id_header() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     assert_eq!(adapter.last_request_id(), None);
     assert_eq!(adapter.last_request_id_origin(), None);
@@ -267,7 +267,7 @@ fn last_request_id_captures_request_id_header() {
 fn build_request_keeps_system_source_for_sdk_projection() {
     let _guard = CACHE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::env::remove_var("DISABLE_PROMPT_CACHING");
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     // The main getSystemPrompt source vector keeps the banner separate
     // from its body. Custom --system-prompt input has a distinct role.
@@ -525,7 +525,7 @@ fn build_request_tool_reference_branch_follows_session_gate_not_toolset() {
         panic!("no tool_result placeholder found in {req:?}");
     };
 
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
 
     // Session gate ON, EMPTY toolset (no `ToolSearch` declaration present):
@@ -618,7 +618,7 @@ fn build_request_tool_reference_branch_follows_session_gate_not_toolset() {
 #[test]
 fn thinking_is_provider_aware() {
     use crate::model::thinking::ThinkingConfig;
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_request_adapter(transport);
     let build = |model: &str| {
         adapter
@@ -696,7 +696,7 @@ fn thinking_is_provider_aware() {
 /// mid-JSON.
 #[tokio::test]
 async fn a_side_query_without_a_ceiling_uses_the_model_request_default() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     let model = "claude-sonnet-4-20250514";
     let build = |max_tokens| {
@@ -764,7 +764,7 @@ async fn a_side_query_without_a_ceiling_uses_the_model_request_default() {
 fn build_request_keeps_system_source_when_cache_is_disabled() {
     let _guard = CACHE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_var("DISABLE_PROMPT_CACHING", "1");
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     let system =
         lingxi_llm_client::providers::anthropic::system_prompt::SystemPromptInput::source_vector(
@@ -811,7 +811,7 @@ fn build_request_global_cache_gate_respects_experimental_beta_disable() {
     std::env::remove_var(branding::GLOBAL_CACHE_SCOPE_ENV);
     std::env::remove_var("ANTHROPIC_BASE_URL");
     std::env::remove_var("_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL");
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     let sections = [
         lingxi_llm_client::providers::anthropic::system_prompt::SourceSection {
@@ -887,7 +887,7 @@ fn build_request_global_cache_gate_uses_native_default_without_subscription_or_o
     std::env::remove_var(branding::GLOBAL_CACHE_SCOPE_ENV);
     std::env::remove_var("ANTHROPIC_BASE_URL");
     std::env::remove_var("_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL");
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     let sections = [
         lingxi_llm_client::providers::anthropic::system_prompt::SourceSection {
@@ -1073,7 +1073,7 @@ fn build_request_cache_editing_dormant_by_default() {
     let _guard = CACHE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::env::remove_var("DISABLE_PROMPT_CACHING");
     std::env::remove_var(branding::CACHE_EDITING_ENV);
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     // Even a subscriber + injected edits must stay inert without the env.
     let adapter = make_adapter_with_subscriber(
         transport,
@@ -1123,7 +1123,7 @@ fn build_request_cache_editing_opt_in_remains_dormant_without_protocol() {
     std::env::remove_var("DISABLE_PROMPT_CACHING");
     std::env::remove_var("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS");
     std::env::set_var(branding::CACHE_EDITING_ENV, "1");
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     // pinned (pos 1, the tool_result user msg) deletes ref "dup" + "p1";
     // new (last user msg) deletes "dup" (collapsed by dedup) + "n1".
     let adapter = make_adapter_with_subscriber(
@@ -1183,7 +1183,7 @@ fn build_request_cache_editing_opt_in_remains_dormant_without_protocol() {
 
 #[test]
 fn build_request_sets_profile_when_provided() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_request_adapter(transport);
     let req = adapter
         .build_request(
@@ -1211,7 +1211,7 @@ fn build_request_sets_profile_when_provided() {
 
 #[test]
 fn build_request_leaves_profile_none_when_not_provided() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_request_adapter(transport);
     let req = adapter
         .build_request(
@@ -1238,7 +1238,7 @@ fn build_request_leaves_profile_none_when_not_provided() {
 
 #[tokio::test]
 async fn mod_request_effort_applies_only_inside_its_task_scope() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let service = make_request_adapter(transport);
     let ordinary = service
         .build_request(
@@ -1313,7 +1313,7 @@ async fn mod_request_effort_applies_only_inside_its_task_scope() {
 
 #[test]
 fn side_query_builder_preserves_all_canonical_request_controls() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     let req = adapter
         .build_side_query_request_with_thinking(
@@ -1605,7 +1605,7 @@ fn side_query_builder_rejects_non_string_source_system() {
 
 #[test]
 fn strict_side_query_builder_uses_json_schema_without_parent_tools() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     let schema = serde_json::json!({
         "type": "object",
@@ -1681,7 +1681,7 @@ async fn side_query_explicit_thinking_budget_survives_automatic_policy() {
 fn build_request_adaptive_models_preserve_automatic_output_budget() {
     let _g = THINKING_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_thinking_env();
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_request_adapter(transport); // default ThinkingConfig::Adaptive
 
     // Runtime preserves automatic intent; the SDK resolves each route budget.
@@ -1731,7 +1731,7 @@ fn build_request_adaptive_models_preserve_automatic_output_budget() {
 fn build_request_automatic_thinking_preserves_output_budget_intent() {
     let _g = THINKING_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_thinking_env();
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_request_adapter(transport); // default Adaptive intent, but model disallows adaptive
 
     // Preserve the original automatic manual budget. SDK preparation
@@ -1801,7 +1801,7 @@ async fn subagent_entry_point_inherits_session_thinking_config() {
 
     // The shared main-loop builder preserves automatic intent; the issued
     // body fits that intent to this model's 32K application output budget.
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport.clone());
     let expected = match adapter
         .build_request(
@@ -1860,7 +1860,7 @@ async fn subagent_entry_point_inherits_session_thinking_config() {
     );
 
     // Explicit session config (fixed budget): the subagent seam carries it too.
-    let transport2 = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport2 = FakeTransport::successful();
     let adapter2 = make_adapter(transport2.clone()).with_thinking(
         crate::model::thinking::ThinkingConfig::Enabled {
             budget_tokens: 2_048,
@@ -1889,7 +1889,7 @@ async fn subagent_entry_point_inherits_session_thinking_config() {
 fn live_thinking_update_applies_to_the_next_request() {
     let _g = THINKING_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_thinking_env();
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let service = make_adapter(transport);
 
     service.set_thinking(crate::model::thinking::ThinkingConfig::Enabled {
@@ -1940,7 +1940,7 @@ fn build_request_disable_thinking_env_drops_reasoning_sets_temperature() {
     let _g = THINKING_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_thinking_env();
     std::env::set_var(branding::DISABLE_THINKING_ENV, "1");
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_request_adapter(transport);
 
     let req = adapter
@@ -1975,7 +1975,7 @@ fn build_request_disable_thinking_env_drops_reasoning_sets_temperature() {
 fn build_request_explicit_max_tokens_override_wins() {
     let _g = THINKING_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_thinking_env();
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_request_adapter(transport);
     // Escalation override (Some) honored verbatim.
     let req = adapter
@@ -2012,7 +2012,7 @@ fn build_request_uses_selected_glm_ceiling_and_enforces_hard_output_limit() {
     entry.billing_model = model.into();
     entry.metadata.context_window_tokens = Some(256_000);
     entry.metadata.max_output_tokens = Some(230_400);
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let mut adapter = make_adapter(transport);
     adapter.client = Arc::new(
         ModelRuntime::from_config(ClientConfig {
@@ -2054,7 +2054,7 @@ fn build_request_uses_selected_glm_ceiling_and_enforces_hard_output_limit() {
 
 #[test]
 fn build_request_preserves_explicit_limit_for_registered_custom_model() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_request_adapter(transport);
     let request = adapter
         .build_request(
@@ -2124,7 +2124,7 @@ fn build_request_catalog_routes_preserve_automatic_budget_intent() {
 fn build_request_thinking_disabled_config_drops_reasoning() {
     let _g = THINKING_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_thinking_env();
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let mut adapter =
         make_adapter(transport).with_thinking(crate::model::thinking::ThinkingConfig::Disabled);
     let mut config = adapter.client.configuration();
@@ -2165,7 +2165,7 @@ fn build_request_thinking_disabled_config_drops_reasoning() {
 fn build_request_thinking_disabled_temperature_only_for_rhn_models() {
     let _g = THINKING_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_thinking_env();
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let mut adapter =
         make_adapter(transport).with_thinking(crate::model::thinking::ThinkingConfig::Disabled);
     let mut config = adapter.client.configuration();
@@ -2496,13 +2496,7 @@ async fn subscriber_429_is_terminal_in_adapter() {
         },
     );
     let result = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await;
     assert!(result.is_err(), "subscriber 429 must be terminal");
     // Only ONE execution — no retries.
@@ -2547,7 +2541,7 @@ async fn claude_subscription_does_not_stop_api_key_rate_limit_retry() {
 
 #[tokio::test]
 async fn unknown_routes_return_the_routing_error_without_dispatch() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let service = make_adapter(transport.clone());
     for (model, profile) in [
         ("unregistered-model", None),
@@ -2591,7 +2585,7 @@ fn a_claude_shaped_name_on_an_openai_profile_uses_the_openai_controls() {
         "https://api.openai.com/v1",
         "responses",
         "claude-sonnet-4-6",
-        FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+        FakeTransport::successful(),
     );
     let make = || {
         MessagesCreateRequest::new(
@@ -2616,7 +2610,7 @@ fn a_claude_shaped_name_on_an_openai_profile_uses_the_openai_controls() {
 
 #[tokio::test]
 async fn a_cross_protocol_retry_keeps_portable_effort_and_omits_claude_defaults() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let service =
         make_request_adapter(transport.clone()).with_request_metadata(crate::RequestMetadata {
             user_id: r#"{"session_id":"local-host"}"#.into(),

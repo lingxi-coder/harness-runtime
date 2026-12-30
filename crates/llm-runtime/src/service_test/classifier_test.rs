@@ -603,7 +603,7 @@ fn delayed_preparation_service(
 
 #[tokio::test(start_paused = true)]
 async fn classifier_stream_deadline_includes_route_credential_preparation() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let service = delayed_preparation_service(Duration::from_secs(1), false, transport.clone());
     let probe = Arc::new(AttemptProbe::default());
     service.set_model_attempt_hooks(Arc::new(probe.clone()));
@@ -630,7 +630,7 @@ async fn classifier_stream_deadline_includes_route_credential_preparation() {
 
 #[tokio::test(start_paused = true)]
 async fn pooled_model_validation_finishes_after_the_callers_wait() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let service = delayed_preparation_service(Duration::from_secs(20), true, transport.clone());
     let mut request = LlmRequest::new("claude-sonnet-4-6").with_user_text("Hi");
     request.profile = Some("physical-test".into());

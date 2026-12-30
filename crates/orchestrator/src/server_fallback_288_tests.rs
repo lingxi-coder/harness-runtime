@@ -84,14 +84,11 @@ fn orchestrator(
 ) {
     let api = Arc::new(MockApiClient::new(responses));
     let output = MockOutputStream::new();
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         config,
         api.clone(),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(output.clone()),
-        Arc::new(StaticMemoryProvider::with_files(vec![])),
         PathBuf::from("/work/repo"),
     );
     (orch, api, output)
@@ -634,10 +631,47 @@ async fn hot_resume_with_empty_snapshot_keeps_live_server_route_and_rehydrates_l
     assert_eq!(session.model_profile.as_deref(), Some(source_profile));
 }
 
+async fn write_fallback_transcript(
+    root: &std::path::Path,
+    session_uuid: uuid::Uuid,
+    cwd_string: &str,
+    rows: [Value; 3],
+) {
+    let rows = rows
+        .into_iter()
+        .map(|mut row| {
+            let object = row.as_object_mut().unwrap();
+            object.insert("sessionId".into(), json!(session_uuid.to_string()));
+            object.insert("timestamp".into(), json!("2026-10-03T12:34:56.000Z"));
+            object.insert("cwd".into(), json!(cwd_string));
+            object.insert("version".into(), json!("2.1.288"));
+            object.insert("isSidechain".into(), json!(false));
+            serde_json::from_value::<session::JsonlMessage>(row).unwrap()
+        })
+        .collect::<Vec<_>>();
+    let transcript_path = session::jsonl::session_path(root, cwd_string, &session_uuid.to_string());
+    tokio::fs::create_dir_all(transcript_path.parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::write(
+        &transcript_path,
+        format!(
+            "{}\n{}",
+            fixed_session_mode_header(session_uuid)
+                .to_json_string()
+                .unwrap(),
+            rows.iter()
+                .map(|row| serde_json::to_string(row).unwrap() + "\n")
+                .collect::<String>()
+        ),
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn cold_resume_uses_assistant_model_and_matching_notice_profiles_for_server_latch() {
     use platform_posix::fs::PosixFileSystem;
-    use session::JsonlMessage;
 
     let source = "claude-opus-4-8";
     let fallback = "claude-sonnet-4-6";
@@ -685,37 +719,8 @@ async fn cold_resume_uses_assistant_model_and_matching_notice_profiles_for_serve
                 "content":[{"type":"text","text":"fallback answer"}]
             }
         }),
-    ]
-    .into_iter()
-    .map(|mut row| {
-        let object = row.as_object_mut().unwrap();
-        object.insert("sessionId".into(), json!(session_uuid.to_string()));
-        object.insert("timestamp".into(), json!("2026-10-03T12:34:56.000Z"));
-        object.insert("cwd".into(), json!(cwd_string));
-        object.insert("version".into(), json!("2.1.288"));
-        object.insert("isSidechain".into(), json!(false));
-        serde_json::from_value::<JsonlMessage>(row).unwrap()
-    })
-    .collect::<Vec<_>>();
-    let transcript_path =
-        session::jsonl::session_path(temp.path(), &cwd_string, &session_uuid.to_string());
-    tokio::fs::create_dir_all(transcript_path.parent().unwrap())
-        .await
-        .unwrap();
-    tokio::fs::write(
-        &transcript_path,
-        format!(
-            "{}\n{}",
-            fixed_session_mode_header(session_uuid)
-                .to_json_string()
-                .unwrap(),
-            rows.iter()
-                .map(|row| serde_json::to_string(row).unwrap() + "\n")
-                .collect::<String>()
-        ),
-    )
-    .await
-    .unwrap();
+    ];
+    write_fallback_transcript(temp.path(), session_uuid, &cwd_string, rows).await;
 
     let adapter = Arc::new(MockApiClient::new(Vec::new()));
     let orch = ConversationOrchestrator::with_resume(
@@ -766,7 +771,6 @@ async fn cold_resume_uses_assistant_model_and_matching_notice_profiles_for_serve
 #[tokio::test]
 async fn cold_resume_notice_without_fallback_assistant_does_not_select_model_or_profile() {
     use platform_posix::fs::PosixFileSystem;
-    use session::JsonlMessage;
 
     let launch_model = "claude-opus-4-8";
     let fallback_model = "claude-sonnet-4-6";
@@ -813,37 +817,8 @@ async fn cold_resume_notice_without_fallback_assistant_does_not_select_model_or_
             "servingProfile":"first-party-anthropic",
             "isMeta":false
         }),
-    ]
-    .into_iter()
-    .map(|mut row| {
-        let object = row.as_object_mut().unwrap();
-        object.insert("sessionId".into(), json!(session_uuid.to_string()));
-        object.insert("timestamp".into(), json!("2026-10-03T12:34:56.000Z"));
-        object.insert("cwd".into(), json!(cwd_string));
-        object.insert("version".into(), json!("2.1.288"));
-        object.insert("isSidechain".into(), json!(false));
-        serde_json::from_value::<JsonlMessage>(row).unwrap()
-    })
-    .collect::<Vec<_>>();
-    let transcript_path =
-        session::jsonl::session_path(temp.path(), &cwd_string, &session_uuid.to_string());
-    tokio::fs::create_dir_all(transcript_path.parent().unwrap())
-        .await
-        .unwrap();
-    tokio::fs::write(
-        &transcript_path,
-        format!(
-            "{}\n{}",
-            fixed_session_mode_header(session_uuid)
-                .to_json_string()
-                .unwrap(),
-            rows.iter()
-                .map(|row| serde_json::to_string(row).unwrap() + "\n")
-                .collect::<String>()
-        ),
-    )
-    .await
-    .unwrap();
+    ];
+    write_fallback_transcript(temp.path(), session_uuid, &cwd_string, rows).await;
 
     let orch = ConversationOrchestrator::with_resume(
         OrchestratorConfig {

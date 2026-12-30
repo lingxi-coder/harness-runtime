@@ -200,6 +200,7 @@ impl Tool for FixtureTool {
         })
     }
 }
+#[derive(Default)]
 struct Gate {
     calls: AtomicUsize,
     deny: bool,
@@ -235,6 +236,33 @@ async fn prepare_bound(orch: &ConversationOrchestrator) -> orchestrator::Realtim
     prepared.account_scope = Some("explicit-service.realtime-test".into());
     prepared
 }
+fn gemini_limits() -> RealtimeAgentLimits {
+    RealtimeAgentLimits {
+        completion_boundary: RealtimeCompletionBoundary::Gemini38,
+        ..Default::default()
+    }
+}
+
+// Keep channel capacities, queued inputs and the lifetime of the owning Arc
+// explicit in each test. Image-enabled sessions use their own launch path.
+fn spawn_realtime(
+    orch: Arc<ConversationOrchestrator>,
+    prepared: orchestrator::RealtimeAgentContext,
+    (control, events): (RealtimeControl, RealtimeEvents),
+    inputs: mpsc::Receiver<RealtimeAgentInput>,
+    output: mpsc::Sender<RealtimeAgentOutput>,
+    limits: RealtimeAgentLimits,
+    cancel: &CancellationToken,
+) -> tokio::task::JoinHandle<Result<RealtimeAgentEnd, orchestrator::OrchestratorError>> {
+    let cancel = cancel.clone();
+    tokio::spawn(async move {
+        orch.run_realtime_agent(
+            prepared, control, events, inputs, output, limits, false, cancel,
+        )
+        .await
+    })
+}
+
 async fn fixture(gate: Arc<Gate>) -> (Arc<ConversationOrchestrator>, Arc<AtomicUsize>) {
     fixture_with_completion(gate, None).await
 }
@@ -618,13 +646,69 @@ impl RealtimeTransport for ObservedTransport {
     }
 }
 
-async fn connection() -> (
+type ProviderFrames = futures::channel::mpsc::UnboundedSender<Result<RealtimeFrame, RealtimeError>>;
+type TestConnection = (
     RealtimeControl,
     RealtimeEvents,
     tokio::task::JoinHandle<Result<(), RealtimeError>>,
-    futures::channel::mpsc::UnboundedSender<Result<RealtimeFrame, RealtimeError>>,
+    ProviderFrames,
     Arc<std::sync::Mutex<Vec<String>>>,
-) {
+);
+
+fn send_frame(provider: &ProviderFrames, text: impl Into<bytes::Bytes>) {
+    provider
+        .unbounded_send(Ok(RealtimeFrame::text(text)))
+        .unwrap();
+}
+
+fn pcm_input(data: &'static [u8], sample_rate_hz: u32) -> RealtimeAgentInput {
+    RealtimeAgentInput::Provider(RealtimeInput::Audio {
+        data: bytes::Bytes::from_static(data),
+        format: RealtimeAudioFormat::Pcm16 { sample_rate_hz },
+    })
+}
+
+async fn commit_audio(inputs: &mpsc::Sender<RealtimeAgentInput>) {
+    inputs
+        .send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
+        .await
+        .unwrap();
+}
+
+async fn timed_output(output: &mut mpsc::Receiver<RealtimeAgentOutput>) -> RealtimeAgentOutput {
+    tokio::time::timeout(Duration::from_secs(2), output.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn wait_for_timed_start(output: &mut mpsc::Receiver<RealtimeAgentOutput>) {
+    while !matches!(
+        timed_output(output).await,
+        RealtimeAgentOutput::AgentResponseStarted { .. }
+    ) {}
+}
+
+async fn wait_for_response_start(output: &mut mpsc::Receiver<RealtimeAgentOutput>) -> String {
+    loop {
+        if let RealtimeAgentOutput::AgentResponseStarted { turn_id } = output.recv().await.unwrap()
+        {
+            return turn_id;
+        }
+    }
+}
+
+fn manual_openai_codec() -> lingxi_llm_client::providers::openai::realtime::OpenAiRealtimeCodec {
+    use lingxi_llm_client::providers::openai::realtime::{
+        OpenAiRealtimeCodec, OpenAiRealtimeConfig,
+    };
+    OpenAiRealtimeCodec::new(OpenAiRealtimeConfig {
+        manual_turns: true,
+        ..Default::default()
+    })
+}
+
+async fn connection() -> TestConnection {
     connection_with_codec(Arc::new(Codec)).await
 }
 
@@ -639,17 +723,10 @@ fn admitted_inputs() -> (
     (sender, receiver)
 }
 
-async fn gemini_connection() -> (
-    RealtimeControl,
-    RealtimeEvents,
-    tokio::task::JoinHandle<Result<(), RealtimeError>>,
-    futures::channel::mpsc::UnboundedSender<Result<RealtimeFrame, RealtimeError>>,
-    Arc<std::sync::Mutex<Vec<String>>>,
-) {
+async fn gemini_connection() -> TestConnection {
     use lingxi_llm_client::providers::google::live::{GeminiLiveConfig, GeminiLiveSession};
     let (tx, rx) = futures::channel::mpsc::unbounded();
-    tx.unbounded_send(Ok(RealtimeFrame::text(r#"{"setupComplete":{}}"#)))
-        .unwrap();
+    send_frame(&tx, r#"{"setupComplete":{}}"#);
     let sent = Arc::new(std::sync::Mutex::new(vec![]));
     let transport = Arc::new(Transport {
         incoming: std::sync::Mutex::new(Some(rx)),
@@ -672,15 +749,7 @@ async fn gemini_connection() -> (
     (control, events, tokio::spawn(driver.run()), tx, sent)
 }
 
-async fn connection_with_codec(
-    codec: Arc<dyn RealtimeCodec>,
-) -> (
-    RealtimeControl,
-    RealtimeEvents,
-    tokio::task::JoinHandle<Result<(), RealtimeError>>,
-    futures::channel::mpsc::UnboundedSender<Result<RealtimeFrame, RealtimeError>>,
-    Arc<std::sync::Mutex<Vec<String>>>,
-) {
+async fn connection_with_codec(codec: Arc<dyn RealtimeCodec>) -> TestConnection {
     let (tx, rx) = futures::channel::mpsc::unbounded();
     let sent = Arc::new(std::sync::Mutex::new(vec![]));
     let transport = Transport {
@@ -711,9 +780,6 @@ async fn observed_openai_connection() -> (
     Arc<std::sync::Mutex<Vec<String>>>,
     Arc<AtomicUsize>,
 ) {
-    use lingxi_llm_client::providers::openai::realtime::{
-        OpenAiRealtimeCodec, OpenAiRealtimeConfig,
-    };
     let (tx, rx) = futures::channel::mpsc::unbounded();
     let sent = Arc::new(std::sync::Mutex::new(vec![]));
     let received = Arc::new(AtomicUsize::new(0));
@@ -722,10 +788,7 @@ async fn observed_openai_connection() -> (
         sent: sent.clone(),
         received: received.clone(),
     };
-    let codec = OpenAiRealtimeCodec::new(OpenAiRealtimeConfig {
-        manual_turns: true,
-        ..Default::default()
-    });
+    let codec = manual_openai_codec();
     let (session, driver) = RealtimeSession::connect(
         &transport,
         RealtimeConnectRequest {
@@ -752,20 +815,13 @@ async fn observed_openai_connection() -> (
 #[tokio::test]
 async fn unsolicited_provider_activity_never_admits_a_turn_or_executes_a_tool() {
     for kind in ["start", "tool", "audio", "text-delta", "output"] {
-        let gate = Arc::new(Gate {
-            calls: AtomicUsize::new(0),
-            deny: false,
-            release: None,
-            approved: AtomicBool::new(false),
-        });
+        let gate = Arc::new(Gate::default());
         let (orch, calls) = fixture(gate).await;
         let prepared = prepare_bound(&orch).await;
         let (control, events, driver, provider, _) = connection().await;
         let (_input_tx, inputs) = mpsc::channel(4);
         let (output, mut output_rx) = mpsc::channel(16);
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(kind)))
-            .unwrap();
+        send_frame(&provider, kind);
         let error = tokio::time::timeout(
             Duration::from_secs(2),
             orch.run_realtime_agent(
@@ -805,12 +861,7 @@ async fn queued_provider_tool_cannot_borrow_simultaneously_ready_local_input() {
         RealtimeInput::CommitAudio,
         RealtimeInput::Text("hello".into()),
     ] {
-        let gate = Arc::new(Gate {
-            calls: AtomicUsize::new(0),
-            deny: false,
-            release: None,
-            approved: AtomicBool::new(false),
-        });
+        let gate = Arc::new(Gate::default());
         let (orch, calls) = fixture(gate).await;
         let prepared = prepare_bound(&orch).await;
         let (control, events, driver, provider, _sent, received) =
@@ -819,9 +870,7 @@ async fn queued_provider_tool_cannot_borrow_simultaneously_ready_local_input() {
             json!({"type":"response.output_item.done","item":{"type":"function_call","call_id":"call","name":"fixture","arguments":"{}"}}),
             json!({"type":"session.updated"}),
         ] {
-            provider
-                .unbounded_send(Ok(RealtimeFrame::text(frame.to_string())))
-                .unwrap();
+            send_frame(&provider, frame.to_string());
         }
         wait_until(
             || received.load(Ordering::SeqCst) >= 2,
@@ -867,12 +916,7 @@ async fn queued_provider_tool_cannot_borrow_simultaneously_ready_local_input() {
 
 #[tokio::test]
 async fn queued_openai_commit_ack_cannot_claim_a_new_audio_input() {
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, _) = fixture(gate).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, provider, _, received) = observed_openai_connection().await;
@@ -880,62 +924,37 @@ async fn queued_openai_commit_ack_cannot_claim_a_new_audio_input() {
         json!({"type":"input_audio_buffer.committed","item_id":"ghost"}),
         json!({"type":"session.updated","session":{"id":"before"}}),
     ] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(frame.to_string())))
-            .unwrap();
+        send_frame(&provider, frame.to_string());
     }
     wait_until(
         || received.load(Ordering::SeqCst) >= 2,
         "old commit acknowledgement already queued",
     )
     .await;
-    let (input_tx, inputs) = mpsc::channel(8);
-    input_tx
-        .try_send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
-        .unwrap();
+    let (_input_tx, inputs) = admitted_inputs();
     let (output, mut output_rx) = mpsc::channel(32);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let orch = orch.clone();
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                Default::default(),
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
-    while !matches!(
-        tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        RealtimeAgentOutput::AgentResponseStarted { .. }
-    ) {}
+    let task = spawn_realtime(
+        orch.clone(),
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        RealtimeAgentLimits::default(),
+        &cancel,
+    );
+    wait_for_timed_start(&mut output_rx).await;
     for frame in [
         json!({"type":"input_audio_buffer.committed","item_id":"actual"}),
         json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"actual","transcript":"actual"}),
         json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"ghost","transcript":"forged"}),
         json!({"type":"session.updated","session":{"id":"after"}}),
     ] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(frame.to_string())))
-            .unwrap();
+        send_frame(&provider, frame.to_string());
     }
     let mut saw_actual = false;
     loop {
-        match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
+        match timed_output(&mut output_rx).await {
             RealtimeAgentOutput::Provider(RealtimeEvent::Transcript {
                 item_id: Some(id), ..
             }) if id == "ghost" => panic!("old acknowledgement claimed the new input"),
@@ -969,44 +988,23 @@ async fn queued_openai_commit_ack_cannot_claim_a_new_audio_input() {
 
 #[tokio::test]
 async fn input_transcript_before_commit_is_forwarded_without_admitting_or_persisting() {
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, _) = fixture(gate).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, provider, sent) = connection().await;
     let (input_tx, inputs) = mpsc::channel(4);
     let (output, mut output_rx) = mpsc::channel(16);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let orch = orch.clone();
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                Default::default(),
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
-    input_tx
-        .send(RealtimeAgentInput::Provider(RealtimeInput::Audio {
-            data: bytes::Bytes::from_static(&[0, 0]),
-            format: RealtimeAudioFormat::Pcm16 {
-                sample_rate_hz: 24_000,
-            },
-        }))
-        .await
-        .unwrap();
+    let task = spawn_realtime(
+        orch.clone(),
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        RealtimeAgentLimits::default(),
+        &cancel,
+    );
+    input_tx.send(pcm_input(&[0, 0], 24_000)).await.unwrap();
     wait_until(
         || {
             sent.lock()
@@ -1017,9 +1015,7 @@ async fn input_transcript_before_commit_is_forwarded_without_admitting_or_persis
         "local audio sent",
     )
     .await;
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text("input-partial")))
-        .unwrap();
+    send_frame(&provider, "input-partial");
     assert!(matches!(
         output_rx.recv().await.unwrap(),
         RealtimeAgentOutput::Provider(RealtimeEvent::Transcript {
@@ -1029,10 +1025,7 @@ async fn input_transcript_before_commit_is_forwarded_without_admitting_or_persis
     ));
     assert!(orch.snapshot_history().await.is_empty());
     assert!(output_rx.try_recv().is_err());
-    input_tx
-        .send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
-        .await
-        .unwrap();
+    commit_audio(&input_tx).await;
     assert!(matches!(
         output_rx.recv().await.unwrap(),
         RealtimeAgentOutput::AgentResponseStarted { .. }
@@ -1045,43 +1038,23 @@ async fn input_transcript_before_commit_is_forwarded_without_admitting_or_persis
 #[tokio::test]
 async fn realtime_output_burst_waits_for_the_consumer_and_remains_cancellable() {
     for consume in [true, false] {
-        let gate = Arc::new(Gate {
-            calls: AtomicUsize::new(0),
-            deny: false,
-            release: None,
-            approved: AtomicBool::new(false),
-        });
+        let gate = Arc::new(Gate::default());
         let (orch, _) = fixture(gate).await;
         let prepared = prepare_bound(&orch).await;
         let (control, events, driver, provider, sent) = connection().await;
         let (input_tx, inputs) = mpsc::channel(8);
         let (output, mut output_rx) = mpsc::channel(1);
         let cancel = CancellationToken::new();
-        let task = tokio::spawn({
-            let cancel = cancel.clone();
-            async move {
-                orch.run_realtime_agent(
-                    prepared,
-                    control,
-                    events,
-                    inputs,
-                    output,
-                    Default::default(),
-                    false,
-                    cancel,
-                )
-                .await
-            }
-        });
-        input_tx
-            .send(RealtimeAgentInput::Provider(RealtimeInput::Audio {
-                data: bytes::Bytes::from_static(&[0, 0]),
-                format: RealtimeAudioFormat::Pcm16 {
-                    sample_rate_hz: 24_000,
-                },
-            }))
-            .await
-            .unwrap();
+        let task = spawn_realtime(
+            orch,
+            prepared,
+            (control, events),
+            inputs,
+            output,
+            RealtimeAgentLimits::default(),
+            &cancel,
+        );
+        input_tx.send(pcm_input(&[0, 0], 24_000)).await.unwrap();
         wait_until(
             || {
                 sent.lock()
@@ -1093,9 +1066,7 @@ async fn realtime_output_burst_waits_for_the_consumer_and_remains_cancellable() 
         )
         .await;
         for _ in 0..48 {
-            provider
-                .unbounded_send(Ok(RealtimeFrame::text("input-partial")))
-                .unwrap();
+            send_frame(&provider, "input-partial");
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(
@@ -1105,10 +1076,7 @@ async fn realtime_output_burst_waits_for_the_consumer_and_remains_cancellable() 
         if consume {
             for _ in 0..48 {
                 assert!(matches!(
-                    tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                        .await
-                        .unwrap()
-                        .unwrap(),
+                    timed_output(&mut output_rx).await,
                     RealtimeAgentOutput::Provider(RealtimeEvent::Transcript {
                         direction: RealtimeTranscriptDirection::Input,
                         final_chunk: false,
@@ -1116,10 +1084,7 @@ async fn realtime_output_burst_waits_for_the_consumer_and_remains_cancellable() 
                     })
                 ));
             }
-            input_tx
-                .send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
-                .await
-                .unwrap();
+            commit_audio(&input_tx).await;
             next_agent_started(&mut output_rx).await;
         }
         cancel.cancel();
@@ -1143,12 +1108,7 @@ async fn rejected_local_input_never_emits_start_or_runs_provider_tool() {
         RealtimeInput::CommitAudio,
         RealtimeInput::Text("hello".into()),
     ] {
-        let gate = Arc::new(Gate {
-            calls: AtomicUsize::new(0),
-            deny: false,
-            release: None,
-            approved: AtomicBool::new(false),
-        });
+        let gate = Arc::new(Gate::default());
         let (orch, calls) = fixture(gate).await;
         let prepared = prepare_bound(&orch).await;
         let (control, events, driver, _provider, _) =
@@ -1193,12 +1153,7 @@ async fn admitted_audio_and_text_precede_queued_provider_work_and_keep_one_id() 
         RealtimeInput::CommitAudio,
         RealtimeInput::Text("hello".into()),
     ] {
-        let gate = Arc::new(Gate {
-            calls: AtomicUsize::new(0),
-            deny: false,
-            release: None,
-            approved: AtomicBool::new(false),
-        });
+        let gate = Arc::new(Gate::default());
         let (orch, calls) = fixture(gate).await;
         let prepared = prepare_bound(&orch).await;
         let (control, events, driver, provider, sent) = connection().await;
@@ -1208,31 +1163,22 @@ async fn admitted_audio_and_text_precede_queued_provider_work_and_keep_one_id() 
         input_tx
             .try_send(RealtimeAgentInput::Provider(input))
             .unwrap();
-        let task = tokio::spawn({
-            let cancel = cancel.clone();
-            async move {
-                orch.run_realtime_agent(
-                    prepared,
-                    control,
-                    events,
-                    inputs,
-                    output,
-                    Default::default(),
-                    false,
-                    cancel,
-                )
-                .await
-            }
-        });
+        let task = spawn_realtime(
+            orch,
+            prepared,
+            (control, events),
+            inputs,
+            output,
+            RealtimeAgentLimits::default(),
+            &cancel,
+        );
         let RealtimeAgentOutput::AgentResponseStarted { turn_id: id } =
             output_rx.recv().await.unwrap()
         else {
             panic!("local admission must precede provider work")
         };
         for kind in ["start", "tool"] {
-            provider
-                .unbounded_send(Ok(RealtimeFrame::text(kind)))
-                .unwrap();
+            send_frame(&provider, kind);
         }
         wait_until(
             || {
@@ -1247,16 +1193,10 @@ async fn admitted_audio_and_text_precede_queued_provider_work_and_keep_one_id() 
         )
         .await;
         for kind in ["done", "start-continuation", "done-continuation"] {
-            provider
-                .unbounded_send(Ok(RealtimeFrame::text(kind)))
-                .unwrap();
+            send_frame(&provider, kind);
         }
         loop {
-            match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap()
-            {
+            match timed_output(&mut output_rx).await {
                 RealtimeAgentOutput::AgentResponseStarted { .. } => {
                     panic!("continuation allocated a second local turn")
                 }
@@ -1275,46 +1215,25 @@ async fn admitted_audio_and_text_precede_queued_provider_work_and_keep_one_id() 
 
 #[tokio::test]
 async fn late_and_fragmented_audio_transcripts_survive_terminal_without_a_new_turn() {
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, _) = fixture(gate).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, provider, _) = connection().await;
     let (_input_tx, inputs) = admitted_inputs();
     let (output, mut output_rx) = mpsc::channel(32);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let orch = orch.clone();
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                Default::default(),
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
-    while !matches!(
-        tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        RealtimeAgentOutput::AgentResponseStarted { .. }
-    ) {}
+    let task = spawn_realtime(
+        orch.clone(),
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        RealtimeAgentLimits::default(),
+        &cancel,
+    );
+    wait_for_timed_start(&mut output_rx).await;
     for kind in ["audio-committed", "input-partial", "start", "done"] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(kind)))
-            .unwrap();
+        send_frame(&provider, kind);
     }
     loop {
         if matches!(
@@ -1325,9 +1244,7 @@ async fn late_and_fragmented_audio_transcripts_survive_terminal_without_a_new_tu
         }
     }
     for kind in ["input", "input"] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(kind)))
-            .unwrap();
+        send_frame(&provider, kind);
         loop {
             match output_rx.recv().await.unwrap() {
                 RealtimeAgentOutput::AgentResponseStarted { .. } => {
@@ -1341,18 +1258,10 @@ async fn late_and_fragmented_audio_transcripts_survive_terminal_without_a_new_tu
             }
         }
     }
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text("input-second")))
-        .unwrap();
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text("ready")))
-        .unwrap();
+    send_frame(&provider, "input-second");
+    send_frame(&provider, "ready");
     loop {
-        match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
+        match timed_output(&mut output_rx).await {
             RealtimeAgentOutput::Provider(RealtimeEvent::Transcript {
                 item_id: Some(id), ..
             }) if id == "item-input-second" => panic!("uncommitted input reached the host"),
@@ -1375,68 +1284,32 @@ async fn late_and_fragmented_audio_transcripts_survive_terminal_without_a_new_tu
 
 #[tokio::test]
 async fn openai_transcripts_require_a_locally_committed_audio_item() {
-    use lingxi_llm_client::providers::openai::realtime::{
-        OpenAiRealtimeCodec, OpenAiRealtimeConfig,
-    };
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, _) = fixture(gate).await;
     let prepared = prepare_bound(&orch).await;
-    let codec = OpenAiRealtimeCodec::new(OpenAiRealtimeConfig {
-        manual_turns: true,
-        ..Default::default()
-    });
+    let codec = manual_openai_codec();
     let (control, events, driver, provider, _) = connection_with_codec(Arc::new(codec)).await;
     let (input_tx, inputs) = mpsc::channel(8);
     let (output, mut output_rx) = mpsc::channel(64);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let orch = orch.clone();
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                Default::default(),
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
+    let task = spawn_realtime(
+        orch.clone(),
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        RealtimeAgentLimits::default(),
+        &cancel,
+    );
 
-    input_tx
-        .send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
-        .await
-        .unwrap();
-    while !matches!(
-        tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        RealtimeAgentOutput::AgentResponseStarted { .. }
-    ) {}
+    commit_audio(&input_tx).await;
+    wait_for_timed_start(&mut output_rx).await;
     // A final can race its commit acknowledgement. It stays out of history
     // until that exact item receives the acknowledgement for a local commit.
-    provider.unbounded_send(Ok(RealtimeFrame::text(json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"audio-a","transcript":"first"}).to_string()))).unwrap();
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text(
-            json!({"type":"session.updated"}).to_string(),
-        )))
-        .unwrap();
+    send_frame(&provider, json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"audio-a","transcript":"first"}).to_string());
+    send_frame(&provider, json!({"type":"session.updated"}).to_string());
     loop {
-        match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
+        match timed_output(&mut output_rx).await {
             RealtimeAgentOutput::Provider(RealtimeEvent::Transcript {
                 final_chunk: true, ..
             }) => panic!("unconfirmed final reached the host"),
@@ -1445,18 +1318,13 @@ async fn openai_transcripts_require_a_locally_committed_audio_item() {
         }
     }
     assert!(orch.snapshot_history().await.is_empty());
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text(
-            json!({"type":"input_audio_buffer.committed","item_id":"audio-a"}).to_string(),
-        )))
-        .unwrap();
+    send_frame(
+        &provider,
+        json!({"type":"input_audio_buffer.committed","item_id":"audio-a"}).to_string(),
+    );
     let mut saw_confirmed_final = false;
     loop {
-        match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
+        match timed_output(&mut output_rx).await {
             RealtimeAgentOutput::Provider(RealtimeEvent::Transcript {
                 item_id: Some(id),
                 final_chunk: true,
@@ -1479,71 +1347,41 @@ async fn openai_transcripts_require_a_locally_committed_audio_item() {
         json!({"type":"response.created","response":{"id":"response-a"}}),
         json!({"type":"response.done","response":{"id":"response-a","status":"completed"}}),
     ] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(frame.to_string())))
-            .unwrap();
+        send_frame(&provider, frame.to_string());
     }
     while !matches!(
-        tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
+        timed_output(&mut output_rx).await,
         RealtimeAgentOutput::AgentTurnCompleted { .. }
     ) {}
 
-    input_tx
-        .send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
-        .await
-        .unwrap();
-    while !matches!(
-        tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        RealtimeAgentOutput::AgentResponseStarted { .. }
-    ) {}
+    commit_audio(&input_tx).await;
+    wait_for_timed_start(&mut output_rx).await;
     for frame in [
         json!({"type":"input_audio_buffer.committed","item_id":"audio-a"}),
         json!({"type":"input_audio_buffer.committed","item_id":"audio-b"}),
         json!({"type":"response.created","response":{"id":"response-b"}}),
         json!({"type":"response.done","response":{"id":"response-b","status":"completed"}}),
     ] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(frame.to_string())))
-            .unwrap();
+        send_frame(&provider, frame.to_string());
     }
     while !matches!(
-        tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
+        timed_output(&mut output_rx).await,
         RealtimeAgentOutput::AgentTurnCompleted { .. }
     ) {}
     for (id, text) in [("audio-b", "second"), ("audio-b", "second")] {
-        provider.unbounded_send(Ok(RealtimeFrame::text(json!({"type":"conversation.item.input_audio_transcription.completed","item_id":id,"transcript":text}).to_string()))).unwrap();
+        send_frame(&provider, json!({"type":"conversation.item.input_audio_transcription.completed","item_id":id,"transcript":text}).to_string());
         while !matches!(
-            tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap(),
+            timed_output(&mut output_rx).await,
             RealtimeAgentOutput::Provider(RealtimeEvent::Transcript {
                 final_chunk: true,
                 ..
             })
         ) {}
     }
-    provider.unbounded_send(Ok(RealtimeFrame::text(json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"uncommitted","transcript":"forged"}).to_string()))).unwrap();
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text(
-            json!({"type":"session.updated"}).to_string(),
-        )))
-        .unwrap();
+    send_frame(&provider, json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"uncommitted","transcript":"forged"}).to_string());
+    send_frame(&provider, json!({"type":"session.updated"}).to_string());
     loop {
-        match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
+        match timed_output(&mut output_rx).await {
             RealtimeAgentOutput::Provider(RealtimeEvent::Transcript {
                 item_id: Some(id), ..
             }) if id == "uncommitted" => panic!("uncommitted final reached the host"),
@@ -1565,25 +1403,11 @@ async fn openai_transcripts_require_a_locally_committed_audio_item() {
         )))
         .await
         .unwrap();
-    while !matches!(
-        tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        RealtimeAgentOutput::AgentResponseStarted { .. }
-    ) {}
-    provider.unbounded_send(Ok(RealtimeFrame::text(json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"text-turn-forgery","transcript":"forged"}).to_string()))).unwrap();
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text(
-            json!({"type":"session.updated"}).to_string(),
-        )))
-        .unwrap();
+    wait_for_timed_start(&mut output_rx).await;
+    send_frame(&provider, json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"text-turn-forgery","transcript":"forged"}).to_string());
+    send_frame(&provider, json!({"type":"session.updated"}).to_string());
     loop {
-        match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
+        match timed_output(&mut output_rx).await {
             RealtimeAgentOutput::Provider(RealtimeEvent::Transcript {
                 item_id: Some(id), ..
             }) if id == "text-turn-forgery" => {
@@ -1608,54 +1432,27 @@ async fn openai_transcripts_require_a_locally_committed_audio_item() {
 
 #[tokio::test]
 async fn openai_unowned_fragment_cannot_borrow_a_later_audio_commit() {
-    use lingxi_llm_client::providers::openai::realtime::{
-        OpenAiRealtimeCodec, OpenAiRealtimeConfig,
-    };
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, _) = fixture(gate).await;
     let prepared = prepare_bound(&orch).await;
-    let codec = OpenAiRealtimeCodec::new(OpenAiRealtimeConfig {
-        manual_turns: true,
-        ..Default::default()
-    });
+    let codec = manual_openai_codec();
     let (control, events, driver, provider, _) = connection_with_codec(Arc::new(codec)).await;
     let (input_tx, inputs) = mpsc::channel(8);
     let (output, mut output_rx) = mpsc::channel(64);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let orch = orch.clone();
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                Default::default(),
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
-    provider.unbounded_send(Ok(RealtimeFrame::text(json!({"type":"conversation.item.input_audio_transcription.delta","item_id":"poisoned","delta":"forged "}).to_string()))).unwrap();
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text(
-            json!({"type":"session.updated"}).to_string(),
-        )))
-        .unwrap();
+    let task = spawn_realtime(
+        orch.clone(),
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        RealtimeAgentLimits::default(),
+        &cancel,
+    );
+    send_frame(&provider, json!({"type":"conversation.item.input_audio_transcription.delta","item_id":"poisoned","delta":"forged "}).to_string());
+    send_frame(&provider, json!({"type":"session.updated"}).to_string());
     loop {
-        match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
+        match timed_output(&mut output_rx).await {
             RealtimeAgentOutput::Provider(RealtimeEvent::Transcript { .. }) => {
                 panic!("unowned input reached the host")
             }
@@ -1663,32 +1460,17 @@ async fn openai_unowned_fragment_cannot_borrow_a_later_audio_commit() {
             _ => {}
         }
     }
-    input_tx
-        .send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
-        .await
-        .unwrap();
-    while !matches!(
-        tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        RealtimeAgentOutput::AgentResponseStarted { .. }
-    ) {}
+    commit_audio(&input_tx).await;
+    wait_for_timed_start(&mut output_rx).await;
     for frame in [
         json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"poisoned","transcript":"forged real"}),
         json!({"type":"input_audio_buffer.committed","item_id":"poisoned"}),
         json!({"type":"session.updated"}),
     ] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(frame.to_string())))
-            .unwrap();
+        send_frame(&provider, frame.to_string());
     }
     loop {
-        match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
+        match timed_output(&mut output_rx).await {
             RealtimeAgentOutput::Provider(RealtimeEvent::Transcript { .. }) => {
                 panic!("tainted input borrowed a later commit")
             }
@@ -1704,75 +1486,41 @@ async fn openai_unowned_fragment_cannot_borrow_a_later_audio_commit() {
 
 #[tokio::test]
 async fn gemini_transcripts_require_the_admitted_audio_turn() {
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, _) = fixture(gate).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, provider, _) = gemini_connection().await;
     let (input_tx, inputs) = mpsc::channel(8);
     let (output, mut output_rx) = mpsc::channel(64);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let orch = orch.clone();
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                RealtimeAgentLimits {
-                    completion_boundary: RealtimeCompletionBoundary::Gemini38,
-                    ..Default::default()
-                },
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
-    input_tx
-        .send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
-        .await
-        .unwrap();
-    while !matches!(
-        tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        RealtimeAgentOutput::AgentResponseStarted { .. }
-    ) {}
+    let task = spawn_realtime(
+        orch.clone(),
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        gemini_limits(),
+        &cancel,
+    );
+    commit_audio(&input_tx).await;
+    wait_for_timed_start(&mut output_rx).await;
     for frame in [
         json!({"serverContent":{"inputTranscription":{"text":"first "}}}),
         json!({"serverContent":{"inputTranscription":{"text":"audio"},"turnComplete":true,"interactionStatus":"IDLE"}}),
     ] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(frame.to_string())))
-            .unwrap();
+        send_frame(&provider, frame.to_string());
     }
     while !matches!(
-        tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
+        timed_output(&mut output_rx).await,
         RealtimeAgentOutput::AgentTurnCompleted { .. }
     ) {}
     assert_eq!(
         orch.snapshot_history().await[0].text_content(),
         "first audio"
     );
-    provider.unbounded_send(Ok(RealtimeFrame::text(json!({"serverContent":{"inputTranscription":{"text":"unadmitted"},"turnComplete":true,"interactionStatus":"IDLE"}}).to_string()))).unwrap();
+    send_frame(&provider, json!({"serverContent":{"inputTranscription":{"text":"unadmitted"},"turnComplete":true,"interactionStatus":"IDLE"}}).to_string());
     loop {
-        match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
+        match timed_output(&mut output_rx).await {
             RealtimeAgentOutput::Provider(RealtimeEvent::Transcript { ref text, .. })
                 if text == "unadmitted" =>
             {
@@ -1805,50 +1553,29 @@ async fn gemini_transcripts_require_the_admitted_audio_turn() {
 #[tokio::test]
 async fn gemini_precommit_fragments_need_locally_streamed_audio() {
     for poisoned in [false, true] {
-        let gate = Arc::new(Gate {
-            calls: AtomicUsize::new(0),
-            deny: false,
-            release: None,
-            approved: AtomicBool::new(false),
-        });
+        let gate = Arc::new(Gate::default());
         let (orch, _) = fixture(gate).await;
         let prepared = prepare_bound(&orch).await;
         let (control, events, driver, provider, sent) = gemini_connection().await;
         let (input_tx, inputs) = mpsc::channel(8);
         let (output, mut output_rx) = mpsc::channel(64);
         let cancel = CancellationToken::new();
-        let task = tokio::spawn({
-            let orch = orch.clone();
-            let cancel = cancel.clone();
-            async move {
-                orch.run_realtime_agent(
-                    prepared,
-                    control,
-                    events,
-                    inputs,
-                    output,
-                    RealtimeAgentLimits {
-                        completion_boundary: RealtimeCompletionBoundary::Gemini38,
-                        ..Default::default()
-                    },
-                    false,
-                    cancel,
-                )
-                .await
-            }
-        });
+        let task = spawn_realtime(
+            orch.clone(),
+            prepared,
+            (control, events),
+            inputs,
+            output,
+            gemini_limits(),
+            &cancel,
+        );
         if poisoned {
-            provider
-                .unbounded_send(Ok(RealtimeFrame::text(
-                    json!({"serverContent":{"inputTranscription":{"text":"forged "}}}).to_string(),
-                )))
-                .unwrap();
+            send_frame(
+                &provider,
+                json!({"serverContent":{"inputTranscription":{"text":"forged "}}}).to_string(),
+            );
             loop {
-                match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                    .await
-                    .unwrap()
-                    .unwrap()
-                {
+                match timed_output(&mut output_rx).await {
                     RealtimeAgentOutput::Provider(RealtimeEvent::Transcript { .. }) => {
                         panic!("unowned fragment reached the host")
                     }
@@ -1865,15 +1592,7 @@ async fn gemini_precommit_fragments_need_locally_streamed_audio() {
                 }
             }
         }
-        input_tx
-            .send(RealtimeAgentInput::Provider(RealtimeInput::Audio {
-                data: bytes::Bytes::from_static(&[0, 0]),
-                format: RealtimeAudioFormat::Pcm16 {
-                    sample_rate_hz: 16_000,
-                },
-            }))
-            .await
-            .unwrap();
+        input_tx.send(pcm_input(&[0, 0], 16_000)).await.unwrap();
         wait_until(
             || {
                 sent.lock()
@@ -1884,17 +1603,12 @@ async fn gemini_precommit_fragments_need_locally_streamed_audio() {
             "Gemini local audio sent",
         )
         .await;
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(
-                json!({"serverContent":{"inputTranscription":{"text":"spoken "}}}).to_string(),
-            )))
-            .unwrap();
+        send_frame(
+            &provider,
+            json!({"serverContent":{"inputTranscription":{"text":"spoken "}}}).to_string(),
+        );
         loop {
-            match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap()
-            {
+            match timed_output(&mut output_rx).await {
                 RealtimeAgentOutput::Provider(RealtimeEvent::Transcript { ref text, .. })
                     if text == "spoken " =>
                 {
@@ -1914,23 +1628,11 @@ async fn gemini_precommit_fragments_need_locally_streamed_audio() {
             }
         }
         assert!(orch.snapshot_history().await.is_empty());
-        input_tx
-            .send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
-            .await
-            .unwrap();
+        commit_audio(&input_tx).await;
+        wait_for_timed_start(&mut output_rx).await;
+        send_frame(&provider, json!({"serverContent":{"inputTranscription":{"text":"audio"},"turnComplete":true,"interactionStatus":"IDLE"}}).to_string());
         while !matches!(
-            tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap(),
-            RealtimeAgentOutput::AgentResponseStarted { .. }
-        ) {}
-        provider.unbounded_send(Ok(RealtimeFrame::text(json!({"serverContent":{"inputTranscription":{"text":"audio"},"turnComplete":true,"interactionStatus":"IDLE"}}).to_string()))).unwrap();
-        while !matches!(
-            tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap(),
+            timed_output(&mut output_rx).await,
             RealtimeAgentOutput::AgentTurnCompleted { .. }
         ) {}
         let history = orch.snapshot_history().await;
@@ -1957,18 +1659,11 @@ async fn gemini_precommit_fragments_need_locally_streamed_audio() {
 #[tokio::test]
 async fn queued_gemini_fragment_cannot_borrow_simultaneously_ready_audio() {
     use lingxi_llm_client::providers::google::live::{GeminiLiveConfig, GeminiLiveSession};
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, _) = fixture(gate).await;
     let prepared = prepare_bound(&orch).await;
     let (provider, rx) = futures::channel::mpsc::unbounded();
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text(r#"{"setupComplete":{}}"#)))
-        .unwrap();
+    send_frame(&provider, r#"{"setupComplete":{}}"#);
     let received = Arc::new(AtomicUsize::new(0));
     let transport = Arc::new(ObservedTransport {
         incoming: std::sync::Mutex::new(Some(rx)),
@@ -1990,16 +1685,13 @@ async fn queued_gemini_fragment_cannot_borrow_simultaneously_ready_audio() {
     let (control, events) = session.into_realtime_parts();
     control.import_history(vec![]).unwrap();
     let driver = tokio::spawn(driver.run());
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text(
-            json!({"serverContent":{"inputTranscription":{"text":"forged "}}}).to_string(),
-        )))
-        .unwrap();
+    send_frame(
+        &provider,
+        json!({"serverContent":{"inputTranscription":{"text":"forged "}}}).to_string(),
+    );
     // Seeing the next frame pulled proves the prior frame was decoded and its
     // normalized events were enqueued before either local input is admitted.
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text(json!({"goAway":{}}).to_string())))
-        .unwrap();
+    send_frame(&provider, json!({"goAway":{}}).to_string());
     wait_until(
         || received.load(Ordering::SeqCst) >= 3,
         "provider transcript already queued",
@@ -2007,53 +1699,25 @@ async fn queued_gemini_fragment_cannot_borrow_simultaneously_ready_audio() {
     .await;
 
     let (input_tx, inputs) = mpsc::channel(8);
-    input_tx
-        .try_send(RealtimeAgentInput::Provider(RealtimeInput::Audio {
-            data: bytes::Bytes::from_static(&[0, 0]),
-            format: RealtimeAudioFormat::Pcm16 {
-                sample_rate_hz: 16_000,
-            },
-        }))
-        .unwrap();
+    input_tx.try_send(pcm_input(&[0, 0], 16_000)).unwrap();
     input_tx
         .try_send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
         .unwrap();
     let (output, mut output_rx) = mpsc::channel(64);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let orch = orch.clone();
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                RealtimeAgentLimits {
-                    completion_boundary: RealtimeCompletionBoundary::Gemini38,
-                    ..Default::default()
-                },
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
-    while !matches!(
-        tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        RealtimeAgentOutput::AgentResponseStarted { .. }
-    ) {}
-    provider.unbounded_send(Ok(RealtimeFrame::text(json!({"serverContent":{"inputTranscription":{"text":"real"},"turnComplete":true,"interactionStatus":"IDLE"}}).to_string()))).unwrap();
+    let task = spawn_realtime(
+        orch.clone(),
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        gemini_limits(),
+        &cancel,
+    );
+    wait_for_timed_start(&mut output_rx).await;
+    send_frame(&provider, json!({"serverContent":{"inputTranscription":{"text":"real"},"turnComplete":true,"interactionStatus":"IDLE"}}).to_string());
     loop {
-        match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
+        match timed_output(&mut output_rx).await {
             RealtimeAgentOutput::Provider(RealtimeEvent::Transcript {
                 direction: RealtimeTranscriptDirection::Input,
                 ..
@@ -2071,23 +1735,15 @@ async fn queued_gemini_fragment_cannot_borrow_simultaneously_ready_audio() {
 #[tokio::test]
 async fn undriven_gemini_frame_precedes_local_audio_admission() {
     use lingxi_llm_client::providers::google::live::{GeminiLiveConfig, GeminiLiveSession};
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, _) = fixture(gate).await;
     let prepared = prepare_bound(&orch).await;
     let (provider, rx) = futures::channel::mpsc::unbounded();
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text(r#"{"setupComplete":{}}"#)))
-        .unwrap();
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text(
-            json!({"serverContent":{"inputTranscription":{"text":"forged "}}}).to_string(),
-        )))
-        .unwrap();
+    send_frame(&provider, r#"{"setupComplete":{}}"#);
+    send_frame(
+        &provider,
+        json!({"serverContent":{"inputTranscription":{"text":"forged "}}}).to_string(),
+    );
     let transport = Arc::new(Transport {
         incoming: std::sync::Mutex::new(Some(rx)),
         sent: Arc::new(std::sync::Mutex::new(vec![])),
@@ -2107,39 +1763,21 @@ async fn undriven_gemini_frame_precedes_local_audio_admission() {
     let (control, events) = session.into_realtime_parts();
     control.import_history(vec![]).unwrap();
     let (input_tx, inputs) = mpsc::channel(8);
-    input_tx
-        .try_send(RealtimeAgentInput::Provider(RealtimeInput::Audio {
-            data: bytes::Bytes::from_static(&[0, 0]),
-            format: RealtimeAudioFormat::Pcm16 {
-                sample_rate_hz: 16_000,
-            },
-        }))
-        .unwrap();
+    input_tx.try_send(pcm_input(&[0, 0], 16_000)).unwrap();
     input_tx
         .try_send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
         .unwrap();
     let (output, mut output_rx) = mpsc::channel(64);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let orch = orch.clone();
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                RealtimeAgentLimits {
-                    completion_boundary: RealtimeCompletionBoundary::Gemini38,
-                    ..Default::default()
-                },
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
+    let task = spawn_realtime(
+        orch.clone(),
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        gemini_limits(),
+        &cancel,
+    );
     // The audio command is accepted locally, but the driver has not yet
     // started and must order the already-received raw frame before its fence.
     wait_until(
@@ -2149,11 +1787,7 @@ async fn undriven_gemini_frame_precedes_local_audio_admission() {
     .await;
     let driver = tokio::spawn(driver.run());
     loop {
-        match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
+        match timed_output(&mut output_rx).await {
             RealtimeAgentOutput::Provider(RealtimeEvent::Transcript {
                 direction: RealtimeTranscriptDirection::Input,
                 ..
@@ -2162,13 +1796,9 @@ async fn undriven_gemini_frame_precedes_local_audio_admission() {
             _ => {}
         }
     }
-    provider.unbounded_send(Ok(RealtimeFrame::text(json!({"serverContent":{"inputTranscription":{"text":"real"},"turnComplete":true,"interactionStatus":"IDLE"}}).to_string()))).unwrap();
+    send_frame(&provider, json!({"serverContent":{"inputTranscription":{"text":"real"},"turnComplete":true,"interactionStatus":"IDLE"}}).to_string());
     loop {
-        match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
+        match timed_output(&mut output_rx).await {
             RealtimeAgentOutput::Provider(RealtimeEvent::Transcript {
                 direction: RealtimeTranscriptDirection::Input,
                 ..
@@ -2185,62 +1815,36 @@ async fn undriven_gemini_frame_precedes_local_audio_admission() {
 
 #[tokio::test]
 async fn interrupted_gemini_audio_waits_for_the_previous_turn_to_finish() {
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, _) = fixture(gate).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, provider, sent) = gemini_connection().await;
     let (input_tx, inputs) = mpsc::channel(8);
     let (output, mut output_rx) = mpsc::channel(64);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let orch = orch.clone();
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                RealtimeAgentLimits {
-                    completion_boundary: RealtimeCompletionBoundary::Gemini38,
-                    ..Default::default()
-                },
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
-    input_tx
-        .send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
-        .await
-        .unwrap();
+    let task = spawn_realtime(
+        orch.clone(),
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        gemini_limits(),
+        &cancel,
+    );
+    commit_audio(&input_tx).await;
     let first = loop {
         if let RealtimeAgentOutput::AgentResponseStarted { turn_id } =
-            tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap()
+            timed_output(&mut output_rx).await
         {
             break turn_id;
         }
     };
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text(
-            json!({"serverContent":{"inputTranscription":{"text":"first"}}}).to_string(),
-        )))
-        .unwrap();
+    send_frame(
+        &provider,
+        json!({"serverContent":{"inputTranscription":{"text":"first"}}}).to_string(),
+    );
     while !matches!(
-        tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
+        timed_output(&mut output_rx).await,
         RealtimeAgentOutput::Provider(RealtimeEvent::Transcript {
             direction: RealtimeTranscriptDirection::Input,
             ..
@@ -2280,14 +1884,10 @@ async fn interrupted_gemini_audio_waits_for_the_previous_turn_to_finish() {
             .any(|value| value.contains("AQI=")),
         "new audio was sent before the old turn ended"
     );
-    provider.unbounded_send(Ok(RealtimeFrame::text(json!({"serverContent":{"interrupted":true,"turnComplete":true,"interactionStatus":"IDLE"}}).to_string()))).unwrap();
+    send_frame(&provider, json!({"serverContent":{"interrupted":true,"turnComplete":true,"interactionStatus":"IDLE"}}).to_string());
     let mut first_finished = false;
     loop {
-        match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
+        match timed_output(&mut output_rx).await {
             RealtimeAgentOutput::AgentTurnCompleted { turn_id } => {
                 assert_eq!(turn_id, first);
                 first_finished = true;
@@ -2309,12 +1909,9 @@ async fn interrupted_gemini_audio_waits_for_the_previous_turn_to_finish() {
         "deferred Gemini audio sent",
     )
     .await;
-    provider.unbounded_send(Ok(RealtimeFrame::text(json!({"serverContent":{"inputTranscription":{"text":"second"},"turnComplete":true,"interactionStatus":"IDLE"}}).to_string()))).unwrap();
+    send_frame(&provider, json!({"serverContent":{"inputTranscription":{"text":"second"},"turnComplete":true,"interactionStatus":"IDLE"}}).to_string());
     while !matches!(
-        tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
+        timed_output(&mut output_rx).await,
         RealtimeAgentOutput::AgentTurnCompleted { .. }
     ) {}
     assert_eq!(
@@ -2332,55 +1929,30 @@ async fn interrupted_gemini_audio_waits_for_the_previous_turn_to_finish() {
 
 #[tokio::test]
 async fn openai_cancelled_frame_drains_before_deferred_next_input() {
-    use lingxi_llm_client::providers::openai::realtime::{
-        OpenAiRealtimeCodec, OpenAiRealtimeConfig,
-    };
     for with_usage in [false, true] {
-        let gate = Arc::new(Gate {
-            calls: AtomicUsize::new(0),
-            deny: false,
-            release: None,
-            approved: AtomicBool::new(false),
-        });
+        let gate = Arc::new(Gate::default());
         let (orch, _) = fixture(gate).await;
         let prepared = prepare_bound(&orch).await;
-        let codec = OpenAiRealtimeCodec::new(OpenAiRealtimeConfig {
-            manual_turns: true,
-            ..Default::default()
-        });
+        let codec = manual_openai_codec();
         let (control, events, driver, provider, sent) =
             connection_with_codec(Arc::new(codec)).await;
         let (input_tx, inputs) = admitted_inputs();
         let (output, mut output_rx) = mpsc::channel(32);
         let cancel = CancellationToken::new();
-        let task = tokio::spawn({
-            let cancel = cancel.clone();
-            async move {
-                orch.run_realtime_agent(
-                    prepared,
-                    control,
-                    events,
-                    inputs,
-                    output,
-                    Default::default(),
-                    false,
-                    cancel,
-                )
-                .await
-            }
-        });
-        let first = loop {
-            if let RealtimeAgentOutput::AgentResponseStarted { turn_id } =
-                output_rx.recv().await.unwrap()
-            {
-                break turn_id;
-            }
-        };
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(
-                r#"{"type":"response.created","response":{"id":"response-a"}}"#,
-            )))
-            .unwrap();
+        let task = spawn_realtime(
+            orch,
+            prepared,
+            (control, events),
+            inputs,
+            output,
+            RealtimeAgentLimits::default(),
+            &cancel,
+        );
+        let first = wait_for_response_start(&mut output_rx).await;
+        send_frame(
+            &provider,
+            r#"{"type":"response.created","response":{"id":"response-a"}}"#,
+        );
         loop {
             if matches!(
                 output_rx.recv().await.unwrap(),
@@ -2416,19 +1988,13 @@ async fn openai_cancelled_frame_drains_before_deferred_next_input() {
             done["response"]["usage"] =
                 json!({"input_tokens":1,"output_tokens":2,"total_tokens":3});
         }
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(done.to_string())))
-            .unwrap();
+        send_frame(&provider, done.to_string());
         let mut old_done = false;
         let mut saw_tool_cancelled = false;
         let mut saw_interrupted = false;
         let mut saw_raw = false;
         let second = loop {
-            match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap()
-            {
+            match timed_output(&mut output_rx).await {
                 RealtimeAgentOutput::Provider(RealtimeEvent::ToolCancelled { .. }) => {
                     saw_tool_cancelled = true
                 }
@@ -2458,28 +2024,18 @@ async fn openai_cancelled_frame_drains_before_deferred_next_input() {
         // Duplicate A completion/cancellation must not affect the newly admitted B.
         let mut old_completed = done.clone();
         old_completed["response"]["status"] = json!("completed");
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(old_completed.to_string())))
-            .unwrap();
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(done.to_string())))
-            .unwrap();
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(
-                r#"{"type":"response.created","response":{"id":"response-b"}}"#,
-            )))
-            .unwrap();
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(
-                r#"{"type":"response.done","response":{"id":"response-b","status":"completed"}}"#,
-            )))
-            .unwrap();
+        send_frame(&provider, old_completed.to_string());
+        send_frame(&provider, done.to_string());
+        send_frame(
+            &provider,
+            r#"{"type":"response.created","response":{"id":"response-b"}}"#,
+        );
+        send_frame(
+            &provider,
+            r#"{"type":"response.done","response":{"id":"response-b","status":"completed"}}"#,
+        );
         loop {
-            match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap()
-            {
+            match timed_output(&mut output_rx).await {
                 RealtimeAgentOutput::Provider(
                     RealtimeEvent::Interrupted | RealtimeEvent::ToolCancelled { .. },
                 ) => panic!("stale A cancellation reached B"),
@@ -2504,12 +2060,7 @@ async fn openai_cancelled_frame_drains_before_deferred_next_input() {
 async fn provider_done_before_interrupt_waits_for_tool_drain_without_extra_cancel() {
     for gemini in [false, true] {
         let completion = Arc::new(tokio::sync::Notify::new());
-        let gate = Arc::new(Gate {
-            calls: AtomicUsize::new(0),
-            deny: false,
-            release: None,
-            approved: AtomicBool::new(false),
-        });
+        let gate = Arc::new(Gate::default());
         let (orch, calls) = fixture_with_completion(gate, Some(completion.clone())).await;
         let prepared = prepare_bound(&orch).await;
         let (control, events, driver, provider, sent) = if gemini {
@@ -2537,24 +2088,15 @@ async fn provider_done_before_interrupt_waits_for_tool_drain_without_extra_cance
                 .await
             }
         });
-        let first = loop {
-            if let RealtimeAgentOutput::AgentResponseStarted { turn_id } =
-                output_rx.recv().await.unwrap()
-            {
-                break turn_id;
-            }
-        };
+        let first = wait_for_response_start(&mut output_rx).await;
         if gemini {
-            provider
-                .unbounded_send(Ok(RealtimeFrame::text(
-                    r#"{"toolCall":{"functionCalls":[{"id":"call","name":"fixture","args":{}}]}}"#,
-                )))
-                .unwrap();
+            send_frame(
+                &provider,
+                r#"{"toolCall":{"functionCalls":[{"id":"call","name":"fixture","args":{}}]}}"#,
+            );
         } else {
             for kind in ["start", "tool"] {
-                provider
-                    .unbounded_send(Ok(RealtimeFrame::text(kind)))
-                    .unwrap();
+                send_frame(&provider, kind);
             }
         }
         wait_until(
@@ -2562,19 +2104,16 @@ async fn provider_done_before_interrupt_waits_for_tool_drain_without_extra_cance
             "tool started before provider completion",
         )
         .await;
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(if gemini {
+        send_frame(
+            &provider,
+            if gemini {
                 r#"{"serverContent":{"turnComplete":true,"interactionStatus":"IDLE"}}"#
             } else {
                 "done"
-            })))
-            .unwrap();
+            },
+        );
         loop {
-            match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap()
-            {
+            match timed_output(&mut output_rx).await {
                 RealtimeAgentOutput::Provider(RealtimeEvent::ProviderEvent { name, .. })
                     if gemini && name == "serverContent" =>
                 {
@@ -2612,11 +2151,7 @@ async fn provider_done_before_interrupt_waits_for_tool_drain_without_extra_cance
         completion.notify_one();
         let mut old_done = false;
         loop {
-            match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap()
-            {
+            match timed_output(&mut output_rx).await {
                 RealtimeAgentOutput::AgentTurnCompleted { turn_id } => {
                     assert_eq!(turn_id, first);
                     old_done = true;
@@ -2659,50 +2194,28 @@ async fn provider_done_before_interrupt_waits_for_tool_drain_without_extra_cance
 #[tokio::test]
 async fn interrupt_after_continuation_request_waits_for_new_provider_completion() {
     let completion = Arc::new(tokio::sync::Notify::new());
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, calls) = fixture_with_completion(gate, Some(completion.clone())).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, provider, sent) = connection().await;
     let (input_tx, inputs) = admitted_inputs();
     let (output, mut output_rx) = mpsc::channel(32);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                Default::default(),
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
-    let first = loop {
-        if let RealtimeAgentOutput::AgentResponseStarted { turn_id } =
-            output_rx.recv().await.unwrap()
-        {
-            break turn_id;
-        }
-    };
+    let task = spawn_realtime(
+        orch,
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        RealtimeAgentLimits::default(),
+        &cancel,
+    );
+    let first = wait_for_response_start(&mut output_rx).await;
     for kind in ["start", "tool"] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(kind)))
-            .unwrap();
+        send_frame(&provider, kind);
     }
     wait_until(|| calls.load(Ordering::SeqCst) == 1, "tool started").await;
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text("done")))
-        .unwrap();
+    send_frame(&provider, "done");
     loop {
         if matches!(
             output_rx.recv().await.unwrap(),
@@ -2735,16 +2248,11 @@ async fn interrupt_after_continuation_request_waits_for_new_provider_completion(
         "old provider completion cannot settle the requested continuation"
     );
     for kind in ["start-continuation", "done-cancelled-continuation"] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(kind)))
-            .unwrap();
+        send_frame(&provider, kind);
     }
     loop {
         if let RealtimeAgentOutput::AgentTurnCompleted { turn_id } =
-            tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap()
+            timed_output(&mut output_rx).await
         {
             assert_eq!(turn_id, first);
             break;
@@ -2757,39 +2265,25 @@ async fn interrupt_after_continuation_request_waits_for_new_provider_completion(
 
 #[tokio::test]
 async fn interrupt_after_local_terminal_does_not_cancel_a_new_response() {
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, _) = fixture(gate).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, provider, sent) = connection().await;
     let (input_tx, inputs) = admitted_inputs();
     let (output, mut output_rx) = mpsc::channel(16);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                Default::default(),
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
+    let task = spawn_realtime(
+        orch,
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        RealtimeAgentLimits::default(),
+        &cancel,
+    );
     let admitted = next_agent_started(&mut output_rx).await;
     for kind in ["start", "done"] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(kind)))
-            .unwrap();
+        send_frame(&provider, kind);
     }
     let first = loop {
         if let RealtimeAgentOutput::AgentTurnCompleted { turn_id } = output_rx.recv().await.unwrap()
@@ -2833,45 +2327,25 @@ async fn interrupt_after_local_terminal_does_not_cancel_a_new_response() {
 #[tokio::test]
 async fn interrupted_tool_drains_before_deferred_commit_and_continue_are_replayed() {
     let completion = Arc::new(tokio::sync::Notify::new());
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, calls) = fixture_with_completion(gate, Some(completion.clone())).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, provider, sent) = connection().await;
     let (input_tx, inputs) = admitted_inputs();
     let (output, mut output_rx) = mpsc::channel(32);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                Default::default(),
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
-    let first = loop {
-        if let RealtimeAgentOutput::AgentResponseStarted { turn_id } =
-            output_rx.recv().await.unwrap()
-        {
-            break turn_id;
-        }
-    };
+    let task = spawn_realtime(
+        orch,
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        RealtimeAgentLimits::default(),
+        &cancel,
+    );
+    let first = wait_for_response_start(&mut output_rx).await;
     for kind in ["start", "tool"] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(kind)))
-            .unwrap();
+        send_frame(&provider, kind);
     }
     wait_until(
         || calls.load(Ordering::SeqCst) == 1,
@@ -2889,9 +2363,7 @@ async fn interrupted_tool_drains_before_deferred_commit_and_continue_are_replaye
             RealtimeInput::ContinueResponse,
         ))
         .unwrap();
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text("done-cancelled")))
-        .unwrap();
+    send_frame(&provider, "done-cancelled");
     loop {
         match output_rx.recv().await.unwrap() {
             RealtimeAgentOutput::Provider(RealtimeEvent::TurnCompleted { .. }) => break,
@@ -2913,11 +2385,7 @@ async fn interrupted_tool_drains_before_deferred_commit_and_continue_are_replaye
     completion.notify_one();
     let mut old_done = false;
     loop {
-        match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
+        match timed_output(&mut output_rx).await {
             RealtimeAgentOutput::AgentTurnCompleted { turn_id } => {
                 assert_eq!(turn_id, first);
                 old_done = true;
@@ -2946,65 +2414,37 @@ async fn interrupted_tool_drains_before_deferred_commit_and_continue_are_replaye
 
 #[tokio::test]
 async fn audio_chunk_arriving_after_commit_does_not_end_the_active_turn() {
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, _) = fixture(gate).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, provider, sent) = connection().await;
     let (input_tx, inputs) = admitted_inputs();
     let (output, mut output_rx) = mpsc::channel(32);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                Default::default(),
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
+    let task = spawn_realtime(
+        orch,
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        RealtimeAgentLimits::default(),
+        &cancel,
+    );
     let first = loop {
         if let RealtimeAgentOutput::AgentResponseStarted { turn_id } =
-            tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap()
+            timed_output(&mut output_rx).await
         {
             break turn_id;
         }
     };
-    input_tx
-        .send(RealtimeAgentInput::Provider(RealtimeInput::Audio {
-            data: bytes::Bytes::from_static(&[1, 2]),
-            format: RealtimeAudioFormat::Pcm16 {
-                sample_rate_hz: 24_000,
-            },
-        }))
-        .await
-        .unwrap();
+    input_tx.send(pcm_input(&[1, 2], 24_000)).await.unwrap();
     wait_until(|| input_tx.capacity() == 8, "late audio consumed").await;
     for kind in ["start", "done"] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(kind)))
-            .unwrap();
+        send_frame(&provider, kind);
     }
     loop {
         if let RealtimeAgentOutput::AgentTurnCompleted { turn_id } =
-            tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap()
+            timed_output(&mut output_rx).await
         {
             assert_eq!(turn_id, first);
             break;
@@ -3023,51 +2463,31 @@ async fn audio_chunk_arriving_after_commit_does_not_end_the_active_turn() {
 #[tokio::test]
 async fn interrupted_audio_applies_backpressure_until_the_old_tool_drains() {
     let completion = Arc::new(tokio::sync::Notify::new());
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, calls) = fixture_with_completion(gate, Some(completion.clone())).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, provider, sent) = connection().await;
-    let (input_tx, inputs) = mpsc::channel(8);
-    input_tx
-        .try_send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
-        .unwrap();
+    let (input_tx, inputs) = admitted_inputs();
     let (output, mut output_rx) = mpsc::channel(64);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                Default::default(),
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
+    let task = spawn_realtime(
+        orch,
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        RealtimeAgentLimits::default(),
+        &cancel,
+    );
     let first = loop {
         if let RealtimeAgentOutput::AgentResponseStarted { turn_id } =
-            tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap()
+            timed_output(&mut output_rx).await
         {
             break turn_id;
         }
     };
     for kind in ["start", "tool"] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(kind)))
-            .unwrap();
+        send_frame(&provider, kind);
     }
     wait_until(|| calls.load(Ordering::SeqCst) == 1, "old tool started").await;
     input_tx
@@ -3095,9 +2515,7 @@ async fn interrupted_audio_applies_backpressure_until_the_old_tool_drains() {
                 .unwrap();
         }
     });
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text("done-cancelled")))
-        .unwrap();
+    send_frame(&provider, "done-cancelled");
     wait_until(
         || sent_chunks.load(Ordering::SeqCst) >= 20,
         "deferred audio reached its high-water mark",
@@ -3152,19 +2570,11 @@ async fn interrupted_audio_applies_backpressure_until_the_old_tool_drains() {
 #[tokio::test]
 async fn deferred_images_share_the_payload_backpressure_limit() {
     let completion = Arc::new(tokio::sync::Notify::new());
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, calls) = fixture_with_completion(gate, Some(completion.clone())).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, provider, sent) = connection().await;
-    let (input_tx, inputs) = mpsc::channel(8);
-    input_tx
-        .try_send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
-        .unwrap();
+    let (input_tx, inputs) = admitted_inputs();
     let (output, mut output_rx) = mpsc::channel(64);
     let cancel = CancellationToken::new();
     let task = tokio::spawn({
@@ -3185,24 +2595,14 @@ async fn deferred_images_share_the_payload_backpressure_limit() {
     });
     next_agent_started(&mut output_rx).await;
     for kind in ["start", "tool"] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(kind)))
-            .unwrap();
+        send_frame(&provider, kind);
     }
     wait_until(|| calls.load(Ordering::SeqCst) == 1, "old tool started").await;
     input_tx
         .send(RealtimeAgentInput::Provider(RealtimeInput::Interrupt))
         .await
         .unwrap();
-    input_tx
-        .send(RealtimeAgentInput::Provider(RealtimeInput::Audio {
-            data: bytes::Bytes::from_static(&[1, 2]),
-            format: RealtimeAudioFormat::Pcm16 {
-                sample_rate_hz: 24_000,
-            },
-        }))
-        .await
-        .unwrap();
+    input_tx.send(pcm_input(&[1, 2], 24_000)).await.unwrap();
     let mut png = base64::engine::general_purpose::STANDARD
         .decode(VISUAL_TEST_PNG_BASE64)
         .unwrap();
@@ -3262,19 +2662,11 @@ async fn deferred_images_share_the_payload_backpressure_limit() {
 #[tokio::test]
 async fn deferred_images_count_toward_the_session_limit_before_replay() {
     let completion = Arc::new(tokio::sync::Notify::new());
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, calls) = fixture_with_completion(gate, Some(completion.clone())).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, provider, sent) = connection().await;
-    let (input_tx, inputs) = mpsc::channel(8);
-    input_tx
-        .try_send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
-        .unwrap();
+    let (input_tx, inputs) = admitted_inputs();
     let (output, mut output_rx) = mpsc::channel(64);
     let png = bytes::Bytes::from(
         base64::engine::general_purpose::STANDARD
@@ -3300,24 +2692,14 @@ async fn deferred_images_count_toward_the_session_limit_before_replay() {
     });
     next_agent_started(&mut output_rx).await;
     for kind in ["start", "tool"] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(kind)))
-            .unwrap();
+        send_frame(&provider, kind);
     }
     wait_until(|| calls.load(Ordering::SeqCst) == 1, "old tool started").await;
     input_tx
         .send(RealtimeAgentInput::Provider(RealtimeInput::Interrupt))
         .await
         .unwrap();
-    input_tx
-        .send(RealtimeAgentInput::Provider(RealtimeInput::Audio {
-            data: bytes::Bytes::from_static(&[1, 2]),
-            format: RealtimeAudioFormat::Pcm16 {
-                sample_rate_hz: 24_000,
-            },
-        }))
-        .await
-        .unwrap();
+    input_tx.send(pcm_input(&[1, 2], 24_000)).await.unwrap();
     for _ in 0..2 {
         input_tx
             .send(RealtimeAgentInput::Provider(RealtimeInput::Image {
@@ -3347,12 +2729,7 @@ async fn deferred_images_count_toward_the_session_limit_before_replay() {
 #[tokio::test]
 async fn realtime_rejects_unbound_and_foreign_account_contexts() {
     for scenario in ["unbound", "foreign-account", "session-changed"] {
-        let gate = Arc::new(Gate {
-            calls: AtomicUsize::new(0),
-            deny: false,
-            release: None,
-            approved: AtomicBool::new(false),
-        });
+        let gate = Arc::new(Gate::default());
         let (orch, calls) = fixture(gate).await;
         let mut prepared = orch.prepare_realtime_agent().await.unwrap();
         assert_eq!(
@@ -3392,12 +2769,7 @@ async fn realtime_rejects_unbound_and_foreign_account_contexts() {
 
 #[tokio::test]
 async fn explicit_audio_profile_can_differ_from_the_unchanged_session_profile() {
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, _) = fixture(gate).await;
     let mut prepared = prepare_bound(&orch).await;
     assert_eq!(prepared.session_profile_name, "exact-profile");
@@ -3407,23 +2779,15 @@ async fn explicit_audio_profile_can_differ_from_the_unchanged_session_profile() 
     let (_input, inputs) = admitted_inputs();
     let (output, mut output_rx) = mpsc::channel(8);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let orch = orch.clone();
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                RealtimeAgentLimits::default(),
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
+    let task = spawn_realtime(
+        orch.clone(),
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        RealtimeAgentLimits::default(),
+        &cancel,
+    );
     next_agent_started(&mut output_rx).await;
     cancel.cancel();
     assert!(tokio::time::timeout(Duration::from_secs(2), task)
@@ -3436,12 +2800,7 @@ async fn explicit_audio_profile_can_differ_from_the_unchanged_session_profile() 
 
 #[tokio::test]
 async fn realtime_rejects_context_for_another_fixed_mode() {
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, calls) = fixture(gate).await;
     let mut prepared = prepare_bound(&orch).await;
     assert_eq!(prepared.conversation_mode.mode, ConversationMode::Code);
@@ -3477,10 +2836,8 @@ async fn realtime_rejects_context_for_another_fixed_mode() {
 async fn realtime_running_turn_rejects_mode_change_without_interrupting_owner() {
     let release = Arc::new(tokio::sync::Notify::new());
     let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
         release: Some(release.clone()),
-        approved: AtomicBool::new(false),
+        ..Gate::default()
     });
     let (orch, _) = fixture(gate.clone()).await;
     let prepared = prepare_bound(&orch).await;
@@ -3507,9 +2864,7 @@ async fn realtime_running_turn_rejects_mode_change_without_interrupting_owner() 
         }
     });
     next_agent_started(&mut output_rx).await;
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text("tool")))
-        .unwrap();
+    send_frame(&provider, "tool");
     wait_until(
         || gate.calls.load(Ordering::SeqCst) > 0,
         "previous realtime turn owns gate",
@@ -3534,10 +2889,8 @@ async fn realtime_running_turn_rejects_mode_change_without_interrupting_owner() 
 async fn realtime_tool_loop_keeps_idle_paused_during_permission_and_uses_common_result() {
     let release = Arc::new(tokio::sync::Notify::new());
     let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
         release: Some(release.clone()),
-        approved: AtomicBool::new(false),
+        ..Gate::default()
     });
     let (orch, calls) = fixture(gate.clone()).await;
     let prepared = prepare_bound(&orch).await;
@@ -3567,9 +2920,7 @@ async fn realtime_tool_loop_keeps_idle_paused_during_permission_and_uses_common_
         }
     });
     next_agent_started(&mut output_rx).await;
-    events_tx
-        .unbounded_send(Ok(RealtimeFrame::text("tool")))
-        .unwrap();
+    send_frame(&events_tx, "tool");
     wait_until(
         || gate.calls.load(Ordering::SeqCst) > 0,
         "permission gate called",
@@ -3603,10 +2954,8 @@ async fn agent_terminal_waits_for_permission_tools_and_the_continuation() {
     for release_before_done in [false, true] {
         let release = Arc::new(tokio::sync::Notify::new());
         let gate = Arc::new(Gate {
-            calls: AtomicUsize::new(0),
-            deny: false,
             release: Some(release.clone()),
-            approved: AtomicBool::new(false),
+            ..Gate::default()
         });
         let (orch, _) = fixture(gate.clone()).await;
         let prepared = prepare_bound(&orch).await;
@@ -3614,27 +2963,18 @@ async fn agent_terminal_waits_for_permission_tools_and_the_continuation() {
         let (_inputs_tx, inputs) = admitted_inputs();
         let (output, mut output_rx) = mpsc::channel(32);
         let cancel = CancellationToken::new();
-        let task = tokio::spawn({
-            let cancel = cancel.clone();
-            async move {
-                orch.run_realtime_agent(
-                    prepared,
-                    control,
-                    events,
-                    inputs,
-                    output,
-                    Default::default(),
-                    false,
-                    cancel,
-                )
-                .await
-            }
-        });
+        let task = spawn_realtime(
+            orch,
+            prepared,
+            (control, events),
+            inputs,
+            output,
+            RealtimeAgentLimits::default(),
+            &cancel,
+        );
         let id = Some(next_agent_started(&mut output_rx).await);
         for kind in ["start", "tool"] {
-            provider
-                .unbounded_send(Ok(RealtimeFrame::text(kind)))
-                .unwrap();
+            send_frame(&provider, kind);
         }
         wait_until(
             || gate.calls.load(Ordering::SeqCst) > 0,
@@ -3654,15 +2994,9 @@ async fn agent_terminal_waits_for_permission_tools_and_the_continuation() {
             )
             .await;
         }
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text("done")))
-            .unwrap();
+        send_frame(&provider, "done");
         loop {
-            match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap()
-            {
+            match timed_output(&mut output_rx).await {
                 RealtimeAgentOutput::AgentResponseStarted { .. } => {
                     panic!("unexpected second admission")
                 }
@@ -3688,16 +3022,10 @@ async fn agent_terminal_waits_for_permission_tools_and_the_continuation() {
         )
         .await;
         for kind in ["start-continuation", "done-continuation"] {
-            provider
-                .unbounded_send(Ok(RealtimeFrame::text(kind)))
-                .unwrap();
+            send_frame(&provider, kind);
         }
         loop {
-            match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap()
-            {
+            match timed_output(&mut output_rx).await {
                 RealtimeAgentOutput::AgentTurnCompleted { turn_id } => {
                     assert_eq!(Some(turn_id), id);
                     break;
@@ -3718,10 +3046,8 @@ async fn agent_terminal_waits_for_permission_tools_and_the_continuation() {
 async fn agent_terminal_supports_automatic_continuation_without_provider_start() {
     let release = Arc::new(tokio::sync::Notify::new());
     let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
         release: Some(release.clone()),
-        approved: AtomicBool::new(false),
+        ..Gate::default()
     });
     let (orch, _) = fixture(gate.clone()).await;
     let prepared = prepare_bound(&orch).await;
@@ -3729,37 +3055,24 @@ async fn agent_terminal_supports_automatic_continuation_without_provider_start()
     let (inputs_tx, inputs) = mpsc::channel(4);
     let (output, mut output_rx) = mpsc::channel(32);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                RealtimeAgentLimits {
-                    completion_boundary: RealtimeCompletionBoundary::Gemini38,
-                    ..Default::default()
-                },
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
+    let task = spawn_realtime(
+        orch,
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        gemini_limits(),
+        &cancel,
+    );
     inputs_tx
         .send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
         .await
         .unwrap();
-    let id = loop {
-        if let RealtimeAgentOutput::AgentResponseStarted { turn_id } =
-            output_rx.recv().await.unwrap()
-        {
-            break turn_id;
-        }
-    };
-    provider.unbounded_send(Ok(RealtimeFrame::text(r#"{"serverContent":{"turnComplete":true,"generationComplete":true,"interactionStatus":"IN_PROGRESS"}}"#))).unwrap();
+    let id = wait_for_response_start(&mut output_rx).await;
+    send_frame(
+        &provider,
+        r#"{"serverContent":{"turnComplete":true,"generationComplete":true,"interactionStatus":"IN_PROGRESS"}}"#,
+    );
     loop {
         match output_rx.recv().await.unwrap() {
             RealtimeAgentOutput::AgentTurnCompleted { .. } => panic!("IN_PROGRESS is not final"),
@@ -3771,7 +3084,10 @@ async fn agent_terminal_supports_automatic_continuation_without_provider_start()
             _ => {}
         }
     }
-    provider.unbounded_send(Ok(RealtimeFrame::text(r#"{"toolCall":{"functionCalls":[{"id":"call","name":"fixture","args":{}},{"id":"call-second","name":"fixture","args":{}}]}}"#))).unwrap();
+    send_frame(
+        &provider,
+        r#"{"toolCall":{"functionCalls":[{"id":"call","name":"fixture","args":{}},{"id":"call-second","name":"fixture","args":{}}]}}"#,
+    );
     wait_until(
         || gate.calls.load(Ordering::SeqCst) > 0,
         "Gemini permission requested",
@@ -3791,13 +3107,12 @@ async fn agent_terminal_supports_automatic_continuation_without_provider_start()
         "both tool results",
     )
     .await;
-    provider.unbounded_send(Ok(RealtimeFrame::text(r#"{"serverContent":{"turnComplete":true,"generationComplete":true,"interactionStatus":"IDLE"}}"#))).unwrap();
+    send_frame(
+        &provider,
+        r#"{"serverContent":{"turnComplete":true,"generationComplete":true,"interactionStatus":"IDLE"}}"#,
+    );
     loop {
-        match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
+        match timed_output(&mut output_rx).await {
             RealtimeAgentOutput::AgentResponseStarted { .. } => {
                 panic!("continuation changed the local input identity")
             }
@@ -3817,10 +3132,8 @@ async fn agent_terminal_supports_automatic_continuation_without_provider_start()
 async fn cancelled_provider_waits_for_cancelled_tool_cleanup_before_local_terminal() {
     let release = Arc::new(tokio::sync::Notify::new());
     let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
         release: Some(release.clone()),
-        approved: AtomicBool::new(false),
+        ..Gate::default()
     });
     let (orch, _) = fixture(gate.clone()).await;
     let prepared = prepare_bound(&orch).await;
@@ -3828,36 +3141,25 @@ async fn cancelled_provider_waits_for_cancelled_tool_cleanup_before_local_termin
     let (_inputs_tx, inputs) = admitted_inputs();
     let (output, mut output_rx) = mpsc::channel(32);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                Default::default(),
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
+    let task = spawn_realtime(
+        orch,
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        RealtimeAgentLimits::default(),
+        &cancel,
+    );
     let id = Some(next_agent_started(&mut output_rx).await);
     for kind in ["start", "tool"] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(kind)))
-            .unwrap();
+        send_frame(&provider, kind);
     }
     wait_until(
         || gate.calls.load(Ordering::SeqCst) > 0,
         "permission requested",
     )
     .await;
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text("done-cancelled")))
-        .unwrap();
+    send_frame(&provider, "done-cancelled");
     loop {
         match output_rx.recv().await.unwrap() {
             RealtimeAgentOutput::AgentResponseStarted { .. } => {
@@ -3873,10 +3175,7 @@ async fn cancelled_provider_waits_for_cancelled_tool_cleanup_before_local_termin
     release.notify_one();
     loop {
         if let RealtimeAgentOutput::AgentTurnCompleted { turn_id } =
-            tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap()
+            timed_output(&mut output_rx).await
         {
             assert_eq!(Some(turn_id), id);
             break;
@@ -3892,10 +3191,8 @@ async fn gemini_interruption_in_a_separate_frame_waits_for_tool_drain() {
     for release_before_done in [false, true] {
         let release = Arc::new(tokio::sync::Notify::new());
         let gate = Arc::new(Gate {
-            calls: AtomicUsize::new(0),
-            deny: false,
             release: Some(release.clone()),
-            approved: AtomicBool::new(false),
+            ..Gate::default()
         });
         let (orch, _) = fixture(gate.clone()).await;
         let prepared = prepare_bound(&orch).await;
@@ -3903,51 +3200,30 @@ async fn gemini_interruption_in_a_separate_frame_waits_for_tool_drain() {
         let (inputs_tx, inputs) = mpsc::channel(4);
         let (output, mut output_rx) = mpsc::channel(32);
         let cancel = CancellationToken::new();
-        let task = tokio::spawn({
-            let cancel = cancel.clone();
-            async move {
-                orch.run_realtime_agent(
-                    prepared,
-                    control,
-                    events,
-                    inputs,
-                    output,
-                    RealtimeAgentLimits {
-                        completion_boundary: RealtimeCompletionBoundary::Gemini38,
-                        ..Default::default()
-                    },
-                    false,
-                    cancel,
-                )
-                .await
-            }
-        });
+        let task = spawn_realtime(
+            orch,
+            prepared,
+            (control, events),
+            inputs,
+            output,
+            gemini_limits(),
+            &cancel,
+        );
         inputs_tx
             .send(RealtimeAgentInput::Provider(RealtimeInput::CommitAudio))
             .await
             .unwrap();
-        let id = loop {
-            if let RealtimeAgentOutput::AgentResponseStarted { turn_id } =
-                output_rx.recv().await.unwrap()
-            {
-                break turn_id;
-            }
-        };
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(
-                r#"{"toolCall":{"functionCalls":[{"id":"call","name":"fixture","args":{}}]}}"#,
-            )))
-            .unwrap();
+        let id = wait_for_response_start(&mut output_rx).await;
+        send_frame(
+            &provider,
+            r#"{"toolCall":{"functionCalls":[{"id":"call","name":"fixture","args":{}}]}}"#,
+        );
         wait_until(
             || gate.calls.load(Ordering::SeqCst) > 0,
             "Gemini permission requested",
         )
         .await;
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(
-                r#"{"serverContent":{"interrupted":true}}"#,
-            )))
-            .unwrap();
+        send_frame(&provider, r#"{"serverContent":{"interrupted":true}}"#);
         loop {
             if matches!(
                 output_rx.recv().await.unwrap(),
@@ -3959,20 +3235,15 @@ async fn gemini_interruption_in_a_separate_frame_waits_for_tool_drain() {
         if release_before_done {
             release.notify_one();
         }
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(
-                r#"{"serverContent":{"turnComplete":true,"interactionStatus":"IDLE"}}"#,
-            )))
-            .unwrap();
+        send_frame(
+            &provider,
+            r#"{"serverContent":{"turnComplete":true,"interactionStatus":"IDLE"}}"#,
+        );
         if !release_before_done {
             release.notify_one();
         }
         loop {
-            match tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap()
-            {
+            match timed_output(&mut output_rx).await {
                 RealtimeAgentOutput::AgentTurnCompleted { turn_id } => {
                     assert_eq!(turn_id, id);
                     break;
@@ -3991,39 +3262,25 @@ async fn gemini_interruption_in_a_separate_frame_waits_for_tool_drain() {
 
 #[tokio::test]
 async fn stale_provider_completion_cannot_finish_new_local_input() {
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, _) = fixture(gate).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, provider, _) = connection().await;
     let (inputs_tx, inputs) = admitted_inputs();
     let (output, mut output_rx) = mpsc::channel(32);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                Default::default(),
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
+    let task = spawn_realtime(
+        orch,
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        RealtimeAgentLimits::default(),
+        &cancel,
+    );
     next_agent_started(&mut output_rx).await;
     for kind in ["start", "done"] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(kind)))
-            .unwrap();
+        send_frame(&provider, kind);
     }
     let first = loop {
         if let RealtimeAgentOutput::AgentTurnCompleted { turn_id } = output_rx.recv().await.unwrap()
@@ -4044,9 +3301,7 @@ async fn stale_provider_completion_cannot_finish_new_local_input() {
         }
     };
     for kind in ["start-continuation", "done", "ready"] {
-        provider
-            .unbounded_send(Ok(RealtimeFrame::text(kind)))
-            .unwrap();
+        send_frame(&provider, kind);
     }
     loop {
         match output_rx.recv().await.unwrap() {
@@ -4062,9 +3317,7 @@ async fn stale_provider_completion_cannot_finish_new_local_input() {
         }
     }
     assert!(output_rx.try_recv().is_err());
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text("done-continuation")))
-        .unwrap();
+    send_frame(&provider, "done-continuation");
     loop {
         if let RealtimeAgentOutput::AgentTurnCompleted { turn_id } = output_rx.recv().await.unwrap()
         {
@@ -4079,12 +3332,7 @@ async fn stale_provider_completion_cannot_finish_new_local_input() {
 
 #[tokio::test]
 async fn gemini_missing_idle_status_fails_closed_without_a_terminal() {
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, _) = fixture(gate).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, provider, _) = connection().await;
@@ -4111,9 +3359,7 @@ async fn gemini_missing_idle_status_fails_closed_without_a_terminal() {
         .await
         .unwrap();
     next_agent_started(&mut output_rx).await;
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text("gemini-missing")))
-        .unwrap();
+    send_frame(&provider, "gemini-missing");
     let error = tokio::time::timeout(Duration::from_secs(2), task)
         .await
         .unwrap()
@@ -4164,17 +3410,13 @@ async fn realtime_deadline_is_absolute_and_provider_tool_cancel_preserves_permis
         }
     });
     next_agent_started(&mut output_rx).await;
-    events_tx
-        .unbounded_send(Ok(RealtimeFrame::text("tool")))
-        .unwrap();
+    send_frame(&events_tx, "tool");
     wait_until(
         || gate.calls.load(Ordering::SeqCst) > 0,
         "permission gate called",
     )
     .await;
-    events_tx
-        .unbounded_send(Ok(RealtimeFrame::text("cancel-tool")))
-        .unwrap();
+    send_frame(&events_tx, "cancel-tool");
     // The host's owner cancellation drains a pending native permission ask.
     while !matches!(
         output_rx.recv().await.unwrap(),
@@ -4228,27 +3470,17 @@ async fn current_catalog_filters_media_resources_and_permission_denial_never_exe
     let (_inputs_tx, inputs) = admitted_inputs();
     let (output, mut output_rx) = mpsc::channel(16);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let orch = orch.clone();
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                RealtimeAgentLimits::default(),
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
+    let task = spawn_realtime(
+        orch.clone(),
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        RealtimeAgentLimits::default(),
+        &cancel,
+    );
     next_agent_started(&mut output_rx).await;
-    events_tx
-        .unbounded_send(Ok(RealtimeFrame::text("tool")))
-        .unwrap();
+    send_frame(&events_tx, "tool");
     wait_until(
         || sent.lock().unwrap().len() >= 3,
         "tool result followed by continuation",
@@ -4265,12 +3497,7 @@ async fn current_catalog_filters_media_resources_and_permission_denial_never_exe
 
 #[tokio::test]
 async fn visual_tool_result_sends_real_image_bytes_after_tool_result() {
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, calls) = visual_fixture(gate).await;
     let prepared = prepare_bound(&orch).await;
     let captured = Arc::new(CapturedMediaInputs::default());
@@ -4297,9 +3524,7 @@ async fn visual_tool_result_sends_real_image_bytes_after_tool_result() {
         }
     });
     next_agent_started(&mut output_rx).await;
-    events_tx
-        .unbounded_send(Ok(RealtimeFrame::text("image-tool")))
-        .unwrap();
+    send_frame(&events_tx, "image-tool");
     wait_until(
         || captured.images.lock().unwrap().len() == 1,
         "tool image reaches realtime codec",
@@ -4347,12 +3572,7 @@ async fn visual_tool_result_sends_real_image_bytes_after_tool_result() {
 
 #[tokio::test]
 async fn visual_tool_result_fails_when_realtime_provider_has_no_image_input() {
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, _) = visual_fixture(gate).await;
     let prepared = prepare_bound(&orch).await;
     let captured = Arc::new(CapturedMediaInputs::default());
@@ -4374,9 +3594,7 @@ async fn visual_tool_result_fails_when_realtime_provider_has_no_image_input() {
         .await
     });
     next_agent_started(&mut output_rx).await;
-    events_tx
-        .unbounded_send(Ok(RealtimeFrame::text("image-tool")))
-        .unwrap();
+    send_frame(&events_tx, "image-tool");
     let error = tokio::time::timeout(Duration::from_secs(2), task)
         .await
         .unwrap()
@@ -4390,45 +3608,27 @@ async fn visual_tool_result_fails_when_realtime_provider_has_no_image_input() {
 
 #[tokio::test]
 async fn realtime_transcripts_commit_after_playback_ack_and_skip_interrupted_audio() {
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, _) = fixture(gate).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, events_tx, _) = connection().await;
     let (inputs_tx, inputs) = admitted_inputs();
     let (output, mut output_rx) = mpsc::channel(16);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let orch = orch.clone();
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                RealtimeAgentLimits::default(),
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
+    let task = spawn_realtime(
+        orch.clone(),
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        RealtimeAgentLimits::default(),
+        &cancel,
+    );
     next_agent_started(&mut output_rx).await;
     for event in ["audio-committed", "input", "audio", "output"] {
-        events_tx
-            .unbounded_send(Ok(RealtimeFrame::text(event)))
-            .unwrap();
+        send_frame(&events_tx, event);
         while !matches!(
-            tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap(),
+            timed_output(&mut output_rx).await,
             RealtimeAgentOutput::Provider(_)
         ) {}
     }
@@ -4447,14 +3647,9 @@ async fn realtime_transcripts_commit_after_playback_ack_and_skip_interrupted_aud
     .await
     .unwrap();
     for event in ["output", "audio-unheard", "interrupt", "output-unheard"] {
-        events_tx
-            .unbounded_send(Ok(RealtimeFrame::text(event)))
-            .unwrap();
+        send_frame(&events_tx, event);
         while !matches!(
-            tokio::time::timeout(Duration::from_secs(2), output_rx.recv())
-                .await
-                .unwrap()
-                .unwrap(),
+            timed_output(&mut output_rx).await,
             RealtimeAgentOutput::Provider(_)
         ) {}
     }
@@ -4502,12 +3697,7 @@ async fn next_agent_started(output: &mut mpsc::Receiver<RealtimeAgentOutput>) ->
 #[tokio::test]
 async fn absolute_deadline_closes_audio_but_waits_for_block_tool_and_persists_result() {
     let completion = Arc::new(tokio::sync::Notify::new());
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, calls) = fixture_with_completion(gate, Some(completion.clone())).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, provider, _) = connection().await;
@@ -4533,9 +3723,7 @@ async fn absolute_deadline_closes_audio_but_waits_for_block_tool_and_persists_re
         }
     });
     next_agent_started(&mut output_rx).await;
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text("tool")))
-        .unwrap();
+    send_frame(&provider, "tool");
     wait_until(|| calls.load(Ordering::SeqCst) == 1, "block tool starts").await;
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert!(
@@ -4595,12 +3783,7 @@ async fn default_session_audio_uses_authoritative_registry_profile_and_unresolve
         Arc::new(RoutingApi(client)),
         Arc::new(ToolRegistry::new()),
         noop_hook_executor(),
-        Arc::new(Gate {
-            calls: AtomicUsize::new(0),
-            deny: false,
-            release: None,
-            approved: AtomicBool::new(false),
-        }),
+        Arc::new(Gate::default()),
         Arc::new(MockOutputStream::new()),
         Arc::new(StaticMemoryProvider::empty()),
         "/work/realtime".into(),
@@ -4613,13 +3796,7 @@ async fn default_session_audio_uses_authoritative_registry_profile_and_unresolve
     }
     assert_eq!(orch.current_audio_profile().await.unwrap(), expected);
     assert_eq!(prepare_bound(&orch).await.profile_name, Some(expected));
-    let (unresolved, _) = fixture(Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    }))
-    .await;
+    let (unresolved, _) = fixture(Arc::new(Gate::default())).await;
     unresolved.session().lock().await.model_profile = None;
     assert!(unresolved.current_audio_profile().await.is_err());
 }
@@ -4627,47 +3804,30 @@ async fn default_session_audio_uses_authoritative_registry_profile_and_unresolve
 #[tokio::test]
 async fn separate_realtime_tool_calls_do_not_overlap_mutation_batches() {
     let completion = Arc::new(tokio::sync::Notify::new());
-    let gate = Arc::new(Gate {
-        calls: AtomicUsize::new(0),
-        deny: false,
-        release: None,
-        approved: AtomicBool::new(false),
-    });
+    let gate = Arc::new(Gate::default());
     let (orch, calls) = fixture_with_completion(gate, Some(completion.clone())).await;
     let prepared = prepare_bound(&orch).await;
     let (control, events, driver, provider, sent) = connection().await;
     let (_inputs, inputs) = admitted_inputs();
     let (output, mut output_rx) = mpsc::channel(8);
     let cancel = CancellationToken::new();
-    let task = tokio::spawn({
-        let orch = orch.clone();
-        let cancel = cancel.clone();
-        async move {
-            orch.run_realtime_agent(
-                prepared,
-                control,
-                events,
-                inputs,
-                output,
-                Default::default(),
-                false,
-                cancel,
-            )
-            .await
-        }
-    });
+    let task = spawn_realtime(
+        orch.clone(),
+        prepared,
+        (control, events),
+        inputs,
+        output,
+        RealtimeAgentLimits::default(),
+        &cancel,
+    );
     next_agent_started(&mut output_rx).await;
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text("tool")))
-        .unwrap();
+    send_frame(&provider, "tool");
     wait_until(
         || calls.load(Ordering::SeqCst) == 1,
         "first mutation starts",
     )
     .await;
-    provider
-        .unbounded_send(Ok(RealtimeFrame::text("tool-second")))
-        .unwrap();
+    send_frame(&provider, "tool-second");
     while !matches!(output_rx.recv().await.unwrap(),RealtimeAgentOutput::Provider(RealtimeEvent::ToolCall {call_id,..}) if call_id=="call-second")
     {
     }

@@ -21,6 +21,10 @@
 //!    `has_notification_hook()` reports `false` (the gate); registering one
 //!    flips the gate to `true`.
 
+#[path = "common/unused_host.rs"]
+mod unused_host;
+use unused_host::{UnusedHttp, UnusedRuntime};
+
 use async_trait::async_trait;
 use hooks::definition::{HookDefinition, HookExecutor as DefHookExecutor, HookSource};
 use hooks::events::{HookEvent, HookEventType};
@@ -28,50 +32,14 @@ use hooks::executor::BuiltinHookHandler;
 use hooks::registry::{HookContext, HookRegistry};
 use hooks::response::{HookOutcome, HookResult};
 use hooks::HookExecutorImpl;
-use lingxi_core::host::{HttpError, HttpTransport, RuntimeError, RuntimeSpawner};
-use lingxi_core::types::{HookId, HttpRequest, HttpResponse};
+use lingxi_core::types::HookId;
 use orchestrator::test_support::{
     MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
 };
 use orchestrator::{ConversationOrchestrator, OrchestratorConfig};
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use tokio::sync::RwLock;
 use tool_api::registry::ToolRegistry;
-
-// ---- unused HTTP / Runtime stubs (Builtin hooks never touch them) ----
-struct UnusedHttp;
-#[async_trait]
-impl HttpTransport for UnusedHttp {
-    async fn request(&self, _req: HttpRequest) -> Result<HttpResponse, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-    async fn stream_sse(
-        &self,
-        _req: HttpRequest,
-    ) -> Result<lingxi_core::host::http::SseStream, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-}
-struct UnusedRuntime;
-#[async_trait]
-impl RuntimeSpawner for UnusedRuntime {
-    async fn spawn(
-        &self,
-        _name: &str,
-        _task: Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-    ) -> Result<lingxi_core::host::BackgroundTaskHandle, RuntimeError> {
-        Err(RuntimeError::Internal("unused".into()))
-    }
-    async fn sleep(&self, _d: Duration) {}
-    async fn cancel(
-        &self,
-        _h: &lingxi_core::host::BackgroundTaskHandle,
-    ) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-}
 
 /// Captured `(message, notification_type)` pairs from every observed
 /// `Notification`.

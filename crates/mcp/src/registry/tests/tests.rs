@@ -35,13 +35,7 @@ fn source_json_value(source: &Utf16JsonProjection) -> Value {
 /// `paired_connection` pattern from `client.rs:536`); the peer ends are
 /// dropped — these tests only assert client *presence*, not round-trips.
 fn paired_connection() -> Arc<Connection> {
-    let (_peer_to_us_tx, peer_to_us_rx) = mpsc::channel::<Bytes>(8);
-    let (us_to_peer_tx, _us_to_peer_rx) = mpsc::channel::<Bytes>(8);
-    Arc::new(Connection::new_streams(
-        peer_to_us_rx,
-        us_to_peer_tx,
-        Mode::Lines,
-    ))
+    drivable_connection().0
 }
 
 /// Paired connection retaining the mock-server ends for notification and
@@ -339,15 +333,9 @@ impl McpTransport for BridgeMock {
             }
         };
         let negotiated = if self.modern_connect {
-            lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Modern,
-                version: "2026-07-28".into(),
-            }
+            modern_negotiated()
         } else {
-            lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Legacy,
-                version: "2025-11-25".into(),
-            }
+            legacy_negotiated()
         };
         Ok(lingxi_core::host::McpConnectResult {
             connection,
@@ -532,15 +520,7 @@ impl McpTransport for DirectInProcessMock {
         &self,
         _conn: &McpRawConnection,
     ) -> Result<ServerCapabilitiesDto, McpError> {
-        Ok(ServerCapabilitiesDto {
-            tools: true,
-            resources: false,
-            prompts: false,
-            directory_read: false,
-            logging: false,
-            experimental: Utf16JsonProjection::parse("{}").unwrap(),
-            extensions: Utf16JsonProjection::parse("{}").unwrap(),
-        })
+        Ok(caps(true, false, false))
     }
 
     async fn list_tools(&self, _conn: &McpRawConnection) -> Result<Vec<McpToolDto>, McpError> {
@@ -949,6 +929,85 @@ impl Wake for NoopWake {
 
 type DiscoveryCacheEnvGuard = crate::discovery_cache::TestEnvGuard;
 
+/// Keep the environment lock alive until after the per-test settings are restored.
+fn enabled_cache_env() -> (std::sync::MutexGuard<'static, ()>, DiscoveryCacheEnvGuard) {
+    let guard = crate::discovery_cache::tests_env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let env = DiscoveryCacheEnvGuard::new();
+    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    (guard, env)
+}
+
+fn bridge_registry<T: McpTransport + RawConnectionProvider + 'static>(mock: Arc<T>) -> McpRegistry {
+    McpRegistry::with_raw_conn(mock.clone(), mock)
+}
+
+fn cached_registry<T: McpTransport + RawConnectionProvider + 'static>(
+    mock: Arc<T>,
+    dir: &std::path::Path,
+) -> McpRegistry {
+    bridge_registry(mock)
+        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir))
+}
+
+fn capture_telemetry() -> std::sync::MutexGuard<'static, ()> {
+    let guard = test_telemetry_capture_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    clear_test_telemetry_events();
+    guard
+}
+
+fn spawn_cached_dial(
+    registry: &Arc<McpRegistry>,
+) -> tokio::task::JoinHandle<Result<McpConnectionId, McpError>> {
+    let registry = registry.clone();
+    tokio::spawn(async move { registry.ensure_dialed_from_cache("srv").await })
+}
+
+fn spawn_client_request(
+    registry: &Arc<McpRegistry>,
+) -> tokio::task::JoinHandle<Result<Arc<McpClient>, McpError>> {
+    let registry = registry.clone();
+    tokio::spawn(async move { registry.ensure_connected_client("srv").await })
+}
+
+async fn wait_for_background_connection(registry: &McpRegistry) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(
+            registry.connections.read().await.get("srv"),
+            Some(McpConnectionState::Connected { .. })
+        ) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("background revalidation completes");
+}
+
+fn empty_cache_entry(cache_key: &str) -> crate::discovery_cache::DiscoveryCacheEntry {
+    crate::discovery_cache::DiscoveryCacheEntry::new(
+        cache_key.to_owned(),
+        1,
+        ServerCapabilitiesDto::default(),
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+    )
+}
+
+async fn wait_for_first_call(counter: &AtomicUsize, message: &str) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while counter.load(Ordering::SeqCst) != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect(message);
+}
+
 async fn apply_lagged_tool_recovery(
     registry: &McpRegistry,
     active: &mut std::collections::HashSet<McpConnectionId>,
@@ -1043,95 +1102,31 @@ fn spawn_tool_call_response(
     })
 }
 
-fn spawn_tool_call_auth_then_success(
-    mock: Arc<BridgeMock>,
-    first_connection_id: Option<ConnId>,
-    tool_name: &'static str,
-    input: Utf16JsonProjection,
-    auth_status: u16,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let first_connection_id = if let Some(id) = first_connection_id {
-            id
-        } else {
-            tokio::time::timeout(Duration::from_secs(2), async {
-                loop {
-                    if let Some(id) = mock.conns.lock().unwrap().keys().next().copied() {
-                        break id;
-                    }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("first live connection appears")
-        };
-        let (first_tx, mut first_rx) = mock
-            .take_tool_call_peer(first_connection_id)
-            .expect("first tool-call peer");
-        let first_input = input.clone();
-        let first_request = tokio::time::timeout(Duration::from_secs(2), async move {
-            let request_frame = first_rx.recv().await.expect("first tools/call frame");
-            let request: Value =
-                serde_json::from_slice(&request_frame).expect("first tools/call json");
-            assert_eq!(request["method"], "tools/call");
-            assert_eq!(request["params"]["name"], tool_name);
-            assert_eq!(
-                request["params"]["arguments"],
-                source_json_value(&first_input)
-            );
-            request
-        })
-        .await
-        .expect("first tools/call request");
-        let mut first_response = serde_json::to_vec(&serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": first_request["id"].clone(),
-            "error": {
-                "code": -32000,
-                "message": format!(
-                    "MCP_HTTP_STATUS={auth_status};WWW_AUTHENTICATE=Bearer realm=\"mcp\""
-                )
-            }
-        }))
-        .expect("auth error response");
-        first_response.push(b'\n');
-        first_tx
-            .send(Bytes::from(first_response))
-            .await
-            .expect("send auth error response");
-
-        let second_connection_id = tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                if let Some(id) = mock
-                    .conns
-                    .lock()
-                    .unwrap()
-                    .keys()
-                    .copied()
-                    .find(|id| *id != first_connection_id)
-                {
-                    break id;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("reconnect publishes a second live connection");
-        let (second_tx, second_rx) = mock
-            .take_tool_call_peer(second_connection_id)
-            .expect("second tool-call peer");
-        spawn_tool_call_response(second_tx, second_rx, tool_name, input)
-            .await
-            .expect("second tools/call responder");
-    })
+enum RetryScenario {
+    AuthThenSuccess(u16),
+    AuthThenAuth(u16),
+    SessionExpiredThenSuccess,
 }
 
-fn spawn_tool_call_auth_then_auth(
+async fn send_tool_call_error(tx: &mpsc::Sender<Bytes>, request: &Value, error: &Value) {
+    let mut frame = serde_json::to_vec(&serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": request["id"].clone(),
+        "error": error
+    }))
+    .expect("tool-call error response");
+    frame.push(b'\n');
+    tx.send(Bytes::from(frame))
+        .await
+        .expect("send tool-call error response");
+}
+
+fn spawn_tool_call_retry(
     mock: Arc<BridgeMock>,
     first_connection_id: Option<ConnId>,
     tool_name: &'static str,
     input: Utf16JsonProjection,
-    auth_status: u16,
+    scenario: RetryScenario,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let first_connection_id = if let Some(id) = first_connection_id {
@@ -1166,22 +1161,19 @@ fn spawn_tool_call_auth_then_auth(
         })
         .await
         .expect("first tools/call request");
-        let mut first_response = serde_json::to_vec(&serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": first_request["id"].clone(),
-            "error": {
-                "code": -32000,
-                "message": format!(
-                    "MCP_HTTP_STATUS={auth_status};WWW_AUTHENTICATE=Bearer realm=\"mcp\""
-                )
+        let error = match scenario {
+            RetryScenario::AuthThenSuccess(status) | RetryScenario::AuthThenAuth(status) => {
+                serde_json::json!({
+                    "code": -32000,
+                    "message": format!("MCP_HTTP_STATUS={status};WWW_AUTHENTICATE=Bearer realm=\"mcp\"")
+                })
             }
-        }))
-        .expect("first auth error response");
-        first_response.push(b'\n');
-        first_tx
-            .send(Bytes::from(first_response))
-            .await
-            .expect("send first auth error response");
+            RetryScenario::SessionExpiredThenSuccess => serde_json::json!({
+                "code": -32001,
+                "message": "MCP_HTTP_STATUS=404;WWW_AUTHENTICATE="
+            }),
+        };
+        send_tool_call_error(&first_tx, &first_request, &error).await;
 
         let second_connection_id = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
@@ -1203,6 +1195,12 @@ fn spawn_tool_call_auth_then_auth(
         let (second_tx, mut second_rx) = mock
             .take_tool_call_peer(second_connection_id)
             .expect("second tool-call peer");
+        if !matches!(scenario, RetryScenario::AuthThenAuth(_)) {
+            spawn_tool_call_response(second_tx, second_rx, tool_name, input)
+                .await
+                .expect("second tools/call responder");
+            return;
+        }
         let second_request = tokio::time::timeout(Duration::from_secs(2), async move {
             let request_frame = second_rx.recv().await.expect("second tools/call frame");
             let request: Value =
@@ -1214,102 +1212,7 @@ fn spawn_tool_call_auth_then_auth(
         })
         .await
         .expect("second tools/call request");
-        let mut second_response = serde_json::to_vec(&serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": second_request["id"].clone(),
-            "error": {
-                "code": -32000,
-                "message": format!(
-                    "MCP_HTTP_STATUS={auth_status};WWW_AUTHENTICATE=Bearer realm=\"mcp\""
-                )
-            }
-        }))
-        .expect("second auth error response");
-        second_response.push(b'\n');
-        second_tx
-            .send(Bytes::from(second_response))
-            .await
-            .expect("send second auth error response");
-    })
-}
-
-fn spawn_tool_call_session_expired_then_success(
-    mock: Arc<BridgeMock>,
-    first_connection_id: Option<ConnId>,
-    tool_name: &'static str,
-    input: Utf16JsonProjection,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let first_connection_id = if let Some(id) = first_connection_id {
-            id
-        } else {
-            tokio::time::timeout(Duration::from_secs(2), async {
-                loop {
-                    if let Some(id) = mock.conns.lock().unwrap().keys().next().copied() {
-                        break id;
-                    }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("first live connection appears")
-        };
-        let (first_tx, mut first_rx) = mock
-            .take_tool_call_peer(first_connection_id)
-            .expect("first tool-call peer");
-        let first_input = input.clone();
-        let first_request = tokio::time::timeout(Duration::from_secs(2), async move {
-            let request_frame = first_rx.recv().await.expect("first tools/call frame");
-            let request: Value =
-                serde_json::from_slice(&request_frame).expect("first tools/call json");
-            assert_eq!(request["method"], "tools/call");
-            assert_eq!(request["params"]["name"], tool_name);
-            assert_eq!(
-                request["params"]["arguments"],
-                source_json_value(&first_input)
-            );
-            request
-        })
-        .await
-        .expect("first tools/call request");
-        let mut first_response = serde_json::to_vec(&serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": first_request["id"].clone(),
-            "error": {
-                "code": -32001,
-                "message": "MCP_HTTP_STATUS=404;WWW_AUTHENTICATE="
-            }
-        }))
-        .expect("session expired response");
-        first_response.push(b'\n');
-        first_tx
-            .send(Bytes::from(first_response))
-            .await
-            .expect("send session expired response");
-
-        let second_connection_id = tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                if let Some(id) = mock
-                    .conns
-                    .lock()
-                    .unwrap()
-                    .keys()
-                    .copied()
-                    .find(|id| *id != first_connection_id)
-                {
-                    break id;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("reconnect publishes a second live connection");
-        let (second_tx, second_rx) = mock
-            .take_tool_call_peer(second_connection_id)
-            .expect("second tool-call peer");
-        spawn_tool_call_response(second_tx, second_rx, tool_name, input)
-            .await
-            .expect("second tools/call responder");
+        send_tool_call_error(&second_tx, &second_request, &error).await;
     })
 }
 
@@ -1338,10 +1241,7 @@ fn cfg(name: &str) -> McpServerConfig {
 #[tokio::test]
 async fn plugin_server_owner_connect_and_last_unload_share_public_config_safely() {
     let mock = Arc::new(BridgeMock::new(&[]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
     let name = "plugin:demo:jira";
     let mut config = cfg(name);
     config.scope = ConfigScope::Dynamic;
@@ -1412,11 +1312,7 @@ async fn plugin_policy_refusal_is_persisted_and_returned_to_the_owned_caller() {
         "safe_mode",
         Utf16JsonProjection::from("Plugin MCP servers are disabled by safe mode."),
     );
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_plugin_mcp_admission(Arc::new({
+    let registry = bridge_registry(mock.clone()).with_plugin_mcp_admission(Arc::new({
         let refusal = refusal.clone();
         move |_| Some(refusal.clone())
     }));
@@ -1462,11 +1358,7 @@ async fn plugin_policy_refusal_is_persisted_and_returned_to_the_owned_caller() {
 async fn plugin_config_validation_and_disabled_state_precede_host_policy() {
     let mock = Arc::new(BridgeMock::new(&[]));
     let policy_calls = Arc::new(AtomicUsize::new(0));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_plugin_mcp_admission(Arc::new({
+    let registry = bridge_registry(mock.clone()).with_plugin_mcp_admission(Arc::new({
         let policy_calls = Arc::clone(&policy_calls);
         move |_| {
             policy_calls.fetch_add(1, Ordering::SeqCst);
@@ -1506,10 +1398,7 @@ async fn plugin_config_validation_and_disabled_state_precede_host_policy() {
 #[tokio::test]
 async fn failed_owner_disconnect_does_not_overwrite_a_rebound_owner_key() {
     let mock = Arc::new(BridgeMock::new(&[]));
-    let registry = Arc::new(McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    ));
+    let registry = Arc::new(bridge_registry(mock.clone()));
     let mut old = cfg("plugin:demo:old");
     old.scope = ConfigScope::Dynamic;
     old.metadata.agent_source = Some(crate::connection::McpAgentSource::Plugin);
@@ -1567,10 +1456,7 @@ async fn failed_owner_disconnect_does_not_overwrite_a_rebound_owner_key() {
 #[tokio::test]
 async fn stale_plugin_owner_cannot_connect_or_remove_replacement_config() {
     let mock = Arc::new(BridgeMock::new(&[]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
     let name = "plugin:demo:jira";
     let mut old = cfg(name);
     old.scope = ConfigScope::Dynamic;
@@ -1700,10 +1586,7 @@ async fn connect_registers_client_when_raw_conn_present() {
     let tool_names: Vec<String> = (0..17).map(|index| format!("blocked-{index}")).collect();
     let tool_name_refs: Vec<&str> = tool_names.iter().map(String::as_str).collect();
     let mock = Arc::new(BridgeMock::new(&tool_name_refs));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     registry.connect(cfg("mock")).await.unwrap();
     assert!(
         registry.get_client("mock").await.is_some(),
@@ -2006,18 +1889,12 @@ async fn inprocess_server_dispatches_directly_without_jsonrpc_client() {
 
 #[tokio::test]
 async fn tools_list_failure_keeps_transport_connected_and_emits_success_before_catalogs_finish() {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
 
     let mock = Arc::new(BridgeMock::new(&["read"]));
     mock.list_tools_fails.store(true, Ordering::SeqCst);
     mock.block_list_tools.store(true, Ordering::SeqCst);
-    let registry = Arc::new(McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    ));
+    let registry = Arc::new(bridge_registry(mock.clone()));
 
     let connect = {
         let registry = registry.clone();
@@ -2092,10 +1969,7 @@ async fn tools_list_failure_keeps_transport_connected_and_emits_success_before_c
 
 #[tokio::test]
 async fn resources_list_failure_keeps_tools_and_marks_only_resources_failed() {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
 
     let mock = Arc::new(BridgeMock::with_catalogs(
         &["read"],
@@ -2104,10 +1978,7 @@ async fn resources_list_failure_keeps_tools_and_marks_only_resources_failed() {
     ));
     mock.resources_capability.store(true, Ordering::SeqCst);
     mock.list_resources_fails.store(true, Ordering::SeqCst);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
 
     registry
         .connect(cfg("mock"))
@@ -2146,10 +2017,7 @@ async fn resources_list_failure_keeps_tools_and_marks_only_resources_failed() {
 
 #[tokio::test]
 async fn prompts_list_failure_keeps_other_catalogs_live() {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
 
     let mock = Arc::new(BridgeMock::with_catalogs(
         &["read"],
@@ -2157,10 +2025,7 @@ async fn prompts_list_failure_keeps_other_catalogs_live() {
         vec![prompt("draft")],
     ));
     mock.list_prompts_fails.store(true, Ordering::SeqCst);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
 
     registry
         .connect(cfg("mock"))
@@ -2196,16 +2061,9 @@ async fn prompts_list_failure_keeps_other_catalogs_live() {
 }
 
 async fn check_mixed_catalog_failures(age_ms: u64, resources_fail: bool) {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
 
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
@@ -2215,15 +2073,7 @@ async fn check_mixed_catalog_failures(age_ms: u64, resources_fail: bool) {
         &store,
         &cache_key,
         age_ms,
-        ServerCapabilitiesDto {
-            tools: true,
-            resources: true,
-            prompts: true,
-            directory_read: false,
-            logging: false,
-            experimental: Utf16JsonProjection::parse("{}").unwrap(),
-            extensions: Utf16JsonProjection::parse("{}").unwrap(),
-        },
+        caps(true, true, true),
         vec![McpToolDto {
             server_name: "srv".into(),
             tool_name: "cached_tool".into(),
@@ -2252,11 +2102,7 @@ async fn check_mixed_catalog_failures(age_ms: u64, resources_fail: bool) {
     mock.list_prompts_fails.store(true, Ordering::SeqCst);
     mock.list_resources_fails
         .store(resources_fail, Ordering::SeqCst);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
 
     let cached_id = registry
         .connect(cfg.clone())
@@ -2319,8 +2165,7 @@ async fn check_mixed_catalog_failures(age_ms: u64, resources_fail: bool) {
         ["cached_prompt"]
     );
     // A second owner must read the final published slices back from disk.
-    let reloaded = McpRegistry::with_raw_conn(mock.clone(), mock.clone())
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let reloaded = cached_registry(mock.clone(), dir.path());
     reloaded.connect(cfg).await.unwrap();
     let states = reloaded.connections.read().await;
     let Some(McpConnectionState::Cached {
@@ -2364,10 +2209,7 @@ async fn check_mixed_catalog_failures(age_ms: u64, resources_fail: bool) {
 
 #[tokio::test]
 async fn telemetry_capture_excludes_concurrent_runtimes_but_includes_own_tasks() {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
     let other = std::thread::spawn(|| {
         tokio::runtime::Builder::new_current_thread()
             .build()
@@ -2400,10 +2242,7 @@ async fn foreground_fresh_cached_upgrade_preserves_failed_prompt_and_resource_ca
 #[tokio::test]
 async fn connect_and_disconnect_publish_tool_partition_lifecycle() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     let mut changes = registry.subscribe_catalog_changes();
 
     let connection_id = registry.connect(cfg("mock")).await.unwrap();
@@ -2441,24 +2280,13 @@ async fn connect_and_disconnect_publish_tool_partition_lifecycle() {
 
 #[tokio::test]
 async fn lazy_dial_success_retires_cached_partition_then_disconnect_retires_live_partition() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
     let mut changes = registry.subscribe_catalog_changes();
 
     let cached_id = registry.connect(cfg).await.expect("cache hit connect");
@@ -2507,25 +2335,14 @@ async fn lazy_dial_success_retires_cached_partition_then_disconnect_retires_live
 
 #[tokio::test]
 async fn lazy_dial_partial_catalog_failure_replaces_cached_partition_without_zombies() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.list_tools_fails.store(true, Ordering::SeqCst);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
     let mut changes = registry.subscribe_catalog_changes();
 
     let cached_id = registry.connect(cfg).await.expect("cache hit connect");
@@ -2556,39 +2373,20 @@ async fn lazy_dial_partial_catalog_failure_replaces_cached_partition_without_zom
 
 #[tokio::test]
 async fn late_waiters_join_one_detached_cached_lazy_upgrade_owner() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     registry.connect(cfg).await.expect("cache hit connect");
-    let first = {
-        let registry = registry.clone();
-        tokio::spawn(async move { registry.ensure_connected_client("srv").await })
-    };
+    let first = spawn_client_request(&registry);
     mock.connect_started.notified().await;
 
-    let second = {
-        let registry = registry.clone();
-        tokio::spawn(async move { registry.ensure_connected_client("srv").await })
-    };
+    let second = spawn_client_request(&registry);
     assert!(
         matches!(
             registry.connections.read().await.get("srv"),
@@ -2631,33 +2429,17 @@ async fn late_waiters_join_one_detached_cached_lazy_upgrade_owner() {
 
 #[tokio::test]
 async fn cancelling_the_initiating_waiter_does_not_cancel_the_detached_lazy_upgrade_owner() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     registry.connect(cfg).await.expect("cache hit connect");
-    let waiter = {
-        let registry = registry.clone();
-        tokio::spawn(async move { registry.ensure_connected_client("srv").await })
-    };
+    let waiter = spawn_client_request(&registry);
     mock.connect_started.notified().await;
     waiter.abort();
     let join = waiter.await;
@@ -2701,33 +2483,17 @@ async fn cancelling_the_initiating_waiter_does_not_cancel_the_detached_lazy_upgr
 
 #[tokio::test]
 async fn disconnecting_a_foreground_lazy_upgrade_clears_connecting_and_unblocks_waiters() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     registry.connect(cfg).await.expect("cache hit connect");
-    let waiter = {
-        let registry = registry.clone();
-        tokio::spawn(async move { registry.ensure_connected_client("srv").await })
-    };
+    let waiter = spawn_client_request(&registry);
     mock.connect_started.notified().await;
 
     registry.disconnect("srv").await.expect("disconnect wins");
@@ -2772,33 +2538,17 @@ async fn disconnecting_a_foreground_lazy_upgrade_clears_connecting_and_unblocks_
 
 #[tokio::test]
 async fn removing_a_foreground_lazy_upgrade_drops_state_and_unblocks_waiters() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     registry.connect(cfg).await.expect("cache hit connect");
-    let waiter = {
-        let registry = registry.clone();
-        tokio::spawn(async move { registry.ensure_connected_client("srv").await })
-    };
+    let waiter = spawn_client_request(&registry);
     mock.connect_started.notified().await;
 
     registry
@@ -2837,10 +2587,7 @@ async fn removing_a_foreground_lazy_upgrade_drops_state_and_unblocks_waiters() {
 #[tokio::test]
 async fn failed_disconnect_preserves_live_state_client_and_catalog() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
     let mut changes = registry.subscribe_catalog_changes();
 
     let connection_id = registry.connect(cfg("mock")).await.unwrap();
@@ -2870,10 +2617,7 @@ async fn failed_disconnect_preserves_live_state_client_and_catalog() {
 #[tokio::test]
 async fn live_disable_retires_connection_without_revoking_reconnect_config() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     let mut changes = registry.subscribe_catalog_changes();
     let connection_id = registry.connect(cfg("mock")).await.unwrap();
     changes.recv().await.unwrap();
@@ -2909,24 +2653,13 @@ async fn live_disable_retires_connection_without_revoking_reconnect_config() {
 
 #[tokio::test]
 async fn cached_disable_retires_connection_without_touching_transport() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
     let mut changes = registry.subscribe_catalog_changes();
 
     let cached_id = registry.connect(cfg).await.expect("fresh cache hit");
@@ -2951,10 +2684,7 @@ async fn cached_disable_retires_connection_without_touching_transport() {
 #[tokio::test]
 async fn failed_live_disable_preserves_connected_generation() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
     let connection_id = registry.connect(cfg("mock")).await.unwrap();
     mock.disconnect_fails.store(true, Ordering::SeqCst);
 
@@ -2974,10 +2704,7 @@ async fn failed_live_disable_preserves_connected_generation() {
 #[tokio::test]
 async fn failed_atomic_config_replacement_preserves_connected_generation() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
     let original = cfg("mock");
     let connection_id = registry.connect(original.clone()).await.unwrap();
     mock.connect_failures_remaining.store(1, Ordering::SeqCst);
@@ -3007,33 +2734,17 @@ async fn failed_atomic_config_replacement_preserves_connected_generation() {
 
 #[tokio::test]
 async fn set_disabled_noop_false_preserves_a_foreground_lazy_upgrade_slot() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     registry.connect(cfg).await.expect("fresh cache hit");
-    let owner = {
-        let registry = registry.clone();
-        tokio::spawn(async move { registry.ensure_dialed_from_cache("srv").await })
-    };
+    let owner = spawn_cached_dial(&registry);
     mock.connect_started.notified().await;
 
     let slot = registry
@@ -3047,20 +2758,8 @@ async fn set_disabled_noop_false_preserves_a_foreground_lazy_upgrade_slot() {
         .expect("no-op disable keeps foreground slot");
     assert!(Arc::ptr_eq(&slot, &same_slot));
 
-    let joiner = {
-        let registry = registry.clone();
-        tokio::spawn(async move { registry.ensure_dialed_from_cache("srv").await })
-    };
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if mock.connect_calls.load(Ordering::SeqCst) == 1 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("no-op disable must not redial");
+    let joiner = spawn_cached_dial(&registry);
+    wait_for_first_call(&mock.connect_calls, "no-op disable must not redial").await;
 
     mock.block_connect.store(false, Ordering::SeqCst);
     mock.connect_release.notify_one();
@@ -3082,27 +2781,14 @@ async fn set_disabled_noop_false_preserves_a_foreground_lazy_upgrade_slot() {
 
 #[tokio::test]
 async fn set_disabled_noop_false_preserves_a_background_lazy_upgrade_slot() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 1_000_000);
+    let cfg = seeded_server(dir.path(), 1_000_000);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     let cached_id = registry.connect(cfg).await.expect("stale cache hit");
     mock.connect_started.notified().await;
@@ -3118,20 +2804,12 @@ async fn set_disabled_noop_false_preserves_a_background_lazy_upgrade_slot() {
         .expect("no-op disable keeps background slot");
     assert!(Arc::ptr_eq(&slot, &same_slot));
 
-    let waiter = {
-        let registry = registry.clone();
-        tokio::spawn(async move { registry.ensure_dialed_from_cache("srv").await })
-    };
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if mock.connect_calls.load(Ordering::SeqCst) == 1 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("foreground join must share the existing background owner");
+    let waiter = spawn_cached_dial(&registry);
+    wait_for_first_call(
+        &mock.connect_calls,
+        "foreground join must share the existing background owner",
+    )
+    .await;
 
     mock.block_connect.store(false, Ordering::SeqCst);
     mock.connect_release.notify_one();
@@ -3148,33 +2826,17 @@ async fn set_disabled_noop_false_preserves_a_background_lazy_upgrade_slot() {
 
 #[tokio::test]
 async fn disabling_a_foreground_lazy_upgrade_invalidates_the_slot_and_prevents_revival() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     registry.connect(cfg).await.expect("fresh cache hit");
-    let waiter = {
-        let registry = registry.clone();
-        tokio::spawn(async move { registry.ensure_dialed_from_cache("srv").await })
-    };
+    let waiter = spawn_cached_dial(&registry);
     mock.connect_started.notified().await;
 
     assert_eq!(
@@ -3193,16 +2855,11 @@ async fn disabling_a_foreground_lazy_upgrade_invalidates_the_slot_and_prevents_r
 
     mock.block_connect.store(false, Ordering::SeqCst);
     mock.connect_release.notify_one();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if mock.disconnect_calls.load(Ordering::SeqCst) == 1 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("rejected live transport cleaned up after disable");
+    wait_for_first_call(
+        &mock.disconnect_calls,
+        "rejected live transport cleaned up after disable",
+    )
+    .await;
     drop(env);
 
     assert!(matches!(
@@ -3214,10 +2871,7 @@ async fn disabling_a_foreground_lazy_upgrade_invalidates_the_slot_and_prevents_r
 #[tokio::test]
 async fn enabling_a_server_that_with_a_catalog_failure_still_settles_connected() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
     registry.connect(cfg("mock")).await.unwrap();
     // Disabling settles as `Disabled`.
     assert_eq!(
@@ -3249,10 +2903,7 @@ async fn enabling_a_server_that_with_a_catalog_failure_still_settles_connected()
 #[tokio::test]
 async fn failed_action_servers_reports_sanitized_errors_sorted() {
     let mock = Arc::new(BridgeMock::new(&[]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     {
         let mut conns = registry.connections.write().await;
         conns.insert(
@@ -3290,10 +2941,7 @@ async fn failed_action_servers_reports_sanitized_errors_sorted() {
 async fn deferred_failed_server_snapshot_keeps_codes_filters_unconfigured_and_does_not_guess_retry()
 {
     let mock = Arc::new(BridgeMock::new(&[]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     let config = cfg("auth-server");
     let classified = McpError::Connection(
         "Server rejected the configured Authorization header (HTTP 401).\u{200B} token rejected"
@@ -3357,10 +3005,7 @@ async fn deferred_failed_server_snapshot_keeps_codes_filters_unconfigured_and_do
 #[tokio::test]
 async fn deferred_failed_snapshot_does_not_fill_raw_error_from_display_detail() {
     let mock = Arc::new(BridgeMock::new(&[]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     let config = cfg("display-only");
     registry.connections.write().await.insert(
         config.name.clone(),
@@ -3435,10 +3080,7 @@ async fn registry_exports_schema_drop_records_from_the_discovery_decision() {
         requires_user_interaction: false,
     }];
     let mock = Arc::new(mock);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
     registry
         .connect(cfg("schema-server"))
         .await
@@ -3603,10 +3245,7 @@ fn native_next_turn_retry_budget_uses_numeric_flag_default_truncation_and_clamp(
 async fn turn_started_redials_retryable_http_failure_and_keeps_snapshot_during_dial() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
     mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    ));
+    let registry = Arc::new(bridge_registry(mock.clone()));
     let config = http_cfg("remote", "https://mcp.example.test");
     registry.remember_server_order(&config.name);
     registry.connections.write().await.insert(
@@ -3662,10 +3301,7 @@ async fn turn_started_redials_retryable_http_failure_and_keeps_snapshot_during_d
 #[tokio::test]
 async fn slow_disconnect_does_not_block_registry_snapshots() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = Arc::new(McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    ));
+    let registry = Arc::new(bridge_registry(mock.clone()));
     registry.connect(cfg("mock")).await.unwrap();
     mock.block_disconnect.store(true, Ordering::SeqCst);
 
@@ -3688,7 +3324,7 @@ async fn slow_disconnect_does_not_block_registry_snapshots() {
 #[tokio::test]
 async fn reconnect_backoff_does_not_block_another_endpoint() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = Arc::new(McpRegistry::with_raw_conn(mock.clone(), mock.clone()));
+    let registry = Arc::new(bridge_registry(mock.clone()));
     let batch = vec![
         http_cfg("one", "https://one.example/mcp"),
         http_cfg("two", "https://two.example/mcp"),
@@ -3718,7 +3354,7 @@ async fn reconnect_backoff_does_not_block_another_endpoint() {
 #[tokio::test]
 async fn retry_ignores_replaced_endpoint_and_stops_at_auth_required() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = Arc::new(McpRegistry::with_raw_conn(mock.clone(), mock.clone()));
+    let registry = Arc::new(bridge_registry(mock.clone()));
     let replacement = http_cfg("mock", "https://replacement.example/mcp");
     registry.connections.write().await.insert(
         "mock".into(),
@@ -3744,7 +3380,7 @@ async fn retry_ignores_replaced_endpoint_and_stops_at_auth_required() {
 #[tokio::test]
 async fn failed_agent_dial_leaves_only_shared_entry() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = McpRegistry::with_raw_conn(mock.clone(), mock.clone());
+    let registry = bridge_registry(mock.clone());
     registry.connections.write().await.insert(
         "mock".into(),
         McpConnectionState::Disconnected {
@@ -3769,10 +3405,7 @@ async fn failed_agent_dial_leaves_only_shared_entry() {
 #[tokio::test]
 async fn reconnect_one_does_not_clobber_an_already_connected_server() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = Arc::new(McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    ));
+    let registry = Arc::new(bridge_registry(mock.clone()));
     let id1 = registry.connect(cfg("mock")).await.unwrap();
 
     // A stale reconnect candidate fires for a server that is now Connected
@@ -3798,10 +3431,7 @@ async fn reconnect_one_reconnects_a_disconnected_server() {
     // Regression: the reconnect path still works for a genuinely
     // reconnect-worthy (non-Connected) state.
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = Arc::new(McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    ));
+    let registry = Arc::new(bridge_registry(mock.clone()));
     registry.connections.write().await.insert(
         "mock".into(),
         McpConnectionState::Disconnected {
@@ -3830,19 +3460,8 @@ async fn inbound_tools_list_changed_is_forwarded_with_connection_generation() {
         "srv".into(),
         connection_id,
         connection.into(),
-        lingxi_core::host::McpNegotiatedProtocol {
-            era: lingxi_core::host::McpProtocolEra::Legacy,
-            version: "2025-11-25".into(),
-        },
-        ServerCapabilitiesDto {
-            tools: true,
-            resources: false,
-            prompts: false,
-            directory_read: false,
-            logging: false,
-            experimental: Utf16JsonProjection::parse("{}").unwrap(),
-            extensions: Utf16JsonProjection::parse("{}").unwrap(),
-        },
+        legacy_negotiated(),
+        caps(true, false, false),
         None,
     );
 
@@ -3882,19 +3501,8 @@ async fn inbound_resources_list_changed_is_forwarded() {
         "srv".into(),
         connection_id,
         connection.into(),
-        lingxi_core::host::McpNegotiatedProtocol {
-            era: lingxi_core::host::McpProtocolEra::Legacy,
-            version: "2025-11-25".into(),
-        },
-        ServerCapabilitiesDto {
-            tools: false,
-            resources: true,
-            prompts: false,
-            directory_read: false,
-            logging: false,
-            experimental: Utf16JsonProjection::parse("{}").unwrap(),
-            extensions: Utf16JsonProjection::parse("{}").unwrap(),
-        },
+        legacy_negotiated(),
+        caps(false, true, false),
         None,
     );
 
@@ -3925,10 +3533,7 @@ async fn inbound_resources_list_changed_is_forwarded() {
 
 #[tokio::test]
 async fn lagged_catalog_listener_recovers_all_supported_catalogs_for_current_generation() {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
     let pause = Arc::new(Notify::new());
 
     let mock = Arc::new(BridgeMock::new(&[]));
@@ -3956,19 +3561,8 @@ async fn lagged_catalog_listener_recovers_all_supported_catalogs_for_current_gen
         McpConnectionState::Connected {
             config: cfg("srv"),
             connection_id,
-            capabilities: ServerCapabilitiesDto {
-                tools: true,
-                resources: true,
-                prompts: true,
-                directory_read: false,
-                logging: false,
-                experimental: Utf16JsonProjection::parse("{}").unwrap(),
-                extensions: Utf16JsonProjection::parse("{}").unwrap(),
-            },
-            negotiated: lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Legacy,
-                version: "2025-11-25".into(),
-            },
+            capabilities: caps(true, true, true),
+            negotiated: legacy_negotiated(),
             tools: vec![McpToolDto {
                 server_name: "srv".into(),
                 tool_name: "old".into(),
@@ -3995,19 +3589,8 @@ async fn lagged_catalog_listener_recovers_all_supported_catalogs_for_current_gen
         "srv".into(),
         connection_id,
         connection.into(),
-        lingxi_core::host::McpNegotiatedProtocol {
-            era: lingxi_core::host::McpProtocolEra::Legacy,
-            version: "2025-11-25".into(),
-        },
-        ServerCapabilitiesDto {
-            tools: true,
-            resources: true,
-            prompts: true,
-            directory_read: false,
-            logging: false,
-            experimental: Utf16JsonProjection::parse("{}").unwrap(),
-            extensions: Utf16JsonProjection::parse("{}").unwrap(),
-        },
+        legacy_negotiated(),
+        caps(true, true, true),
         None,
     );
 
@@ -4131,19 +3714,8 @@ async fn lagged_catalog_listener_skips_recovery_for_a_replaced_generation() {
         McpConnectionState::Connected {
             config: cfg("srv"),
             connection_id: old_connection_id,
-            capabilities: ServerCapabilitiesDto {
-                tools: true,
-                resources: true,
-                prompts: true,
-                directory_read: false,
-                logging: false,
-                experimental: Utf16JsonProjection::parse("{}").unwrap(),
-                extensions: Utf16JsonProjection::parse("{}").unwrap(),
-            },
-            negotiated: lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Legacy,
-                version: "2025-11-25".into(),
-            },
+            capabilities: caps(true, true, true),
+            negotiated: legacy_negotiated(),
             tools: Vec::new(),
             resources: Vec::new(),
             resource_templates: Vec::new(),
@@ -4156,19 +3728,8 @@ async fn lagged_catalog_listener_skips_recovery_for_a_replaced_generation() {
         "srv".into(),
         old_connection_id,
         connection.into(),
-        lingxi_core::host::McpNegotiatedProtocol {
-            era: lingxi_core::host::McpProtocolEra::Legacy,
-            version: "2025-11-25".into(),
-        },
-        ServerCapabilitiesDto {
-            tools: true,
-            resources: true,
-            prompts: true,
-            directory_read: false,
-            logging: false,
-            experimental: Utf16JsonProjection::parse("{}").unwrap(),
-            extensions: Utf16JsonProjection::parse("{}").unwrap(),
-        },
+        legacy_negotiated(),
+        caps(true, true, true),
         None,
     );
 
@@ -4187,19 +3748,8 @@ async fn lagged_catalog_listener_skips_recovery_for_a_replaced_generation() {
         McpConnectionState::Connected {
             config: cfg("srv"),
             connection_id: new_connection_id,
-            capabilities: ServerCapabilitiesDto {
-                tools: true,
-                resources: true,
-                prompts: true,
-                directory_read: false,
-                logging: false,
-                experimental: Utf16JsonProjection::parse("{}").unwrap(),
-                extensions: Utf16JsonProjection::parse("{}").unwrap(),
-            },
-            negotiated: lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Legacy,
-                version: "2025-11-25".into(),
-            },
+            capabilities: caps(true, true, true),
+            negotiated: legacy_negotiated(),
             tools: Vec::new(),
             resources: Vec::new(),
             resource_templates: Vec::new(),
@@ -4220,10 +3770,7 @@ async fn lagged_catalog_listener_skips_recovery_for_a_replaced_generation() {
 
 #[tokio::test]
 async fn modern_listen_request_is_filtered_and_ack_opens_from_zero() {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
 
     let mock = Arc::new(BridgeMock::new(&[]));
     let registry = McpRegistry::new(mock as Arc<dyn McpTransport>);
@@ -4503,10 +4050,7 @@ async fn modern_catalog_listener_does_not_borrow_replaced_generation_capability_
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn modern_graceful_close_reopens_after_extra_delay_and_publishes_refresh_snapshot() {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
 
     let mut mock = BridgeMock::with_modern_drivable_calls(&["fresh-tool"]);
     mock.resources_capability.store(true, Ordering::SeqCst);
@@ -4514,10 +4058,7 @@ async fn modern_graceful_close_reopens_after_extra_delay_and_publishes_refresh_s
     mock.resources = vec![resource("fresh-resource", "file:///fresh.md")];
     mock.prompts = vec![prompt("fresh-prompt")];
     let mock = Arc::new(mock);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
     let first_connection_id = registry.connect(cfg("srv")).await.unwrap();
     let (first_tx, mut first_rx) = mock
         .take_tool_call_peer(first_connection_id)
@@ -4644,19 +4185,13 @@ async fn modern_graceful_close_reopens_after_extra_delay_and_publishes_refresh_s
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn modern_listen_start_send_failure_reopens_on_remote_path() {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
 
     let mock = BridgeMock::with_modern_drivable_calls(&["fresh-tool"]);
     mock.listen_writer_failures_remaining
         .store(1, Ordering::SeqCst);
     let mock = Arc::new(mock);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
 
     let first_connection_id = registry.connect(cfg("srv")).await.unwrap();
     assert!(
@@ -4718,19 +4253,13 @@ async fn modern_listen_start_send_failure_reopens_on_remote_path() {
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn modern_listen_start_send_failure_marks_generation_disconnected_after_retry_budget() {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
 
     let mock = BridgeMock::with_modern_drivable_calls(&["fresh-tool"]);
     mock.listen_writer_failures_remaining
         .store(1, Ordering::SeqCst);
     let mock = Arc::new(mock);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
 
     let first_connection_id = registry.connect(cfg("srv")).await.unwrap();
     assert!(
@@ -4782,10 +4311,7 @@ async fn modern_listen_start_send_failure_marks_generation_disconnected_after_re
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn modern_listener_budget_exhaustion_parks_and_cancellation_gives_up() {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
     set_listener_reopen_park_jitter_for_test(Some(1.0));
 
     let mock = Arc::new(BridgeMock::new(&[]));
@@ -4899,7 +4425,7 @@ async fn failed_resource_discovery_recovers_once_even_for_a_valid_empty_page() {
     let mock = Arc::new(BridgeMock::with_drivable_calls(&["read"]));
     mock.resources_capability.store(true, Ordering::SeqCst);
     mock.list_resources_fails.store(true, Ordering::SeqCst);
-    let registry = McpRegistry::with_raw_conn(mock.clone(), mock.clone());
+    let registry = bridge_registry(mock.clone());
     let id = registry.connect(cfg("mock")).await.unwrap();
     let mut peer = mock.tool_call_peers.lock().unwrap().remove(&id).unwrap();
     let tx = mock.inbound_txs.lock().unwrap()[&id].clone();
@@ -4927,7 +4453,7 @@ async fn failed_resource_discovery_recovers_once_even_for_a_valid_empty_page() {
 #[tokio::test(start_paused = true)]
 async fn silent_refresh_releases_lifecycle_and_preserves_catalog() {
     let mock = Arc::new(BridgeMock::with_drivable_calls(&["old"]));
-    let registry = McpRegistry::with_raw_conn(mock.clone(), mock.clone());
+    let registry = bridge_registry(mock.clone());
     let id = registry.connect(cfg("silent")).await.unwrap();
     let mut peer = mock.tool_call_peers.lock().unwrap().remove(&id).unwrap();
     let change = McpCatalogChanged {
@@ -4972,19 +4498,8 @@ async fn refresh_tools_catalog_replaces_connected_snapshot_after_success() {
         McpConnectionState::Connected {
             config: cfg("srv"),
             connection_id,
-            capabilities: ServerCapabilitiesDto {
-                tools: true,
-                resources: false,
-                prompts: false,
-                directory_read: false,
-                logging: false,
-                experimental: Utf16JsonProjection::parse("{}").unwrap(),
-                extensions: Utf16JsonProjection::parse("{}").unwrap(),
-            },
-            negotiated: lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Legacy,
-                version: "2025-11-25".into(),
-            },
+            capabilities: caps(true, false, false),
+            negotiated: legacy_negotiated(),
             tools: BridgeMock::new(&["old"]).tools,
             resources: Vec::new(),
             resource_templates: Vec::new(),
@@ -5054,19 +4569,8 @@ async fn get_prompt_rejects_generation_swapped_client_after_validation() {
         McpConnectionState::Connected {
             config: cfg("srv"),
             connection_id: old_id,
-            capabilities: ServerCapabilitiesDto {
-                tools: false,
-                resources: false,
-                prompts: true,
-                directory_read: false,
-                logging: false,
-                experimental: Utf16JsonProjection::parse("{}").unwrap(),
-                extensions: Utf16JsonProjection::parse("{}").unwrap(),
-            },
-            negotiated: lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Legacy,
-                version: "2025-11-25".into(),
-            },
+            capabilities: caps(false, false, true),
+            negotiated: legacy_negotiated(),
             tools: Vec::new(),
             resources: Vec::new(),
             resource_templates: Vec::new(),
@@ -5101,19 +4605,8 @@ async fn get_prompt_rejects_generation_swapped_client_after_validation() {
         McpConnectionState::Connected {
             config: cfg("srv"),
             connection_id: new_id,
-            capabilities: ServerCapabilitiesDto {
-                tools: false,
-                resources: false,
-                prompts: true,
-                directory_read: false,
-                logging: false,
-                experimental: Utf16JsonProjection::parse("{}").unwrap(),
-                extensions: Utf16JsonProjection::parse("{}").unwrap(),
-            },
-            negotiated: lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Legacy,
-                version: "2025-11-25".into(),
-            },
+            capabilities: caps(false, false, true),
+            negotiated: legacy_negotiated(),
             tools: Vec::new(),
             resources: Vec::new(),
             resource_templates: Vec::new(),
@@ -5150,46 +4643,13 @@ async fn get_prompt_rejects_generation_swapped_client_after_validation() {
 
 #[tokio::test]
 async fn cached_prompt_rejects_generation_swapped_after_lazy_dial_upgrade() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry_with_catalog(
-        &store,
-        &cache_key,
-        0,
-        ServerCapabilitiesDto {
-            tools: false,
-            resources: false,
-            prompts: true,
-            directory_read: false,
-            logging: false,
-            experimental: Utf16JsonProjection::parse("{}").unwrap(),
-            extensions: Utf16JsonProjection::parse("{}").unwrap(),
-        },
-        vec![],
-        vec![],
-        vec![McpPromptDto {
-            name: "draft".into(),
-            description: Some("draft prompt".into()),
-            arguments: Vec::new(),
-        }],
-    );
+    let cfg = seeded_prompt_server(dir.path(), 0);
 
     let prompt_mock = Arc::new(PromptBridgeMock::new());
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            prompt_mock.clone() as Arc<dyn McpTransport>,
-            prompt_mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(prompt_mock.clone(), dir.path()));
     let cached_id = registry
         .connect(cfg)
         .await
@@ -5212,19 +4672,8 @@ async fn cached_prompt_rejects_generation_swapped_after_lazy_dial_upgrade() {
         McpConnectionState::Connected {
             config: http_cfg("srv", "https://mcp.example.com/v1"),
             connection_id: new_id,
-            capabilities: ServerCapabilitiesDto {
-                tools: false,
-                resources: false,
-                prompts: true,
-                directory_read: false,
-                logging: false,
-                experimental: Utf16JsonProjection::parse("{}").unwrap(),
-                extensions: Utf16JsonProjection::parse("{}").unwrap(),
-            },
-            negotiated: lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Legacy,
-                version: "2025-11-25".into(),
-            },
+            capabilities: caps(false, false, true),
+            negotiated: legacy_negotiated(),
             tools: Vec::new(),
             resources: Vec::new(),
             resource_templates: Vec::new(),
@@ -5324,46 +4773,13 @@ async fn ensure_connected_client_accepts_raw_normalized_and_exact_scoped_names()
 
 #[tokio::test]
 async fn connected_prompts_cache_generation_reaches_l1_twice_and_cleans_up_on_disconnect() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry_with_catalog(
-        &store,
-        &cache_key,
-        0,
-        ServerCapabilitiesDto {
-            tools: false,
-            resources: false,
-            prompts: true,
-            directory_read: false,
-            logging: false,
-            experimental: Utf16JsonProjection::parse("{}").unwrap(),
-            extensions: Utf16JsonProjection::parse("{}").unwrap(),
-        },
-        vec![],
-        vec![],
-        vec![McpPromptDto {
-            name: "draft".into(),
-            description: Some("draft prompt".into()),
-            arguments: Vec::new(),
-        }],
-    );
+    let cfg = seeded_prompt_server(dir.path(), 0);
 
     let prompt_mock = Arc::new(PromptBridgeMock::new());
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            prompt_mock.clone() as Arc<dyn McpTransport>,
-            prompt_mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(prompt_mock.clone(), dir.path()));
 
     let cached_id = registry
         .connect(cfg)
@@ -5463,47 +4879,14 @@ async fn connected_prompts_cache_generation_reaches_l1_twice_and_cleans_up_on_di
 
 #[tokio::test]
 async fn stale_cached_prompt_command_survives_background_upgrade_before_first_invocation() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry_with_catalog(
-        &store,
-        &cache_key,
-        1_000_000,
-        ServerCapabilitiesDto {
-            tools: false,
-            resources: false,
-            prompts: true,
-            directory_read: false,
-            logging: false,
-            experimental: Utf16JsonProjection::parse("{}").unwrap(),
-            extensions: Utf16JsonProjection::parse("{}").unwrap(),
-        },
-        vec![],
-        vec![],
-        vec![McpPromptDto {
-            name: "draft".into(),
-            description: Some("draft prompt".into()),
-            arguments: Vec::new(),
-        }],
-    );
+    let cfg = seeded_prompt_server(dir.path(), 1_000_000);
 
     let prompt_mock = Arc::new(PromptBridgeMock::new());
     prompt_mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            prompt_mock.clone() as Arc<dyn McpTransport>,
-            prompt_mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(prompt_mock.clone(), dir.path()));
 
     let cached_id = registry
         .connect(cfg)
@@ -5567,54 +4950,18 @@ async fn stale_cached_prompt_command_survives_background_upgrade_before_first_in
 
 #[tokio::test]
 async fn connected_state_is_not_visible_until_cached_prompt_predecessor_publishes() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry_with_catalog(
-        &store,
-        &cache_key,
-        0,
-        ServerCapabilitiesDto {
-            tools: false,
-            resources: false,
-            prompts: true,
-            directory_read: false,
-            logging: false,
-            experimental: Utf16JsonProjection::parse("{}").unwrap(),
-            extensions: Utf16JsonProjection::parse("{}").unwrap(),
-        },
-        vec![],
-        vec![],
-        vec![McpPromptDto {
-            name: "draft".into(),
-            description: Some("draft prompt".into()),
-            arguments: Vec::new(),
-        }],
-    );
+    let cfg = seeded_prompt_server(dir.path(), 0);
 
     let prompt_mock = Arc::new(PromptBridgeMock::new());
     prompt_mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            prompt_mock.clone() as Arc<dyn McpTransport>,
-            prompt_mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(prompt_mock.clone(), dir.path()));
     let cached_id = registry.connect(cfg).await.expect("fresh cache hit");
 
     let predecessor_guard = registry.prompt_predecessors.write().await;
-    let waiter = {
-        let registry = registry.clone();
-        tokio::spawn(async move { registry.ensure_dialed_from_cache("srv").await })
-    };
+    let waiter = spawn_cached_dial(&registry);
     let mut waiter = std::pin::pin!(waiter);
     prompt_mock.connect_started.notified().await;
     prompt_mock.block_connect.store(false, Ordering::SeqCst);
@@ -5675,10 +5022,7 @@ async fn connect_skips_client_when_raw_conn_none() {
 #[tokio::test]
 async fn disconnect_drops_registered_client() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     registry.connect(cfg("mock")).await.unwrap();
     assert!(registry.get_client("mock").await.is_some());
     registry.disconnect("mock").await.unwrap();
@@ -5693,10 +5037,7 @@ async fn disconnect_drops_registered_client() {
 #[tokio::test]
 async fn connect_rewrites_fqn_with_normalized_server() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     // Raw name `my.server` normalizes to `my_server` in the FQN, while the
     // stored key (and `server_name`) stay raw for `/mcp` display.
     registry.connect(cfg("my.server")).await.unwrap();
@@ -5747,10 +5088,7 @@ async fn connect_does_not_issue_the_templates_rpc_when_the_cache_is_ineligible()
             meta: None,
         },
     ]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
     // `cfg` builds a stdio spec, which `JK` rejects on transport alone.
     registry.connect(cfg("srv")).await.unwrap();
 
@@ -5790,10 +5128,7 @@ async fn connect_skips_resource_templates_fetch_without_resources_capability() {
         meta: None,
     }];
     let mock = Arc::new(mock);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     registry.connect(cfg("srv")).await.unwrap();
 
     let conns = registry.connections.read().await;
@@ -5834,20 +5169,13 @@ async fn connect_skips_resource_templates_fetch_without_resources_capability() {
 /// `[]` on EVERY error, so it can never fail a connection.
 #[tokio::test]
 async fn connect_survives_a_resource_templates_fetch_that_fails() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.resources_capability.store(true, Ordering::SeqCst);
     mock.list_resource_templates_fails
         .store(true, Ordering::SeqCst);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
     let connected = registry
         .connect(http_cfg("srv", "https://mcp.example.com/v1"))
         .await;
@@ -5948,11 +5276,7 @@ async fn secret_refusal_checks_percent_encoded_stored_mcp_tokens() {
     .expect("store MCP tokens");
 
     let mock = Arc::new(BridgeMock::new(&[]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_oauth(OAuthDeps {
+    let registry = bridge_registry(mock.clone()).with_oauth(OAuthDeps {
         http: GatedXaaHttp::new() as Arc<dyn lingxi_core::host::HttpTransport>,
         clock,
         storage: storage_dyn,
@@ -5975,11 +5299,7 @@ async fn secret_refusal_checks_percent_encoded_stored_mcp_tokens() {
 
 #[tokio::test]
 async fn oauth_grant_provenance_writes_same_grant_and_rejects_rotation_for_each_scope() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     for (name, scope, source) in [
         (
@@ -6045,18 +5365,17 @@ async fn oauth_grant_provenance_writes_same_grant_and_rejects_rotation_for_each_
         store_token("access-a", "refresh-a").await;
 
         let mock = Arc::new(BridgeMock::new(&[]));
-        let registry = McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_oauth(OAuthDeps {
-            http: GatedXaaHttp::new() as Arc<dyn lingxi_core::host::HttpTransport>,
-            clock: clock.clone(),
-            storage: storage_dyn.clone(),
-            on_authorization_url: Arc::new(|_| {}),
-            xaa_config: None,
-        })
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+        let registry = bridge_registry(mock.clone())
+            .with_oauth(OAuthDeps {
+                http: GatedXaaHttp::new() as Arc<dyn lingxi_core::host::HttpTransport>,
+                clock: clock.clone(),
+                storage: storage_dyn.clone(),
+                on_authorization_url: Arc::new(|_| {}),
+                xaa_config: None,
+            })
+            .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(
+                dir.path(),
+            ));
         let grant = registry
             .current_grant_provenance(&cfg)
             .await
@@ -6074,10 +5393,7 @@ async fn oauth_grant_provenance_writes_same_grant_and_rejects_rotation_for_each_
             tools: true,
             ..ServerCapabilitiesDto::default()
         };
-        let protocol = lingxi_core::host::McpNegotiatedProtocol {
-            era: lingxi_core::host::McpProtocolEra::Legacy,
-            version: "2025-11-25".into(),
-        };
+        let protocol = legacy_negotiated();
         let tool = |name: &str| McpToolDto {
             server_name: cfg.name.clone(),
             tool_name: name.into(),
@@ -6164,11 +5480,7 @@ async fn oauth_grant_provenance_writes_same_grant_and_rejects_rotation_for_each_
 
 #[tokio::test]
 async fn oauth_without_refresh_grant_is_not_partition_or_write_eligible() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let mut cfg = http_cfg("access-only", "https://mcp.example.com/v1");
@@ -6206,18 +5518,15 @@ async fn oauth_without_refresh_grant_is_not_partition_or_write_eligible() {
     .await
     .expect("store access-only token");
     let mock = Arc::new(BridgeMock::new(&[]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_oauth(OAuthDeps {
-        http: GatedXaaHttp::new() as Arc<dyn lingxi_core::host::HttpTransport>,
-        clock,
-        storage: storage_dyn,
-        on_authorization_url: Arc::new(|_| {}),
-        xaa_config: None,
-    })
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = bridge_registry(mock.clone())
+        .with_oauth(OAuthDeps {
+            http: GatedXaaHttp::new() as Arc<dyn lingxi_core::host::HttpTransport>,
+            clock,
+            storage: storage_dyn,
+            on_authorization_url: Arc::new(|_| {}),
+            xaa_config: None,
+        })
+        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
 
     assert!(registry
         .current_grant_provenance(&cfg)
@@ -6265,17 +5574,10 @@ async fn oauth_without_refresh_grant_is_not_partition_or_write_eligible() {
 /// connect test in this file (none of which wires a store) unaffected.
 #[tokio::test]
 async fn no_store_configured_is_a_total_no_op() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     let result = registry
         .connect(http_cfg("srv", "https://mcp.example.com/v1"))
         .await;
@@ -6291,20 +5593,12 @@ async fn no_store_configured_is_a_total_no_op() {
 /// the SEPARATE persistence path actually ran.
 #[tokio::test]
 async fn connect_persists_a_discovery_cache_entry_for_an_eligible_server() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock, dir.path());
 
     let cfg = http_cfg("srv", "https://mcp.example.com/v1");
     let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
@@ -6339,11 +5633,7 @@ async fn connect_persists_a_discovery_cache_entry_for_an_eligible_server() {
 
 #[tokio::test]
 async fn discovery_cache_roundtrip_retains_only_server_info_identity() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, _env) = enabled_cache_env();
     let dir = tempfile::tempdir().unwrap();
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
     let config = http_cfg("srv", "https://mcp.example.com/v1");
@@ -6377,11 +5667,7 @@ async fn discovery_cache_roundtrip_retains_only_server_info_identity() {
     };
     transport.server_metadata = Some(metadata.clone());
     let live_transport = Arc::new(transport);
-    let live = McpRegistry::with_raw_conn(
-        live_transport.clone() as Arc<dyn McpTransport>,
-        live_transport.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let live = cached_registry(live_transport.clone(), dir.path());
     live.connect(config.clone()).await.unwrap();
     assert_eq!(live_transport.connect_calls.load(Ordering::SeqCst), 1);
     assert_eq!(live.server_metadata("srv").await, Some(metadata));
@@ -6402,11 +5688,7 @@ async fn discovery_cache_roundtrip_retains_only_server_info_identity() {
 
     // A new registry must obtain identity from the persisted cache, not a retained transport.
     let cached_transport = Arc::new(BridgeMock::new(&["should_never_be_dialed"]));
-    let cached = McpRegistry::with_raw_conn(
-        cached_transport.clone() as Arc<dyn McpTransport>,
-        cached_transport.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let cached = cached_registry(cached_transport.clone(), dir.path());
     cached.connect(config).await.unwrap();
     assert!(matches!(
         cached.connections.read().await.get("srv"),
@@ -6432,19 +5714,11 @@ async fn discovery_cache_roundtrip_retains_only_server_info_identity() {
 /// feature enabled.
 #[tokio::test]
 async fn connect_does_not_persist_for_a_transport_ineligible_server() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock, dir.path());
 
     // `cfg` builds a stdio spec — `Transport`-ineligible regardless of
     // the feature flag.
@@ -6470,20 +5744,12 @@ async fn connect_does_not_persist_for_a_transport_ineligible_server() {
 /// running, only on `config.spec` carrying `headers_helper: Some(_)`.
 #[tokio::test]
 async fn persist_or_purge_removes_an_existing_entry_when_the_gate_is_headers_helper() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
     let mock = Arc::new(BridgeMock::new(&[]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock, dir.path());
 
     let mut cfg = http_cfg("srv", "https://mcp.example.com/v1");
     let McpTransportSpec::Http { headers_helper, .. } = &mut cfg.spec else {
@@ -6494,18 +5760,7 @@ async fn persist_or_purge_removes_an_existing_entry_when_the_gate_is_headers_hel
 
     // Pre-seed an entry as if it were written before `headersHelper` got
     // configured on this server.
-    store_test_entry(
-        &store,
-        &crate::discovery_cache::DiscoveryCacheEntry::new(
-            cache_key.clone(),
-            1,
-            ServerCapabilitiesDto::default(),
-            vec![],
-            vec![],
-            vec![],
-            vec![],
-        ),
-    );
+    store_test_entry(&store, &empty_cache_entry(&cache_key));
     assert!(matches!(
         load_test_entry(&store, &cache_key),
         crate::discovery_cache::EntryLookup::Found(_)
@@ -6538,11 +5793,7 @@ async fn persist_or_purge_removes_an_existing_entry_when_the_gate_is_headers_hel
 
 #[tokio::test]
 async fn provenance_gates_skip_cache_read_and_purge() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let mut cli_owned = http_cfg("cli-owned", "https://mcp.example.com/v1");
     cli_owned.metadata.cli_owned = true;
@@ -6571,24 +5822,9 @@ async fn provenance_gates_skip_cache_read_and_purge() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
         let cache_key = crate::discovery_cache::logical_cache_key(&config);
-        store_test_entry(
-            &store,
-            &crate::discovery_cache::DiscoveryCacheEntry::new(
-                cache_key.clone(),
-                1,
-                ServerCapabilitiesDto::default(),
-                vec![],
-                vec![],
-                vec![],
-                vec![],
-            ),
-        );
+        store_test_entry(&store, &empty_cache_entry(&cache_key));
         let mock = Arc::new(BridgeMock::new(&[]));
-        let registry = McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+        let registry = cached_registry(mock, dir.path());
 
         let consult = registry
             .discovery_cache_decision_for(
@@ -6620,36 +5856,17 @@ async fn provenance_gates_skip_cache_read_and_purge() {
 /// server's existing cache family, dial live, and decline write-through.
 #[tokio::test]
 async fn discovery_cache_false_purges_then_dials_without_rewriting() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
     let mut cfg = http_cfg("srv", "https://mcp.example.com/v1");
     cfg.discovery_cache = Some(false);
     let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    store_test_entry(
-        &store,
-        &crate::discovery_cache::DiscoveryCacheEntry::new(
-            cache_key.clone(),
-            1,
-            ServerCapabilitiesDto::default(),
-            vec![],
-            vec![],
-            vec![],
-            vec![],
-        ),
-    );
+    store_test_entry(&store, &empty_cache_entry(&cache_key));
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
 
     registry.connect(cfg).await.expect("live opt-out connect");
     drop(env);
@@ -6666,36 +5883,17 @@ async fn discovery_cache_false_purges_then_dials_without_rewriting() {
 /// initialize must not strike an existing cache entry.
 #[tokio::test]
 async fn an_ordinary_partial_connect_does_not_strike_an_existing_entry() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
     let cfg = http_cfg("srv", "https://mcp.example.com/v1");
     let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    store_test_entry(
-        &store,
-        &crate::discovery_cache::DiscoveryCacheEntry::new(
-            cache_key.clone(),
-            1,
-            ServerCapabilitiesDto::default(),
-            vec![],
-            vec![],
-            vec![],
-            vec![],
-        ),
-    );
+    store_test_entry(&store, &empty_cache_entry(&cache_key));
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.list_tools_fails.store(true, Ordering::SeqCst);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock, dir.path());
 
     let connection_id = registry
         .connect(cfg)
@@ -6748,15 +5946,7 @@ fn stale_refresh_strikes_only_the_partition_that_served_the_hit() {
         expected_era: "legacy",
         negotiation_mode: crate::protocol_negotiation::NegotiationMode::Legacy,
     };
-    let entry = crate::discovery_cache::DiscoveryCacheEntry::new(
-        logical_key.clone(),
-        1,
-        ServerCapabilitiesDto::default(),
-        vec![],
-        vec![],
-        vec![],
-        vec![],
-    );
+    let entry = empty_cache_entry(&logical_key);
     store
         .store_partitioned(&entry, &old_partition.partition_key)
         .expect("seed old partition");
@@ -6765,11 +5955,7 @@ fn stale_refresh_strikes_only_the_partition_that_served_the_hit() {
         .expect("seed rotated partition");
 
     let mock = Arc::new(BridgeMock::new(&[]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock, dir.path());
 
     registry.record_discovery_cache_refresh_failure(&cfg, &old_partition);
 
@@ -6803,15 +5989,7 @@ async fn stale_refresh_era_change_purges_hit_partition_without_replacement_or_st
         expected_era: "legacy",
         negotiation_mode: crate::protocol_negotiation::NegotiationMode::Legacy,
     };
-    let entry = crate::discovery_cache::DiscoveryCacheEntry::new(
-        logical_key.clone(),
-        1,
-        ServerCapabilitiesDto::default(),
-        vec![],
-        vec![],
-        vec![],
-        vec![],
-    );
+    let entry = empty_cache_entry(&logical_key);
     store
         .store_partitioned(&entry, &partition.partition_key)
         .expect("seed stale partition");
@@ -6825,11 +6003,7 @@ async fn stale_refresh_era_change_purges_hit_partition_without_replacement_or_st
         .expect("seed other partition");
 
     let mock = Arc::new(BridgeMock::new(&[]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock, dir.path());
     let cached_connection_id = registry
         .serve_discovery_cache_hit(&cfg, "srv", entry, 1_000_000, false, None)
         .await
@@ -6854,10 +6028,7 @@ async fn stale_refresh_era_change_purges_hit_partition_without_replacement_or_st
         connection_duration_ms: 1,
         grant_provenance: Some(GrantProvenance::unbound()),
         negotiation_mode: crate::protocol_negotiation::NegotiationMode::Legacy,
-        negotiated: lingxi_core::host::McpNegotiatedProtocol {
-            era: lingxi_core::host::McpProtocolEra::Modern,
-            version: "2026-07-28".into(),
-        },
+        negotiated: modern_negotiated(),
         capabilities: ServerCapabilitiesDto::default(),
         tools: vec![],
         dropped_tools: vec![],
@@ -6908,25 +6079,13 @@ async fn stale_refresh_expected_mode_change_purges_without_publish_strike_or_wri
         expected_era: "legacy",
         negotiation_mode: crate::protocol_negotiation::NegotiationMode::Legacy,
     };
-    let entry = crate::discovery_cache::DiscoveryCacheEntry::new(
-        logical_key.clone(),
-        1,
-        ServerCapabilitiesDto::default(),
-        vec![],
-        vec![],
-        vec![],
-        vec![],
-    );
+    let entry = empty_cache_entry(&logical_key);
     store
         .store_partitioned(&entry, &partition.partition_key)
         .expect("seed stale partition");
 
     let mock = Arc::new(BridgeMock::new(&[]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
     let cached_connection_id = registry
         .serve_discovery_cache_hit(&cfg, "srv", entry, 1_000_000, false, None)
         .await
@@ -6955,10 +6114,7 @@ async fn stale_refresh_expected_mode_change_purges_without_publish_strike_or_wri
         negotiation_mode: crate::protocol_negotiation::NegotiationMode::Auto {
             probe_timeout_ms: 1_000,
         },
-        negotiated: lingxi_core::host::McpNegotiatedProtocol {
-            era: lingxi_core::host::McpProtocolEra::Legacy,
-            version: "2025-11-25".into(),
-        },
+        negotiated: legacy_negotiated(),
         capabilities: ServerCapabilitiesDto::default(),
         tools: vec![],
         dropped_tools: vec![],
@@ -6995,11 +6151,7 @@ async fn stale_refresh_expected_mode_change_purges_without_publish_strike_or_wri
 /// degraded tools slice.
 #[tokio::test]
 async fn a_partial_connect_with_no_existing_entry_persists_a_strike_free_empty_catalog() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
@@ -7007,11 +6159,7 @@ async fn a_partial_connect_with_no_existing_entry_persists_a_strike_free_empty_c
     let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.list_tools_fails.store(true, Ordering::SeqCst);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock, dir.path());
 
     let connection_id = registry.connect(cfg.clone()).await;
     let negotiation_mode = crate::protocol_negotiation::resolve_for_spec_with_transport(
@@ -7106,20 +6254,85 @@ fn load_test_entry(
     store.load_partitioned(cache_key, &default_test_partition_key(cache_key))
 }
 
+fn seeded_server(dir: &std::path::Path, age_ms: u64) -> McpServerConfig {
+    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir);
+    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
+    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
+    seed_entry(&store, &cache_key, age_ms);
+    cfg
+}
+
+fn seeded_prompt_server(dir: &std::path::Path, age_ms: u64) -> McpServerConfig {
+    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir);
+    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
+    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
+    seed_entry_with_catalog(
+        &store,
+        &cache_key,
+        age_ms,
+        caps(false, false, true),
+        vec![],
+        vec![],
+        vec![McpPromptDto {
+            name: "draft".into(),
+            description: Some("draft prompt".into()),
+            arguments: Vec::new(),
+        }],
+    );
+    cfg
+}
+
+async fn replace_cached_server(registry: &McpRegistry, cached_id: ConnId) {
+    registry.connections.write().await.insert(
+        "srv".into(),
+        McpConnectionState::Cached {
+            config: http_cfg("srv", "https://mcp.example.com/v2"),
+            connection_id: cached_id,
+            server_info: None,
+            capabilities: caps(true, false, false),
+            negotiated: legacy_negotiated(),
+            tools: vec![],
+            resources: vec![],
+            resource_templates: vec![],
+            prompts: vec![],
+            cache_saved_at_ms: 1,
+            age_ms: 1_000_000,
+        },
+    );
+}
+
+// Lose the generation race while the stale entry is revalidating. The tests
+// control how many attempts to disconnect the rejected live transport fail.
+async fn reject_background_refresh(
+    dir: &std::path::Path,
+    cfg: McpServerConfig,
+    disconnect_failures: usize,
+) -> (Arc<McpRegistry>, Arc<BridgeMock>) {
+    let mock = Arc::new(BridgeMock::new(&["fresh_live"]));
+    mock.block_connect.store(true, Ordering::SeqCst);
+    mock.disconnect_failures_remaining
+        .store(disconnect_failures, Ordering::SeqCst);
+    let registry = Arc::new(cached_registry(mock.clone(), dir));
+
+    let cached_id = registry
+        .connect(cfg)
+        .await
+        .expect("stale cache hit connect");
+    wait_for_first_call(&mock.connect_calls, "background revalidation started").await;
+
+    replace_cached_server(&registry, cached_id).await;
+
+    mock.block_connect.store(false, Ordering::SeqCst);
+    mock.connect_release.notify_one();
+    (registry, mock)
+}
+
 fn seed_entry(store: &crate::discovery_cache::DiscoveryCacheStore, cache_key: &str, age_ms: u64) {
     seed_entry_with_catalog(
         store,
         cache_key,
         age_ms,
-        ServerCapabilitiesDto {
-            tools: true,
-            resources: false,
-            prompts: false,
-            directory_read: false,
-            logging: false,
-            experimental: Utf16JsonProjection::parse("{}").unwrap(),
-            extensions: Utf16JsonProjection::parse("{}").unwrap(),
-        },
+        caps(true, false, false),
         vec![McpToolDto {
             server_name: "srv".into(),
             tool_name: "alpha".into(),
@@ -7146,27 +6359,16 @@ fn seed_entry(store: &crate::discovery_cache::DiscoveryCacheStore, cache_key: &s
 /// present", which a "dial-then-discard" bug would also satisfy.
 #[tokio::test]
 async fn a_fresh_cache_hit_serves_without_dialing() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0); // saved "now" — well inside the TTL.
+    let cfg = seeded_server(dir.path(), 0); // saved "now" — well inside the TTL.
 
     // The mock's OWN tools deliberately differ from the cached ones, so a
     // test that accidentally dialed live would be caught by tool identity
     // too, not just the call count.
     let mock = Arc::new(BridgeMock::new(&["should_never_be_dialed"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
 
     let result = registry.connect(cfg).await;
     drop(env);
@@ -7212,11 +6414,7 @@ async fn a_fresh_cache_hit_serves_without_dialing() {
 /// for the Stage 3 background revalidation dial to finish.
 #[tokio::test]
 async fn a_stale_cache_hit_also_serves_without_dialing() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
@@ -7228,13 +6426,7 @@ async fn a_stale_cache_hit_also_serves_without_dialing() {
 
     let mock = Arc::new(BridgeMock::new(&["fresh_live"]));
     mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     let connect = {
         let registry = registry.clone();
@@ -7260,29 +6452,13 @@ async fn a_stale_cache_hit_also_serves_without_dialing() {
 
     mock.block_connect.store(false, Ordering::SeqCst);
     mock.connect_release.notify_one();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if matches!(
-                registry.connections.read().await.get("srv"),
-                Some(McpConnectionState::Connected { .. })
-            ) {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("background revalidation completes");
+    wait_for_background_connection(&registry).await;
     drop(env);
 }
 
 #[tokio::test]
 async fn a_stale_cache_hit_returns_immediately_and_revalidates_in_background() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
@@ -7292,26 +6468,13 @@ async fn a_stale_cache_hit_returns_immediately_and_revalidates_in_background() {
 
     let mock = Arc::new(BridgeMock::new(&["fresh_live"]));
     mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
 
     let cached_id = registry
         .connect(cfg)
         .await
         .expect("stale cache hit connect");
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if mock.connect_calls.load(Ordering::SeqCst) == 1 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("background revalidation must start");
+    wait_for_first_call(&mock.connect_calls, "background revalidation must start").await;
     {
         let conns = registry.connections.read().await;
         assert!(
@@ -7325,19 +6488,7 @@ async fn a_stale_cache_hit_returns_immediately_and_revalidates_in_background() {
 
     mock.block_connect.store(false, Ordering::SeqCst);
     mock.connect_release.notify_one();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if matches!(
-                registry.connections.read().await.get("srv"),
-                Some(McpConnectionState::Connected { .. })
-            ) {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("background revalidation completes");
+    wait_for_background_connection(&registry).await;
     drop(env);
 
     assert_eq!(
@@ -7366,11 +6517,7 @@ async fn a_stale_cache_hit_returns_immediately_and_revalidates_in_background() {
 
 #[tokio::test]
 async fn a_stale_cache_hit_background_tools_failure_preserves_cached_tools_without_a_strike() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
@@ -7380,11 +6527,7 @@ async fn a_stale_cache_hit_background_tools_failure_preserves_cached_tools_witho
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.list_tools_fails.store(true, Ordering::SeqCst);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
 
     let cached_id = registry
         .connect(cfg)
@@ -7435,34 +6578,18 @@ async fn a_stale_cache_hit_background_tools_failure_preserves_cached_tools_witho
 
 #[tokio::test]
 async fn background_revalidation_owner_is_shared_with_a_foreground_waiter() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 1_000_000);
+    let cfg = seeded_server(dir.path(), 1_000_000);
 
     let mock = Arc::new(BridgeMock::new(&["fresh_live"]));
     mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     let cached_id = registry.connect(cfg).await.expect("stale hit connect");
     mock.connect_started.notified().await;
-    let waiter = {
-        let registry = registry.clone();
-        tokio::spawn(async move { registry.ensure_dialed_from_cache("srv").await })
-    };
+    let waiter = spawn_cached_dial(&registry);
     tokio::time::sleep(Duration::from_millis(10)).await;
     assert!(
         matches!(
@@ -7496,33 +6623,17 @@ async fn background_revalidation_owner_is_shared_with_a_foreground_waiter() {
 
 #[tokio::test]
 async fn background_start_detects_an_existing_foreground_owner_without_redialing() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     registry.connect(cfg).await.expect("fresh cache hit");
-    let waiter = {
-        let registry = registry.clone();
-        tokio::spawn(async move { registry.ensure_dialed_from_cache("srv").await })
-    };
+    let waiter = spawn_cached_dial(&registry);
     mock.connect_started.notified().await;
     let lifecycle = registry.lifecycle_lock("srv");
     let _guard = lifecycle.lock().await;
@@ -7559,11 +6670,7 @@ async fn background_start_detects_an_existing_foreground_owner_without_redialing
 // paths, including disk reuse by a new registry, rather than only the writer.
 #[tokio::test]
 async fn fresh_cached_dial_failure_purges_entry_and_rebuilt_registry_dials_live() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, _env) = enabled_cache_env();
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
     let config = http_cfg("srv", "https://mcp.example.com/v1");
@@ -7571,13 +6678,7 @@ async fn fresh_cached_dial_failure_purges_entry_and_rebuilt_registry_dials_live(
     seed_entry(&store, &key, 0);
     let mock = Arc::new(BridgeMock::new(&["rebuilt"]));
     mock.connect_failures_remaining.store(1, Ordering::SeqCst);
-    let make_registry = || {
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()))
-    };
+    let make_registry = || cached_registry(mock.clone(), dir.path());
     let registry = make_registry();
     let cached_id = registry
         .connect(config.clone())
@@ -7623,11 +6724,7 @@ async fn fresh_cached_dial_failure_purges_entry_and_rebuilt_registry_dials_live(
 
 #[tokio::test]
 async fn stale_cached_failure_with_foreground_waiter_retires_catalog_and_strikes_once() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
     env.set(crate::discovery_cache::ENV_STRIKES, "3");
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
@@ -7646,11 +6743,7 @@ async fn stale_cached_failure_with_foreground_waiter_retires_catalog_and_strikes
     let mock = Arc::new(BridgeMock::new(&[]));
     mock.block_connect.store(true, Ordering::SeqCst);
     mock.connect_failures_remaining.store(1, Ordering::SeqCst);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
     let cached_id = registry.connect(config).await.expect("stale cache hit");
     tokio::time::timeout(Duration::from_secs(2), mock.connect_started.notified())
         .await
@@ -7685,11 +6778,7 @@ async fn stale_cached_failure_with_foreground_waiter_retires_catalog_and_strikes
 
 #[tokio::test]
 async fn repeated_fresh_cached_failures_delete_at_the_configured_strike_threshold() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
     env.set(crate::discovery_cache::ENV_STRIKES, "2");
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
@@ -7699,11 +6788,7 @@ async fn repeated_fresh_cached_failures_delete_at_the_configured_strike_threshol
     let mock = Arc::new(BridgeMock::new(&[]));
     mock.connect_failures_remaining.store(2, Ordering::SeqCst);
     for attempt in 1..=2 {
-        let registry = McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+        let registry = cached_registry(mock.clone(), dir.path());
         registry
             .connect(config.clone())
             .await
@@ -7727,11 +6812,7 @@ async fn repeated_fresh_cached_failures_delete_at_the_configured_strike_threshol
 
 #[tokio::test]
 async fn cached_failure_after_grant_rotation_preserves_both_identity_partitions() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, _env) = enabled_cache_env();
     for age_ms in [0, 1_000_000] {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
@@ -7778,18 +6859,17 @@ async fn cached_failure_after_grant_rotation_preserves_both_identity_partitions(
         let mock = Arc::new(BridgeMock::new(&[]));
         mock.block_connect.store(true, Ordering::SeqCst);
         mock.connect_failures_remaining.store(1, Ordering::SeqCst);
-        let registry = McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_oauth(OAuthDeps {
-            http: GatedXaaHttp::new() as Arc<dyn lingxi_core::host::HttpTransport>,
-            clock: clock.clone(),
-            storage: storage.clone(),
-            on_authorization_url: Arc::new(|_| {}),
-            xaa_config: None,
-        })
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+        let registry = bridge_registry(mock.clone())
+            .with_oauth(OAuthDeps {
+                http: GatedXaaHttp::new() as Arc<dyn lingxi_core::host::HttpTransport>,
+                clock: clock.clone(),
+                storage: storage.clone(),
+                on_authorization_url: Arc::new(|_| {}),
+                xaa_config: None,
+            })
+            .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(
+                dir.path(),
+            ));
         let mode = crate::protocol_negotiation::resolve_for_spec_with_transport(
             &config.spec,
             None,
@@ -7849,11 +6929,7 @@ async fn cached_failure_after_grant_rotation_preserves_both_identity_partitions(
 
 #[tokio::test]
 async fn cached_auth_failure_adopts_needs_auth_and_purges_rejected_catalog() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
     // Auth purge precedes and is independent of WRt's ordinary strike limit.
     env.set(crate::discovery_cache::ENV_STRIKES, "3");
     for (age_ms, status) in [(0, 401), (1_000_000, 403)] {
@@ -7865,11 +6941,7 @@ async fn cached_auth_failure_adopts_needs_auth_and_purges_rejected_catalog() {
         let mock = Arc::new(BridgeMock::new(&[]));
         mock.block_connect.store(true, Ordering::SeqCst);
         mock.connect_auth_status.store(status, Ordering::SeqCst);
-        let registry = McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+        let registry = cached_registry(mock.clone(), dir.path());
         registry.connect(config).await.expect("cache hit");
         let mut foreground = Box::pin(registry.ensure_dialed_from_cache("srv"));
         assert!(futures_util::poll!(foreground.as_mut()).is_pending());
@@ -7909,27 +6981,14 @@ async fn cached_auth_failure_adopts_needs_auth_and_purges_rejected_catalog() {
 
 #[tokio::test]
 async fn foreground_lazy_upgrade_panic_recovers_to_disconnected_and_unblocks_waiters() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.panic_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     registry.connect(cfg).await.expect("cache hit connect");
     let error = tokio::time::timeout(
@@ -7962,27 +7021,14 @@ async fn foreground_lazy_upgrade_panic_recovers_to_disconnected_and_unblocks_wai
 
 #[tokio::test]
 async fn foreground_initialize_panic_disconnects_the_known_transport() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.panic_initialize.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     registry.connect(cfg).await.expect("cache hit connect");
     let error = tokio::time::timeout(
@@ -8022,11 +7068,7 @@ async fn foreground_initialize_panic_disconnects_the_known_transport() {
 
 #[tokio::test]
 async fn background_lazy_upgrade_panic_retires_cached_state_and_purges_the_entry() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
@@ -8036,13 +7078,7 @@ async fn background_lazy_upgrade_panic_retires_cached_state_and_purges_the_entry
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.panic_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     registry.connect(cfg).await.expect("stale hit connect");
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -8070,11 +7106,7 @@ async fn background_lazy_upgrade_panic_retires_cached_state_and_purges_the_entry
 
 #[tokio::test]
 async fn background_post_connect_panic_disconnects_the_known_transport() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
@@ -8084,13 +7116,7 @@ async fn background_post_connect_panic_disconnects_the_known_transport() {
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.panic_list_tools.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     registry.connect(cfg).await.expect("stale cache hit");
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -8122,11 +7148,7 @@ async fn background_post_connect_panic_disconnects_the_known_transport() {
 
 #[tokio::test]
 async fn stale_background_failure_does_not_strike_a_replaced_cached_generation() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
@@ -8137,13 +7159,7 @@ async fn stale_background_failure_does_not_strike_a_replaced_cached_generation()
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.block_connect.store(true, Ordering::SeqCst);
     mock.connect_failures_remaining.store(1, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     registry.connect(cfg).await.expect("stale hit connect");
     mock.connect_started.notified().await;
@@ -8156,19 +7172,8 @@ async fn stale_background_failure_does_not_strike_a_replaced_cached_generation()
             config: http_cfg("srv", "https://mcp.example.com/v1"),
             connection_id: replacement_id,
             server_info: None,
-            capabilities: ServerCapabilitiesDto {
-                tools: true,
-                resources: false,
-                prompts: false,
-                directory_read: false,
-                logging: false,
-                experimental: Utf16JsonProjection::parse("{}").unwrap(),
-                extensions: Utf16JsonProjection::parse("{}").unwrap(),
-            },
-            negotiated: lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Legacy,
-                version: "2025-11-25".into(),
-            },
+            capabilities: caps(true, false, false),
+            negotiated: legacy_negotiated(),
             tools: vec![McpToolDto {
                 server_name: "srv".into(),
                 tool_name: "replacement".into(),
@@ -8195,15 +7200,7 @@ async fn stale_background_failure_does_not_strike_a_replaced_cached_generation()
         &store,
         &cache_key,
         1,
-        ServerCapabilitiesDto {
-            tools: true,
-            resources: false,
-            prompts: false,
-            directory_read: false,
-            logging: false,
-            experimental: Utf16JsonProjection::parse("{}").unwrap(),
-            extensions: Utf16JsonProjection::parse("{}").unwrap(),
-        },
+        caps(true, false, false),
         vec![McpToolDto {
             server_name: "srv".into(),
             tool_name: "replacement".into(),
@@ -8259,58 +7256,19 @@ async fn stale_background_failure_does_not_strike_a_replaced_cached_generation()
 
 #[tokio::test]
 async fn rejected_background_cleanup_does_not_hold_the_lifecycle_lock() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 1_000_000);
+    let cfg = seeded_server(dir.path(), 1_000_000);
 
     let mock = Arc::new(BridgeMock::new(&["fresh_live"]));
     mock.block_connect.store(true, Ordering::SeqCst);
     mock.block_disconnect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     let cached_id = registry.connect(cfg).await.expect("stale hit connect");
     mock.connect_started.notified().await;
-    registry.connections.write().await.insert(
-        "srv".into(),
-        McpConnectionState::Cached {
-            config: http_cfg("srv", "https://mcp.example.com/v2"),
-            connection_id: cached_id,
-            server_info: None,
-            capabilities: ServerCapabilitiesDto {
-                tools: true,
-                resources: false,
-                prompts: false,
-                directory_read: false,
-                logging: false,
-                experimental: Utf16JsonProjection::parse("{}").unwrap(),
-                extensions: Utf16JsonProjection::parse("{}").unwrap(),
-            },
-            negotiated: lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Legacy,
-                version: "2025-11-25".into(),
-            },
-            tools: vec![],
-            resources: vec![],
-            resource_templates: vec![],
-            prompts: vec![],
-            cache_saved_at_ms: 1,
-            age_ms: 1_000_000,
-        },
-    );
+    replace_cached_server(&registry, cached_id).await;
 
     mock.block_connect.store(false, Ordering::SeqCst);
     mock.connect_release.notify_one();
@@ -8332,27 +7290,14 @@ async fn rejected_background_cleanup_does_not_hold_the_lifecycle_lock() {
 
 #[tokio::test]
 async fn concurrent_stale_cache_hits_share_one_background_revalidation() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 1_000_000);
+    let cfg = seeded_server(dir.path(), 1_000_000);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     let a = {
         let registry = registry.clone();
@@ -8368,16 +7313,11 @@ async fn concurrent_stale_cache_hits_share_one_background_revalidation() {
     let id_a = a.unwrap().expect("first stale hit");
     let id_b = b.unwrap().expect("second stale hit");
 
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if mock.connect_calls.load(Ordering::SeqCst) == 1 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("shared background revalidation must start");
+    wait_for_first_call(
+        &mock.connect_calls,
+        "shared background revalidation must start",
+    )
+    .await;
     assert_eq!(
         id_a, id_b,
         "both callers must receive the same cached generation"
@@ -8390,42 +7330,19 @@ async fn concurrent_stale_cache_hits_share_one_background_revalidation() {
 
     mock.block_connect.store(false, Ordering::SeqCst);
     mock.connect_release.notify_one();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if matches!(
-                registry.connections.read().await.get("srv"),
-                Some(McpConnectionState::Connected { .. })
-            ) {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("background revalidation completes");
+    wait_for_background_connection(&registry).await;
     drop(env);
 }
 
 #[tokio::test]
 async fn catalog_refresh_snapshot_recovers_missed_cached_registration() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["live"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock, dir.path());
 
     let cached_id = registry.connect(cfg).await.expect("fresh cache hit");
     let mut active = std::collections::HashSet::new();
@@ -8439,24 +7356,13 @@ async fn catalog_refresh_snapshot_recovers_missed_cached_registration() {
 
 #[tokio::test]
 async fn catalog_refresh_snapshot_excludes_agent_scoped_entries() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["live"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock, dir.path());
 
     let shared_id = registry.connect(cfg).await.expect("shared fresh cache hit");
     let scoped_id = McpConnectionId::new();
@@ -8466,19 +7372,8 @@ async fn catalog_refresh_snapshot_excludes_agent_scoped_entries() {
             config: http_cfg("srv", "https://mcp.example.com/v1"),
             connection_id: scoped_id,
             server_info: None,
-            capabilities: ServerCapabilitiesDto {
-                tools: true,
-                resources: false,
-                prompts: false,
-                directory_read: false,
-                logging: false,
-                experimental: Utf16JsonProjection::parse("{}").unwrap(),
-                extensions: Utf16JsonProjection::parse("{}").unwrap(),
-            },
-            negotiated: lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Legacy,
-                version: "2025-11-25".into(),
-            },
+            capabilities: caps(true, false, false),
+            negotiated: legacy_negotiated(),
             tools: vec![McpToolDto {
                 server_name: "srv".into(),
                 tool_name: "scoped".into(),
@@ -8513,11 +7408,7 @@ async fn catalog_refresh_snapshot_excludes_agent_scoped_entries() {
 
 #[tokio::test]
 async fn catalog_refresh_snapshot_recovers_missed_cached_retirement_after_lazy_dial_success() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
@@ -8526,11 +7417,7 @@ async fn catalog_refresh_snapshot_recovers_missed_cached_retirement_after_lazy_d
     seed_entry(&store, &cache_key, 0);
 
     let mock = Arc::new(BridgeMock::new(&["live"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
 
     let cached_id = registry.connect(cfg).await.expect("fresh cache hit");
     let live_id = registry
@@ -8569,25 +7456,14 @@ async fn catalog_refresh_snapshot_recovers_missed_cached_retirement_after_lazy_d
 #[tokio::test]
 async fn catalog_refresh_snapshot_recovers_missed_cached_retirement_after_lazy_dial_partial_failure(
 ) {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::with_drivable_calls(&["live"]));
     mock.list_tools_fails.store(true, Ordering::SeqCst);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
 
     let cached_id = registry.connect(cfg).await.expect("fresh cache hit");
     let live_id = registry
@@ -8614,42 +7490,20 @@ async fn catalog_refresh_snapshot_recovers_missed_cached_retirement_after_lazy_d
 
 #[tokio::test]
 async fn background_revalidation_does_not_revive_a_removed_server() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 1_000_000);
+    let cfg = seeded_server(dir.path(), 1_000_000);
 
     let mock = Arc::new(BridgeMock::new(&["fresh_live"]));
     mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     registry
         .connect(cfg)
         .await
         .expect("stale cache hit connect");
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if mock.connect_calls.load(Ordering::SeqCst) == 1 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("background revalidation started");
+    wait_for_first_call(&mock.connect_calls, "background revalidation started").await;
 
     let remove = {
         let registry = registry.clone();
@@ -8671,11 +7525,7 @@ async fn background_revalidation_does_not_revive_a_removed_server() {
 
 #[tokio::test]
 async fn background_revalidation_cas_rejects_a_reconfigured_cached_state() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
@@ -8685,26 +7535,13 @@ async fn background_revalidation_cas_rejects_a_reconfigured_cached_state() {
 
     let mock = Arc::new(BridgeMock::new(&["fresh_live"]));
     mock.block_connect.store(true, Ordering::SeqCst);
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
 
     let cached_id = registry
         .connect(cfg)
         .await
         .expect("stale cache hit connect");
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if mock.connect_calls.load(Ordering::SeqCst) == 1 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("background revalidation started");
+    wait_for_first_call(&mock.connect_calls, "background revalidation started").await;
 
     let mut reconfigured = http_cfg("srv", "https://mcp.example.com/v1");
     reconfigured.timeout_ms = Some(1234);
@@ -8714,19 +7551,8 @@ async fn background_revalidation_cas_rejects_a_reconfigured_cached_state() {
             config: reconfigured,
             connection_id: cached_id,
             server_info: None,
-            capabilities: ServerCapabilitiesDto {
-                tools: true,
-                resources: false,
-                prompts: false,
-                directory_read: false,
-                logging: false,
-                experimental: Utf16JsonProjection::parse("{}").unwrap(),
-                extensions: Utf16JsonProjection::parse("{}").unwrap(),
-            },
-            negotiated: lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Legacy,
-                version: "2025-11-25".into(),
-            },
+            capabilities: caps(true, false, false),
+            negotiated: legacy_negotiated(),
             tools: vec![McpToolDto {
                 server_name: "srv".into(),
                 tool_name: "old".into(),
@@ -8752,16 +7578,11 @@ async fn background_revalidation_cas_rejects_a_reconfigured_cached_state() {
 
     mock.block_connect.store(false, Ordering::SeqCst);
     mock.connect_release.notify_one();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if mock.disconnect_calls.load(Ordering::SeqCst) == 1 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("discarded background transport is torn down");
+    wait_for_first_call(
+        &mock.disconnect_calls,
+        "discarded background transport is torn down",
+    )
+    .await;
     drop(env);
 
     let conns = registry.connections.read().await;
@@ -8790,75 +7611,12 @@ async fn background_revalidation_cas_rejects_a_reconfigured_cached_state() {
 
 #[tokio::test]
 async fn background_cas_reject_disconnect_retries_until_success() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 1_000_000);
+    let cfg = seeded_server(dir.path(), 1_000_000);
 
-    let mock = Arc::new(BridgeMock::new(&["fresh_live"]));
-    mock.block_connect.store(true, Ordering::SeqCst);
-    mock.disconnect_failures_remaining
-        .store(1, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
-
-    let cached_id = registry
-        .connect(cfg)
-        .await
-        .expect("stale cache hit connect");
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if mock.connect_calls.load(Ordering::SeqCst) == 1 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("background revalidation started");
-
-    registry.connections.write().await.insert(
-        "srv".into(),
-        McpConnectionState::Cached {
-            config: http_cfg("srv", "https://mcp.example.com/v2"),
-            connection_id: cached_id,
-            server_info: None,
-            capabilities: ServerCapabilitiesDto {
-                tools: true,
-                resources: false,
-                prompts: false,
-                directory_read: false,
-                logging: false,
-                experimental: Utf16JsonProjection::parse("{}").unwrap(),
-                extensions: Utf16JsonProjection::parse("{}").unwrap(),
-            },
-            negotiated: lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Legacy,
-                version: "2025-11-25".into(),
-            },
-            tools: vec![],
-            resources: vec![],
-            resource_templates: vec![],
-            prompts: vec![],
-            cache_saved_at_ms: 1,
-            age_ms: 1_000_000,
-        },
-    );
-
-    mock.block_connect.store(false, Ordering::SeqCst);
-    mock.connect_release.notify_one();
+    let (registry, mock) = reject_background_refresh(dir.path(), cfg, 1).await;
     let live_connection_id = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             let pending = registry.pending_transport_cleanups.read().await;
@@ -8913,75 +7671,12 @@ async fn background_cas_reject_disconnect_retries_until_success() {
 
 #[tokio::test]
 async fn background_cleanup_retries_stop_and_can_be_kicked_again() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 1_000_000);
+    let cfg = seeded_server(dir.path(), 1_000_000);
 
-    let mock = Arc::new(BridgeMock::new(&["fresh_live"]));
-    mock.block_connect.store(true, Ordering::SeqCst);
-    mock.disconnect_failures_remaining
-        .store(usize::MAX, Ordering::SeqCst);
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
-
-    let cached_id = registry
-        .connect(cfg)
-        .await
-        .expect("stale cache hit connect");
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if mock.connect_calls.load(Ordering::SeqCst) == 1 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("background revalidation started");
-
-    registry.connections.write().await.insert(
-        "srv".into(),
-        McpConnectionState::Cached {
-            config: http_cfg("srv", "https://mcp.example.com/v2"),
-            connection_id: cached_id,
-            server_info: None,
-            capabilities: ServerCapabilitiesDto {
-                tools: true,
-                resources: false,
-                prompts: false,
-                directory_read: false,
-                logging: false,
-                experimental: Utf16JsonProjection::parse("{}").unwrap(),
-                extensions: Utf16JsonProjection::parse("{}").unwrap(),
-            },
-            negotiated: lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Legacy,
-                version: "2025-11-25".into(),
-            },
-            tools: vec![],
-            resources: vec![],
-            resource_templates: vec![],
-            prompts: vec![],
-            cache_saved_at_ms: 1,
-            age_ms: 1_000_000,
-        },
-    );
-
-    mock.block_connect.store(false, Ordering::SeqCst);
-    mock.connect_release.notify_one();
+    let (registry, mock) = reject_background_refresh(dir.path(), cfg, usize::MAX).await;
     let live_connection_id = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             let pending = registry.pending_transport_cleanups.read().await;
@@ -9032,10 +7727,7 @@ async fn background_cleanup_retries_stop_and_can_be_kicked_again() {
 #[tokio::test(start_paused = true)]
 async fn hanging_cleanup_disconnect_times_out_and_can_be_kicked_again() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = Arc::new(McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    ));
+    let registry = Arc::new(bridge_registry(mock.clone()));
     let connection_id = registry.connect(cfg("mock")).await.unwrap();
     mock.hang_disconnect.store(true, Ordering::SeqCst);
 
@@ -9080,10 +7772,7 @@ async fn hanging_cleanup_disconnect_times_out_and_can_be_kicked_again() {
 #[tokio::test(start_paused = true)]
 async fn bounded_cleanup_retry_task_does_not_hold_registry_forever() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = Arc::new(McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    ));
+    let registry = Arc::new(bridge_registry(mock.clone()));
     let weak = Arc::downgrade(&registry);
     let connection_id = registry.connect(cfg("mock")).await.unwrap();
     mock.hang_disconnect.store(true, Ordering::SeqCst);
@@ -9118,10 +7807,7 @@ async fn bounded_cleanup_retry_task_does_not_hold_registry_forever() {
 #[tokio::test]
 async fn connect_all_disabled_seed_does_not_override_live_state() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = Arc::new(McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    ));
+    let registry = Arc::new(bridge_registry(mock));
     let lifecycle = registry.lifecycle_lock("srv");
     let guard = lifecycle.lock().await;
 
@@ -9144,19 +7830,8 @@ async fn connect_all_disabled_seed_does_not_override_live_state() {
         McpConnectionState::Connected {
             config: cfg("srv"),
             connection_id: live_id,
-            capabilities: ServerCapabilitiesDto {
-                tools: true,
-                resources: false,
-                prompts: false,
-                directory_read: false,
-                logging: false,
-                experimental: Utf16JsonProjection::parse("{}").unwrap(),
-                extensions: Utf16JsonProjection::parse("{}").unwrap(),
-            },
-            negotiated: lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Legacy,
-                version: "2025-11-25".into(),
-            },
+            capabilities: caps(true, false, false),
+            negotiated: legacy_negotiated(),
             tools: vec![],
             resources: vec![],
             resource_templates: vec![],
@@ -9181,24 +7856,13 @@ async fn connect_all_disabled_seed_does_not_override_live_state() {
 
 #[tokio::test]
 async fn a_fresh_cache_hit_does_not_start_background_revalidation() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["should_never_be_dialed"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
 
     registry
         .connect(cfg)
@@ -9227,19 +7891,8 @@ async fn refresh_catalog_treats_resource_only_tools_change_as_rebuild_signal() {
         McpConnectionState::Connected {
             config: http_cfg("srv", "https://mcp.example.com/v1"),
             connection_id,
-            capabilities: ServerCapabilitiesDto {
-                tools: false,
-                resources: true,
-                prompts: false,
-                directory_read: false,
-                logging: false,
-                experimental: Utf16JsonProjection::parse("{}").unwrap(),
-                extensions: Utf16JsonProjection::parse("{}").unwrap(),
-            },
-            negotiated: lingxi_core::host::McpNegotiatedProtocol {
-                era: lingxi_core::host::McpProtocolEra::Legacy,
-                version: "2025-11-25".into(),
-            },
+            capabilities: caps(false, true, false),
+            negotiated: legacy_negotiated(),
             tools: vec![],
             resources: vec![],
             resource_templates: vec![],
@@ -9266,11 +7919,7 @@ async fn refresh_catalog_treats_resource_only_tools_change_as_rebuild_signal() {
 
 #[tokio::test]
 async fn connected_generation_is_not_visible_without_matching_client() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let mock = Arc::new(BridgeMock::with_resource_templates(vec![
         lingxi_core::host::McpResourceTemplateDto {
@@ -9283,10 +7932,7 @@ async fn connected_generation_is_not_visible_without_matching_client() {
         },
     ]));
     mock.block_resource_templates.store(true, Ordering::SeqCst);
-    let registry = Arc::new(McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    ));
+    let registry = Arc::new(bridge_registry(mock.clone()));
     let clients_guard = registry.clients.read().await;
     let connect = {
         let registry = registry.clone();
@@ -9332,24 +7978,13 @@ async fn connected_generation_is_not_visible_without_matching_client() {
 
 #[tokio::test]
 async fn builders_reject_mutation_after_first_connect_attempt() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["live"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock, dir.path());
 
     registry
         .connect_all(vec![McpServerConfig {
@@ -9373,11 +8008,7 @@ async fn builders_reject_mutation_after_first_connect_attempt() {
 
 #[tokio::test]
 async fn model_dispatch_rechecks_live_audience_after_cache_upgrade() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, _env) = enabled_cache_env();
     let dir = tempfile::tempdir().unwrap();
     let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
     let cfg = http_cfg("srv", "https://mcp.example.com/v1");
@@ -9388,8 +8019,7 @@ async fn model_dispatch_rechecks_live_audience_after_cache_upgrade() {
         &serde_json::json!({"ui":{"visibility":["app"]}}),
     ));
     let peer = Arc::new(peer);
-    let registry =
-        McpRegistry::with_raw_conn(peer.clone(), peer.clone()).with_discovery_cache_store(store);
+    let registry = bridge_registry(peer.clone()).with_discovery_cache_store(store);
     registry.connect(cfg).await.unwrap();
     assert_eq!(peer.connect_calls.load(Ordering::SeqCst), 0);
     let input = source_json(&serde_json::json!({}));
@@ -9434,7 +8064,7 @@ async fn model_dispatch_rechecks_audience_before_retrying_a_replaced_session() {
         &serde_json::json!({"ui":{"visibility":["app"]}}),
     ));
     let peer = Arc::new(peer);
-    let registry = McpRegistry::with_raw_conn(peer.clone(), peer.clone());
+    let registry = bridge_registry(peer.clone());
     let id = registry
         .connect(http_cfg("srv", "https://mcp.example.com/v1"))
         .await
@@ -9486,24 +8116,13 @@ async fn model_dispatch_rechecks_audience_before_retrying_a_replaced_session() {
 /// and not re-dialed a second time by the same call.
 #[tokio::test]
 async fn first_tool_call_against_a_cached_server_dials_exactly_once() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
 
     registry.connect(cfg).await.expect("cache hit connect");
     assert_eq!(
@@ -9542,43 +8161,26 @@ async fn first_tool_call_against_a_cached_server_dials_exactly_once() {
 
 #[tokio::test]
 async fn ensure_connected_client_rereads_the_live_client_after_publish_race() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let miss_hook = Arc::new(TestPauseHook::default());
     let publish_hook = Arc::new(TestPauseHook::default());
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
     let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()))
-        .with_pause_after_initial_client_miss(miss_hook.clone())
-        .with_pause_before_client_publish(publish_hook.clone()),
+        cached_registry(mock.clone(), dir.path())
+            .with_pause_after_initial_client_miss(miss_hook.clone())
+            .with_pause_before_client_publish(publish_hook.clone()),
     );
 
     registry.connect(cfg).await.expect("cache hit connect");
     let clients_guard = registry.clients.read().await;
-    let caller = {
-        let registry = registry.clone();
-        tokio::spawn(async move { registry.ensure_connected_client("srv").await })
-    };
+    let caller = spawn_client_request(&registry);
     miss_hook.entered.notified().await;
 
-    let owner = {
-        let registry = registry.clone();
-        tokio::spawn(async move { registry.ensure_dialed_from_cache("srv").await })
-    };
+    let owner = spawn_cached_dial(&registry);
     publish_hook.entered.notified().await;
     assert!(
         !caller.is_finished(),
@@ -9632,29 +8234,18 @@ async fn ensure_connected_client_rereads_the_live_client_after_publish_race() {
 
 #[tokio::test]
 async fn call_tool_rereads_the_live_client_after_publish_race() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let miss_hook = Arc::new(TestPauseHook::default());
     let publish_hook = Arc::new(TestPauseHook::default());
     let mock = Arc::new(BridgeMock::with_drivable_calls(&["alpha"]));
     let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()))
-        .with_pause_after_initial_client_miss(miss_hook.clone())
-        .with_pause_before_client_publish(publish_hook.clone()),
+        cached_registry(mock.clone(), dir.path())
+            .with_pause_after_initial_client_miss(miss_hook.clone())
+            .with_pause_before_client_publish(publish_hook.clone()),
     );
 
     registry.connect(cfg).await.expect("cache hit connect");
@@ -9671,10 +8262,7 @@ async fn call_tool_rereads_the_live_client_after_publish_race() {
     };
     miss_hook.entered.notified().await;
 
-    let owner = {
-        let registry = registry.clone();
-        tokio::spawn(async move { registry.ensure_dialed_from_cache("srv").await })
-    };
+    let owner = spawn_cached_dial(&registry);
     publish_hook.entered.notified().await;
     assert!(
         !caller.is_finished(),
@@ -9730,29 +8318,18 @@ async fn call_tool_rereads_the_live_client_after_publish_race() {
 
 #[tokio::test]
 async fn call_tool_publish_race_client_still_retries_a_first_auth_challenge() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let miss_hook = Arc::new(TestPauseHook::default());
     let publish_hook = Arc::new(TestPauseHook::default());
     let mock = Arc::new(BridgeMock::with_drivable_calls(&["alpha"]));
     let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()))
-        .with_pause_after_initial_client_miss(miss_hook.clone())
-        .with_pause_before_client_publish(publish_hook.clone()),
+        cached_registry(mock.clone(), dir.path())
+            .with_pause_after_initial_client_miss(miss_hook.clone())
+            .with_pause_before_client_publish(publish_hook.clone()),
     );
 
     registry.connect(cfg).await.expect("cache hit connect");
@@ -9769,10 +8346,7 @@ async fn call_tool_publish_race_client_still_retries_a_first_auth_challenge() {
     };
     miss_hook.entered.notified().await;
 
-    let owner = {
-        let registry = registry.clone();
-        tokio::spawn(async move { registry.ensure_dialed_from_cache("srv").await })
-    };
+    let owner = spawn_cached_dial(&registry);
     publish_hook.entered.notified().await;
     let first_live_id = *mock
         .conns
@@ -9781,8 +8355,13 @@ async fn call_tool_publish_race_client_still_retries_a_first_auth_challenge() {
         .keys()
         .next()
         .expect("connected raw id before publish completes");
-    let responder =
-        spawn_tool_call_auth_then_success(mock.clone(), Some(first_live_id), "alpha", input, 401);
+    let responder = spawn_tool_call_retry(
+        mock.clone(),
+        Some(first_live_id),
+        "alpha",
+        input,
+        RetryScenario::AuthThenSuccess(401),
+    );
 
     miss_hook.release.notify_one();
     publish_hook.release.notify_one();
@@ -9829,29 +8408,23 @@ async fn call_tool_publish_race_client_still_retries_a_first_auth_challenge() {
 
 #[tokio::test]
 async fn cached_lazy_dial_client_still_retries_a_first_auth_challenge() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::with_drivable_calls(&["alpha"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
 
     registry.connect(cfg).await.expect("cache hit connect");
     let input = source_json(&serde_json::json!({"city": "sf"}));
-    let responder =
-        spawn_tool_call_auth_then_success(mock.clone(), None, "alpha", input.clone(), 401);
+    let responder = spawn_tool_call_retry(
+        mock.clone(),
+        None,
+        "alpha",
+        input.clone(),
+        RetryScenario::AuthThenSuccess(401),
+    );
     let result = registry
         .call_tool_with_auth_retry("srv", "mcp__srv__alpha", input, None, None)
         .await
@@ -9913,7 +8486,7 @@ async fn native_358_ambiguous_session_errors_probe_catalog_without_replaying_too
     // Four consecutive 400 session errors confirm a broken HTTP generation.
     for rejected_lists in [0, 1, 3, 4] {
         let mock = Arc::new(BridgeMock::with_drivable_calls(&["alpha"]));
-        let registry = McpRegistry::with_raw_conn(mock.clone(), mock.clone());
+        let registry = bridge_registry(mock.clone());
         let old = registry
             .connect(http_cfg("srv", "https://mcp.example.com/v1"))
             .await
@@ -9978,7 +8551,7 @@ async fn native_358_ambiguous_session_errors_probe_catalog_without_replaying_too
 #[tokio::test(start_paused = true)]
 async fn retired_http_connection_does_not_replay_an_uncertain_tool_on_a_fresh_client() {
     let mock = Arc::new(BridgeMock::with_drivable_calls(&["alpha"]));
-    let registry = McpRegistry::with_raw_conn(mock.clone(), mock.clone());
+    let registry = bridge_registry(mock.clone());
     let old = registry
         .connect(http_cfg("srv", "https://mcp.example.com/v1"))
         .await
@@ -10018,21 +8591,20 @@ async fn retired_http_connection_does_not_replay_an_uncertain_tool_on_a_fresh_cl
 
 #[tokio::test]
 async fn http_tool_call_session_expired_reconnects_once_and_retries() {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
     let cfg = http_cfg("srv", "https://mcp.example.com/v1");
     let mock = Arc::new(BridgeMock::with_drivable_calls(&["alpha"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
     registry.connect(cfg).await.expect("connect");
 
     let input = source_json(&serde_json::json!({"city": "sf"}));
-    let responder =
-        spawn_tool_call_session_expired_then_success(mock.clone(), None, "alpha", input.clone());
+    let responder = spawn_tool_call_retry(
+        mock.clone(),
+        None,
+        "alpha",
+        input.clone(),
+        RetryScenario::SessionExpiredThenSuccess,
+    );
     let result = registry
         .call_tool_with_auth_retry("srv", "mcp__srv__alpha", input, None, None)
         .await
@@ -10137,11 +8709,7 @@ async fn stale_session_reconnect_preserves_oauth_grant() {
     .expect("store grant");
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    )
-    .with_oauth(OAuthDeps {
+    let registry = bridge_registry(mock).with_oauth(OAuthDeps {
         http: Arc::new(UnusedHttp),
         clock: clock as Arc<dyn lingxi_core::host::Clock>,
         storage: storage_dyn.clone(),
@@ -10232,11 +8800,7 @@ async fn connect_oauth_discovery_failure_emits_server_needs_auth_with_discovery_
     .expect("store expired tokens");
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    )
-    .with_oauth(OAuthDeps {
+    let registry = bridge_registry(mock).with_oauth(OAuthDeps {
         http: Arc::new(DiscoveryFailHttp),
         clock,
         storage: storage_dyn,
@@ -10265,21 +8829,21 @@ async fn connect_oauth_discovery_failure_emits_server_needs_auth_with_discovery_
 
 #[tokio::test]
 async fn second_auth_failure_emits_tool_call_auth_error() {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
 
     let cfg = http_cfg("srv", "https://mcp.example.com/v1");
     let mock = Arc::new(BridgeMock::with_drivable_calls(&["alpha"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
     registry.connect(cfg).await.expect("connect");
 
     let input = source_json(&serde_json::json!({"city": "sf"}));
-    let responder = spawn_tool_call_auth_then_auth(mock.clone(), None, "alpha", input.clone(), 403);
+    let responder = spawn_tool_call_retry(
+        mock.clone(),
+        None,
+        "alpha",
+        input.clone(),
+        RetryScenario::AuthThenAuth(403),
+    );
     let error = registry
         .call_tool_with_auth_retry("srv", "mcp__srv__alpha", input, None, None)
         .await
@@ -10310,26 +8874,13 @@ async fn second_auth_failure_emits_tool_call_auth_error() {
 /// already uses, then observes `Connected` and never dials again.
 #[tokio::test]
 async fn concurrent_tool_calls_against_a_cached_server_dial_only_once() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
-    let registry = Arc::new(
-        McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock.clone() as Arc<dyn RawConnectionProvider>,
-        )
-        .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path())),
-    );
+    let registry = Arc::new(cached_registry(mock.clone(), dir.path()));
 
     registry.connect(cfg).await.expect("cache hit connect");
     assert_eq!(
@@ -10385,24 +8936,13 @@ async fn concurrent_tool_calls_against_a_cached_server_dial_only_once() {
 /// `McpConnectionState::Cached`'s doc).
 #[tokio::test]
 async fn disconnecting_a_cached_server_never_touches_the_transport() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["alpha"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
 
     registry.connect(cfg).await.expect("cache hit connect");
     registry.disconnect("srv").await.expect("disconnect");
@@ -10433,24 +8973,13 @@ async fn disconnecting_a_cached_server_never_touches_the_transport() {
 /// treatment, in `tool-mcp`).
 #[tokio::test]
 async fn servers_with_tools_includes_a_cached_server() {
-    let _guard = crate::discovery_cache::tests_env_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let env = DiscoveryCacheEnvGuard::new();
-    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let (_guard, env) = enabled_cache_env();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
-    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
-    let cache_key = crate::discovery_cache::logical_cache_key(&cfg);
-    seed_entry(&store, &cache_key, 0);
+    let cfg = seeded_server(dir.path(), 0);
 
     let mock = Arc::new(BridgeMock::new(&["should_never_be_dialed"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    )
-    .with_discovery_cache_store(crate::discovery_cache::DiscoveryCacheStore::new(dir.path()));
+    let registry = cached_registry(mock.clone(), dir.path());
 
     registry.connect(cfg).await.expect("cache hit connect");
     drop(env);
@@ -10563,10 +9092,7 @@ async fn connect_applies_the_tool_schema_decision_to_the_model_facing_list() {
             ]}),
         ),
     ]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     registry.connect(cfg("combos")).await.unwrap();
 
     let conns = registry.connections.read().await;
@@ -10611,10 +9137,7 @@ async fn connect_still_drops_both_malformed_tools_with_aggregation_wired() {
             serde_json::json!({"type":"object","anyOf":"bad"}),
         ),
     ]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     registry.connect(cfg("degraded_combos")).await.unwrap();
 
     let conns = registry.connections.read().await;
@@ -10877,10 +9400,7 @@ async fn connect_resolves_the_schema_gate_from_the_servers_own_hostname() {
                 {"type": "object", "properties": {"a": {"type": "string"}}}
             ]}),
         )]));
-        let registry = McpRegistry::with_raw_conn(
-            mock.clone() as Arc<dyn McpTransport>,
-            mock as Arc<dyn RawConnectionProvider>,
-        );
+        let registry = bridge_registry(mock);
         let name = cfg.name.clone();
         registry.connect(cfg).await.unwrap();
         let conns = registry.connections.read().await;
@@ -10921,10 +9441,7 @@ async fn connect_resolves_the_schema_gate_from_the_servers_own_hostname() {
 #[tokio::test]
 async fn connect_preserves_double_underscore_tool_name() {
     let mock = Arc::new(BridgeMock::new(&["read__file"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     registry.connect(cfg("fs")).await.unwrap();
 
     let conns = registry.connections.read().await;
@@ -10944,10 +9461,7 @@ async fn connect_normalizes_special_char_tool_segment_and_resolves_raw_wire_name
     // `weather.now`) gets a NORMALIZED model-facing FQN, while the RAW wire
     // name is kept on the dto for dispatch (claude-code's `mcpInfo.toolName`).
     let mock = Arc::new(BridgeMock::new(&["weather.now"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     registry.connect(cfg("forecast")).await.unwrap();
 
     let conns = registry.connections.read().await;
@@ -10990,10 +9504,7 @@ async fn agent_scoped_connect_does_not_collide_with_a_shared_connect_of_the_same
     // §24b: a subagent's inline `mcpServers: {docs: ...}` must never clobber
     // (or be clobbered by) an unrelated shared/session-level "docs" server.
     let mock = Arc::new(BridgeMock::new(&["search"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     let shared_id = registry.connect(cfg("docs")).await.unwrap();
     let (scoped_id, table_key) = registry
         .connect_agent_scoped(cfg("docs"), AgentId::new())
@@ -11028,10 +9539,7 @@ async fn agent_scoped_connect_is_unreachable_by_the_plain_server_name() {
     // shared server of that name exists — that would leak a subagent's
     // private server to every other caller.
     let mock = Arc::new(BridgeMock::new(&["search"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     let (_id, table_key) = registry
         .connect_agent_scoped(cfg("docs"), AgentId::new())
         .await
@@ -11056,10 +9564,7 @@ async fn disconnect_agent_scoped_tears_down_only_its_own_connection() {
     // §24b: tearing down a subagent's OWN newly-created connection must
     // never touch an unrelated shared connection of the same plain name.
     let mock = Arc::new(BridgeMock::new(&["search"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     registry.connect(cfg("docs")).await.unwrap();
     let (_id, table_key) = registry
         .connect_agent_scoped(cfg("docs"), AgentId::new())
@@ -11085,10 +9590,7 @@ async fn two_agent_scoped_connects_of_the_same_name_get_independent_keys() {
     // (not just against a shared server) — this is the exact scenario the
     // reverted `agent_scope.rs` attempt mangled the name to prevent.
     let mock = Arc::new(BridgeMock::new(&["search"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     let (id_a, key_a) = registry
         .connect_agent_scoped(cfg("docs"), AgentId::new())
         .await
@@ -11118,10 +9620,7 @@ async fn two_agent_scoped_connects_of_the_same_name_get_independent_keys() {
 #[tokio::test]
 async fn connect_normalizes_claudeai_prefixed_server() {
     let mock = Arc::new(BridgeMock::new(&["search"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     // "claude.ai Linear" → normalize → "claude_ai_Linear".
     registry.connect(cfg("claude.ai Linear")).await.unwrap();
 
@@ -11256,15 +9755,7 @@ impl McpTransport for PromptBridgeMock {
     }
 
     async fn initialize(&self, _c: &McpRawConnection) -> Result<ServerCapabilitiesDto, McpError> {
-        Ok(ServerCapabilitiesDto {
-            tools: false,
-            resources: false,
-            prompts: true,
-            directory_read: false,
-            logging: false,
-            experimental: Utf16JsonProjection::parse("{}").unwrap(),
-            extensions: Utf16JsonProjection::parse("{}").unwrap(),
-        })
+        Ok(caps(false, false, true))
     }
 
     async fn list_tools(&self, _c: &McpRawConnection) -> Result<Vec<McpToolDto>, McpError> {
@@ -11612,10 +10103,7 @@ fn xaa_unit_test_config(name: &str) -> McpServerConfig {
 /// jwt-bearer endpoint too, driving `exchange_calls` to 2.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn xaa_concurrent_resolves_share_one_exchange() {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
     std::env::set_var("LINGXI_ENABLE_XAA", "1");
 
     let http = GatedXaaHttp::new();
@@ -11672,10 +10160,7 @@ async fn xaa_concurrent_resolves_share_one_exchange() {
 
 #[tokio::test]
 async fn xaa_issuer_mismatch_is_reported_as_discovery_failure() {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
     std::env::set_var("LINGXI_ENABLE_XAA", "1");
 
     struct IssuerMismatchHttp;
@@ -11763,10 +10248,7 @@ fn xaa_prm_failure_is_classified_as_discovery_without_error_detail() {
 
 #[tokio::test]
 async fn xaa_jwt_bearer_failure_emits_oauth_flow_failure() {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
     std::env::set_var("LINGXI_ENABLE_XAA", "1");
 
     struct CacheHitXaaProvider;
@@ -11876,10 +10358,7 @@ async fn xaa_jwt_bearer_failure_emits_oauth_flow_failure() {
 
 #[tokio::test]
 async fn xaa_provider_discovery_failure_emits_oauth_flow_failure() {
-    let _capture = test_telemetry_capture_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    clear_test_telemetry_events();
+    let _capture = capture_telemetry();
     std::env::set_var("LINGXI_ENABLE_XAA", "1");
 
     struct DiscoveryFailingXaaProvider;
@@ -11965,10 +10444,7 @@ async fn xaa_provider_discovery_failure_emits_oauth_flow_failure() {
 #[tokio::test]
 async fn background_connect_window_publishes_pending_servers_and_dials_them_detached() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = Arc::new(McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    ));
+    let registry = Arc::new(bridge_registry(mock));
     let mut inflight = registry.watch_background_connects();
     registry.begin_background_connects();
     let outcomes = registry
@@ -12014,10 +10490,7 @@ async fn background_connect_window_publishes_pending_servers_and_dials_them_deta
 #[tokio::test]
 async fn queued_background_connects_publish_before_dialing_and_release_on_close() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock.clone() as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock.clone());
     let mut inflight = registry.watch_background_connects();
     registry.begin_queued_background_connects();
     registry.connect_all(vec![cfg("srv"), cfg("alpha")]).await;
@@ -12049,10 +10522,7 @@ async fn queued_background_connects_publish_before_dialing_and_release_on_close(
 #[tokio::test]
 async fn aborted_background_connects_release_their_inflight_slots() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
-    let registry = Arc::new(McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    ));
+    let registry = Arc::new(bridge_registry(mock));
     let mut inflight = registry.watch_background_connects();
     registry.begin_background_connects();
     registry.connect_all(vec![cfg("srv")]).await;
@@ -12077,7 +10547,7 @@ async fn aborted_background_connects_release_their_inflight_slots() {
 #[tokio::test]
 async fn app_tool_identity_is_stable_and_changes_with_config_or_definition() {
     let mock = Arc::new(BridgeMock::new(&["lookup/a"]));
-    let registry = McpRegistry::with_raw_conn(mock.clone(), mock.clone());
+    let registry = bridge_registry(mock.clone());
     let mut original = cfg("server/a");
     if let McpTransportSpec::Stdio { env, .. } = &mut original.spec {
         env.insert("Z".into(), "last".into());
@@ -12176,7 +10646,7 @@ async fn app_guard_rejects_changed_definition_before_rpc() {
 #[tokio::test]
 async fn app_guard_is_rechecked_after_authentication_reconnect() {
     let mock = Arc::new(BridgeMock::with_drivable_calls(&["alpha"]));
-    let registry = McpRegistry::with_raw_conn(mock.clone(), mock.clone());
+    let registry = bridge_registry(mock.clone());
     registry
         .connect(http_cfg("srv", "https://mcp.example.com/v1"))
         .await
@@ -12242,17 +10712,16 @@ async fn app_guard_is_rechecked_after_authentication_reconnect() {
 async fn full_review_common_connection_admission_covers_private_and_shared_non_plugin_servers() {
     let mock = Arc::new(BridgeMock::new(&[]));
     let policy_calls = Arc::new(AtomicUsize::new(0));
-    let registry = McpRegistry::with_raw_conn(mock.clone(), mock.clone())
-        .with_connection_admission(Arc::new({
-            let policy_calls = policy_calls.clone();
-            move |_| {
-                policy_calls.fetch_add(1, Ordering::SeqCst);
-                Some(PluginMcpRefusal::new(
-                    "policy",
-                    "enterprise boundary".into(),
-                ))
-            }
-        }));
+    let registry = bridge_registry(mock.clone()).with_connection_admission(Arc::new({
+        let policy_calls = policy_calls.clone();
+        move |_| {
+            policy_calls.fetch_add(1, Ordering::SeqCst);
+            Some(PluginMcpRefusal::new(
+                "policy",
+                "enterprise boundary".into(),
+            ))
+        }
+    }));
     let mut private = cfg("private");
     private.scope = ConfigScope::Agent;
     private.metadata.agent_source = Some(crate::connection::McpAgentSource::UserSettings);
@@ -12279,15 +10748,14 @@ async fn full_review_common_connection_admission_covers_private_and_shared_non_p
 async fn full_review_common_admission_is_rechecked_for_atomic_replace_and_lazy_discovery() {
     let mock = Arc::new(BridgeMock::new(&[]));
     let blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let registry = McpRegistry::with_raw_conn(mock.clone(), mock.clone())
-        .with_connection_admission(Arc::new({
-            let blocked = blocked.clone();
-            move |_| {
-                blocked
-                    .load(Ordering::SeqCst)
-                    .then(|| PluginMcpRefusal::new("policy", "enterprise restriction".into()))
-            }
-        }));
+    let registry = bridge_registry(mock.clone()).with_connection_admission(Arc::new({
+        let blocked = blocked.clone();
+        move |_| {
+            blocked
+                .load(Ordering::SeqCst)
+                .then(|| PluginMcpRefusal::new("policy", "enterprise restriction".into()))
+        }
+    }));
     let original = cfg("live");
     let connection_id = registry.connect(original.clone()).await.unwrap();
     blocked.store(true, Ordering::SeqCst);
@@ -12315,10 +10783,7 @@ async fn full_review_common_admission_is_rechecked_for_atomic_replace_and_lazy_d
 #[tokio::test]
 async fn later_scalar_private_handle_name_keeps_both_servers_and_public_lookup_identity() {
     let mock = Arc::new(BridgeMock::new(&["echo"]));
-    let registry = McpRegistry::with_raw_conn(
-        mock.clone() as Arc<dyn McpTransport>,
-        mock as Arc<dyn RawConnectionProvider>,
-    );
+    let registry = bridge_registry(mock);
     let first = crate::parse_mcp_json_string(
         r#"{"mcpServers":{"\ud800":{"command":"first"}}}"#,
         ConfigScope::Dynamic,
@@ -12384,7 +10849,7 @@ async fn implicit_http_oauth_grants_partition_discovery_without_config_mutation(
     let storage: Arc<dyn lingxi_core::host::SecureStorage> = Arc::new(XaaMemStorage::default());
     let clock: Arc<dyn lingxi_core::host::Clock> = Arc::new(FixedClock(std::time::UNIX_EPOCH));
     let mock = Arc::new(BridgeMock::new(&[]));
-    let registry = McpRegistry::with_raw_conn(mock.clone(), mock).with_oauth(OAuthDeps {
+    let registry = bridge_registry(mock).with_oauth(OAuthDeps {
         http: GatedXaaHttp::new(),
         clock: clock.clone(),
         storage: storage.clone(),
@@ -12481,7 +10946,7 @@ async fn static_authorization_uses_same_cache_partition_with_and_without_sdk_gra
             }
             let mock = Arc::new(BridgeMock::new(&["worker"]));
             let make_registry = || {
-                McpRegistry::with_raw_conn(mock.clone(), mock.clone())
+                bridge_registry(mock.clone())
                     .with_discovery_cache_store(store.clone())
                     .with_oauth(OAuthDeps {
                         http: GatedXaaHttp::new(),

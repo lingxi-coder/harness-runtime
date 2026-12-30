@@ -116,14 +116,9 @@ async fn w1_defer_attachment_can_commit_during_session_append_and_assistant_uses
         Arc::new(PosixFileSystem::new(dir.path().to_path_buf())),
     ));
     let orch = ConversationOrchestrator::into_shared(
-        ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
+        crate::test_session::with_tools(
             Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             output.clone(),
-            Arc::new(StaticMemoryProvider::empty()),
             dir.path().to_path_buf(),
         )
         .with_jsonl_writer(writer)
@@ -297,14 +292,9 @@ fn orch_with_writer_and_output(
         Arc::new(PosixFileSystem::new(dir.to_path_buf()));
     let writer = Arc::new(session::jsonl::writer::JsonlWriter::new(path, fs));
     let output = MockOutputStream::new();
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
+    let orch = crate::test_session::with_tools(
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(output.clone()),
-        Arc::new(StaticMemoryProvider::empty()),
         dir.to_path_buf(),
     )
     .with_jsonl_writer(writer);
@@ -320,16 +310,16 @@ fn read_jsonl(path: &std::path::Path) -> Vec<JsonlMessage> {
         .collect()
 }
 
-#[tokio::test]
-async fn manual_compaction_owns_snapshot_and_commit_before_queued_fusion() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("session.jsonl");
+fn durable_writer(
+    dir: &tempfile::TempDir,
+    path: &std::path::Path,
+) -> (SessionId, Arc<session::jsonl::JsonlWriter>) {
     let state_root = dir.path().join("state");
     std::fs::create_dir(&state_root).unwrap();
     let id = SessionId::new();
     let writer = Arc::new(
         session::jsonl::JsonlWriter::new(
-            path.clone(),
+            path.to_path_buf(),
             Arc::new(PosixFileSystem::new(dir.path().to_path_buf())),
         )
         .with_durable_lock(Arc::new(
@@ -337,8 +327,16 @@ async fn manual_compaction_owns_snapshot_and_commit_before_queued_fusion() {
         )),
     );
     writer
-        .activate_session_target(id, path.clone(), dir.path().to_path_buf())
+        .activate_session_target(id, path.to_path_buf(), dir.path().to_path_buf())
         .unwrap();
+    (id, writer)
+}
+
+#[tokio::test]
+async fn manual_compaction_owns_snapshot_and_commit_before_queued_fusion() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let (id, writer) = durable_writer(&dir, &path);
     let orch = crate::test_support::with_scripted_compactor(
         orch_with_writer(dir.path(), path.clone())
             .with_jsonl_writer(writer.clone())
@@ -428,21 +426,7 @@ async fn external_history_and_fusion_share_chain_ownership_in_both_orders() {
         for bash_history in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("session.jsonl");
-            let state_root = dir.path().join("state");
-            std::fs::create_dir(&state_root).unwrap();
-            let id = SessionId::new();
-            let writer = Arc::new(
-                session::jsonl::JsonlWriter::new(
-                    path.clone(),
-                    Arc::new(PosixFileSystem::new(dir.path().to_path_buf())),
-                )
-                .with_durable_lock(Arc::new(
-                    session::jsonl::DurableTranscriptWriter::open(&state_root).unwrap(),
-                )),
-            );
-            writer
-                .activate_session_target(id, path.clone(), dir.path().to_path_buf())
-                .unwrap();
+            let (id, writer) = durable_writer(&dir, &path);
             let orch = orch_with_writer(dir.path(), path.clone())
                 .with_jsonl_writer(writer.clone())
                 .with_session_id(id);
@@ -550,21 +534,7 @@ async fn fusion_written_sync_failure_preserves_chain_when_foreground_precedes_re
 async fn check_fusion_unacknowledged_resume_chain(foreground_before_retry: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.jsonl");
-    let state_root = dir.path().join("state");
-    std::fs::create_dir(&state_root).unwrap();
-    let id = SessionId::new();
-    let writer = Arc::new(
-        session::jsonl::JsonlWriter::new(
-            path.clone(),
-            Arc::new(PosixFileSystem::new(dir.path().to_path_buf())),
-        )
-        .with_durable_lock(Arc::new(
-            session::jsonl::DurableTranscriptWriter::open(&state_root).unwrap(),
-        )),
-    );
-    writer
-        .activate_session_target(id, path.clone(), dir.path().to_path_buf())
-        .unwrap();
+    let (id, writer) = durable_writer(&dir, &path);
     let orch = orch_with_writer(dir.path(), path.clone())
         .with_jsonl_writer(writer.clone())
         .with_session_id(id);
@@ -664,21 +634,7 @@ async fn check_fusion_unacknowledged_resume_chain(foreground_before_retry: bool)
 async fn fusion_append_waits_for_foreground_and_never_rewinds_a_newer_parent() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.jsonl");
-    let state_root = dir.path().join("state");
-    std::fs::create_dir(&state_root).unwrap();
-    let id = SessionId::new();
-    let writer = Arc::new(
-        session::jsonl::JsonlWriter::new(
-            path.clone(),
-            Arc::new(PosixFileSystem::new(dir.path().to_path_buf())),
-        )
-        .with_durable_lock(Arc::new(
-            session::jsonl::DurableTranscriptWriter::open(&state_root).unwrap(),
-        )),
-    );
-    writer
-        .activate_session_target(id, path.clone(), dir.path().to_path_buf())
-        .unwrap();
+    let (id, writer) = durable_writer(&dir, &path);
     let orch = Arc::new(
         orch_with_writer(dir.path(), path.clone())
             .with_jsonl_writer(writer.clone())
@@ -816,19 +772,10 @@ async fn fusion_meta_appends_only_to_launch_session_and_stays_out_of_model_conte
         active_path.clone(),
         fs,
     ));
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        cwd,
-    )
-    .with_jsonl_writer(writer)
-    .with_config_home(home)
-    .with_session_id(active);
+    let orch = crate::test_session::empty(cwd)
+        .with_jsonl_writer(writer)
+        .with_config_home(home)
+        .with_session_id(active);
 
     orch.append_meta_user_message_to_session(&launch.to_string(), &"<fusion_result />".into())
         .await

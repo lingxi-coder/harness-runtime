@@ -9,6 +9,10 @@
 //!    a hook-blocked `ToolResult` (`is_error: true`).
 //! 2. `PostToolUse` hook returns `system_message` → the orchestrator
 //!    appends it to the result content.
+#[path = "common/unused_host.rs"]
+mod unused_host;
+use unused_host::{UnusedHttp, UnusedRuntime};
+
 use async_trait::async_trait;
 use hooks::definition::{HookDefinition, HookExecutor as DefHookExecutor, HookSource};
 use hooks::events::{HookEvent, HookEventType};
@@ -16,8 +20,7 @@ use hooks::executor::BuiltinHookHandler;
 use hooks::registry::{HookContext, HookRegistry};
 use hooks::response::{HookDecision, HookOutcome, HookResponse, HookResult};
 use hooks::HookExecutorImpl;
-use lingxi_core::host::{HttpError, HttpTransport, RuntimeError, RuntimeSpawner};
-use lingxi_core::types::{HookId, HttpRequest, HttpResponse, ToolUseId};
+use lingxi_core::types::{HookId, ToolUseId};
 use llm_runtime::ContentBlock as LlmContentBlock;
 use orchestrator::test_support::{
     mock_message_response, MockApiClient, MockOutputStream, NoOpPermissionGate,
@@ -25,45 +28,8 @@ use orchestrator::test_support::{
 };
 use orchestrator::{ConversationOrchestrator, ConversationOutcome, OrchestratorConfig};
 use serde_json::json;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::RwLock;
-
-// ---------- unused HTTP / Runtime stubs (never called with empty arms) ----------
-
-struct UnusedHttp;
-#[async_trait]
-impl HttpTransport for UnusedHttp {
-    async fn request(&self, _req: HttpRequest) -> Result<HttpResponse, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-    async fn stream_sse(
-        &self,
-        _req: HttpRequest,
-    ) -> Result<lingxi_core::host::http::SseStream, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-}
-
-struct UnusedRuntime;
-#[async_trait]
-impl RuntimeSpawner for UnusedRuntime {
-    async fn spawn(
-        &self,
-        _name: &str,
-        _task: Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-    ) -> Result<lingxi_core::host::BackgroundTaskHandle, RuntimeError> {
-        Err(RuntimeError::Internal("unused".into()))
-    }
-    async fn sleep(&self, _duration: Duration) {}
-    async fn cancel(
-        &self,
-        _handle: &lingxi_core::host::BackgroundTaskHandle,
-    ) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-}
 
 // ---------- Builtin hook handlers ----------
 

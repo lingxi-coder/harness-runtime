@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "conversation/tests/reminder_fixture.rs"]
+mod reminder_fixture;
+
 struct ToolSearchGateApi(
     Option<llm_runtime::ProtocolFamily>,
     Option<bool>,

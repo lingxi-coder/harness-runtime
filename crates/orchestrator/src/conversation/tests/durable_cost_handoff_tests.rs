@@ -56,46 +56,14 @@ impl tool_api::Tool for DurablePatchTool {
             )
         })
     }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
+    crate::test_tool::metadata!(max_chars = 1024, concurrent = true, read_only = false);
 
-    fn is_enabled(&self, _: &tool_api::ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    fn is_read_only(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        false
-    }
-    async fn validate_input(
-        &self,
-        _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _: &tool_api::ToolUseContext,
-    ) -> Result<(), tool_api::ValidationError> {
-        Ok(())
-    }
     async fn check_permissions(
         &self,
         _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         _: &tool_api::ToolUseContext,
     ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other {
-                reason: "test".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: Default::default(),
-        }
+        crate::test_tool::allow("test")
     }
     async fn description(
         &self,
@@ -573,14 +541,11 @@ async fn abort_at_owned_cost_wait<T>(
 }
 
 fn batched_orchestrator(response: llm_runtime::HistoryResponse) -> ConversationOrchestrator {
-    ConversationOrchestrator::new(
+    crate::test_session::new(
         OrchestratorConfig::default(),
         Arc::new(MockApiClient::new(vec![response])),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     )
 }

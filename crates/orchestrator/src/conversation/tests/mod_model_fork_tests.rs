@@ -1,7 +1,5 @@
 use super::*;
-use crate::test_support::{
-    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
-};
+use crate::test_support::MockOutputStream;
 use async_trait::async_trait;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use lingxi_llm_client::providers::anthropic::system_prompt::SystemPromptInput;
@@ -203,18 +201,9 @@ async fn model_fork_uses_captured_prefix_and_reports_cold_session() {
         sidequery::ForkedAgentRunner::new()
             .with_side_query_client(client.clone(), "fallback-model".into()),
     );
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(tool_api::registry::ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::path::PathBuf::from("/tmp"),
-    )
-    .with_cache_safe_slot(slot.clone())
-    .with_recap_runner(runner);
+    let orch = crate::test_session::empty(std::path::PathBuf::from("/tmp"))
+        .with_cache_safe_slot(slot.clone())
+        .with_recap_runner(runner);
     let cold = orch
         .mod_model_fork(source_json!({"prompt":"question"}))
         .await
@@ -337,18 +326,9 @@ async fn model_fork_uses_restored_task_deliveries_for_only_the_cached_history_pr
         sidequery::ForkedAgentRunner::new()
             .with_side_query_client(client.clone(), "fallback-model".into()),
     );
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(tool_api::registry::ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::path::PathBuf::from("/tmp"),
-    )
-    .with_cache_safe_slot(slot.clone())
-    .with_recap_runner(runner);
+    let orch = crate::test_session::empty(std::path::PathBuf::from("/tmp"))
+        .with_cache_safe_slot(slot.clone())
+        .with_recap_runner(runner);
 
     let retained_id = MessageId::new();
     let stale_id = MessageId::new();
@@ -424,18 +404,9 @@ async fn model_fork_denies_tools_and_joins_two_replies() {
         sidequery::ForkedAgentRunner::new()
             .with_side_query_client(client.clone(), "parent-model".into()),
     );
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(tool_api::registry::ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::path::PathBuf::from("/tmp"),
-    )
-    .with_cache_safe_slot(slot.clone())
-    .with_recap_runner(runner);
+    let orch = crate::test_session::empty(std::path::PathBuf::from("/tmp"))
+        .with_cache_safe_slot(slot.clone())
+        .with_recap_runner(runner);
     orch.save_cache_safe_params(
         Some(&SystemPromptInput::custom_prompt("shared prefix".into())),
         "parent-model",
@@ -473,17 +444,8 @@ async fn model_complete_is_stateless_and_uses_explicit_request_options() {
         sidequery::ForkedAgentRunner::new()
             .with_side_query_client(client.clone(), "fallback-model".into()),
     );
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(tool_api::registry::ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::path::PathBuf::from("/tmp"),
-    )
-    .with_recap_runner(runner);
+    let orch =
+        crate::test_session::empty(std::path::PathBuf::from("/tmp")).with_recap_runner(runner);
     let answer = orch
         .mod_model_complete(
             source_json!({
@@ -545,17 +507,8 @@ async fn model_complete_timeout_returns_aborted_envelope() {
         sidequery::ForkedAgentRunner::new()
             .with_side_query_client(Arc::new(PendingCompleteClient), "fallback-model".into()),
     );
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(tool_api::registry::ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::path::PathBuf::from("/tmp"),
-    )
-    .with_recap_runner(runner);
+    let orch =
+        crate::test_session::empty(std::path::PathBuf::from("/tmp")).with_recap_runner(runner);
     let answer = tokio::time::timeout(
         std::time::Duration::from_secs(1),
         orch.mod_model_complete(
@@ -588,14 +541,11 @@ async fn model_complete_respects_live_managed_model_denial() {
         sidequery::ForkedAgentRunner::new()
             .with_side_query_client(client.clone(), "fallback-model".into()),
     );
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         OrchestratorConfig::default(),
         Arc::new(NativeModelRouteApi),
         Arc::new(tool_api::registry::ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::path::PathBuf::from("/tmp"),
     )
     .with_recap_runner(runner)
@@ -631,17 +581,8 @@ async fn model_classify_uses_native_prompt_and_label_resolution() {
         sidequery::ForkedAgentRunner::new()
             .with_side_query_client(client.clone(), "fallback-model".into()),
     );
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(tool_api::registry::ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::path::PathBuf::from("/tmp"),
-    )
-    .with_recap_runner(runner);
+    let orch =
+        crate::test_session::empty(std::path::PathBuf::from("/tmp")).with_recap_runner(runner);
     let args = |text| {
         source_json!({
             "text":text,"labels":["bug","feature"],

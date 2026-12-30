@@ -1,17 +1,9 @@
+use super::reminder_fixture::{registry_with, reminder_orchestrator, ReminderCoordinatorMode};
 use super::*;
 use crate::prompt::skill_listing::{SkillListingEntry, SkillListingProvider, SkillListingSnapshot};
-use crate::test_support::{
-    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
-};
 use crate::OrchestratorConfig;
 use std::sync::Arc;
-use tool_api::context::ToolUseContext;
-use tool_api::progress::ToolProgressSender;
 use tool_api::registry::ToolRegistry;
-use tool_api::tool_trait::{
-    DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
-    ValidationError,
-};
 
 /// Static skill-listing fixture.
 struct FixtureSkills(Vec<SkillListingEntry>);
@@ -27,111 +19,12 @@ impl SkillListingProvider for FixtureSkills {
     }
 }
 
-/// Minimal tool whose only meaningful behavior is its name — used to put a
-/// `Skill`-named tool (or not) into the registry for the gate test.
-struct NamedTool(&'static str);
-#[async_trait]
-impl Tool for NamedTool {
-    fn name(&self) -> &str {
-        self.0
-    }
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<lingxi_core::types::utf16_json::Utf16JsonProjection> =
-            once_cell::sync::Lazy::new(|| {
-                tool_api::tool_trait::generated_builtin_result(
-                    &serde_json::json!({ "type": "object", "properties": {} }),
-                )
-            });
-        &SCHEMA
-    }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) -> bool {
-        true
-    }
-    fn is_read_only(&self, _input: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    async fn validate_input(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
-    async fn check_permissions(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &ToolUseContext,
-    ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other { reason: "t".into() },
-            updated_input: None,
-            update_destination: None,
-            metadata: permission::result::PermissionMetadata::default(),
-        }
-    }
-    async fn description(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _opts: &DescriptionOptions,
-    ) -> String {
-        String::new()
-    }
-    async fn prompt(
-        &self,
-        _opts: &PromptOptions,
-    ) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
-        String::new().into()
-    }
-    async fn call(
-        &self,
-        _input: lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: ToolUseContext,
-        _tx: ToolProgressSender,
-    ) -> Result<ToolCallResult, ToolError> {
-        Ok(ToolCallResult {
-            data: tool_api::tool_trait::generated_builtin_result(&serde_json::json!({})),
-            model_content: None,
-            new_messages: vec![],
-            context_modifier: None,
-            is_error: false,
-            mcp_meta: None,
-            subagent_hooks_fired: false,
-        })
-    }
-}
-
 fn orch_with(
     tools: ToolRegistry,
     provider: Option<Arc<dyn SkillListingProvider>>,
 ) -> ConversationOrchestrator {
-    let api = Arc::new(MockApiClient::new(vec![]));
-    let mut orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        api,
-        Arc::new(tools),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::env::temp_dir(),
-    );
+    let mut orch =
+        reminder_orchestrator(OrchestratorConfig::default(), tools, std::env::temp_dir());
     if let Some(p) = provider {
         orch = orch.with_skill_listing(p);
     }
@@ -159,8 +52,7 @@ fn fixture() -> Arc<dyn SkillListingProvider> {
 
 #[tokio::test]
 async fn reminder_present_when_provider_and_skill_tool_wired() {
-    let mut reg = ToolRegistry::new();
-    reg.register_builtin(Arc::new(NamedTool("Skill")));
+    let reg = registry_with(&["Skill"]);
     let orch = orch_with(reg, Some(fixture()));
     let msg = orch
         .skill_listing_reminder_message()
@@ -186,8 +78,7 @@ async fn no_reminder_when_skill_tool_absent() {
 
 #[tokio::test]
 async fn no_reminder_when_provider_absent() {
-    let mut reg = ToolRegistry::new();
-    reg.register_builtin(Arc::new(NamedTool("Skill")));
+    let reg = registry_with(&["Skill"]);
     let orch = orch_with(reg, None);
     assert!(orch
         .skill_listing_reminder_message()
@@ -576,8 +467,7 @@ fn source_name(units: Vec<u16>) -> lingxi_core::types::utf16_json::Utf16JsonProj
 async fn skill_listing_delta_turn0_full_then_none_when_no_new() {
     // Turn 0 emits the FULL listing; a later turn with the SAME skills (no
     // new names) emits nothing (None).
-    let mut reg = ToolRegistry::new();
-    reg.register_builtin(Arc::new(NamedTool("Skill")));
+    let reg = registry_with(&["Skill"]);
     let orch = orch_with(
         reg,
         Some(Arc::new(FixtureSkills(vec![skill("alpha"), skill("beta")]))),
@@ -605,8 +495,7 @@ async fn skill_listing_delta_turn0_full_then_none_when_no_new() {
 
 #[tokio::test]
 async fn skill_listing_delta_emits_only_new_skill_on_later_turn() {
-    let mut reg = ToolRegistry::new();
-    reg.register_builtin(Arc::new(NamedTool("Skill")));
+    let reg = registry_with(&["Skill"]);
     let shared = std::sync::Arc::new(std::sync::Mutex::new(vec![skill("alpha")]));
     let orch = orch_with(reg, Some(Arc::new(MutableSkills(shared.clone()))));
 
@@ -642,8 +531,7 @@ async fn skill_listing_delta_emits_only_new_skill_on_later_turn() {
 
 #[tokio::test]
 async fn skill_listing_deduplicates_names_by_exact_utf16_units() {
-    let mut reg = ToolRegistry::new();
-    reg.register_builtin(Arc::new(NamedTool("Skill")));
+    let reg = registry_with(&["Skill"]);
     let replacement_display = "�";
     let orch = orch_with(
         reg,
@@ -1116,22 +1004,11 @@ async fn task_notification_reminder_none_without_provider() {
     );
 }
 
-struct ReminderCoordinatorMode(std::sync::atomic::AtomicBool);
-
-impl lingxi_core::host::coordinator_mode::CoordinatorModeHandle for ReminderCoordinatorMode {
-    fn is_enabled(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
 #[tokio::test]
 async fn hidden_skill_does_not_emit_or_consume_listing() {
-    let mut reg = ToolRegistry::new();
-    reg.register_builtin(Arc::new(NamedTool("Skill")));
+    let mut reg = registry_with(&["Skill"]);
     reg.set_session_tool_allowlist(&[]);
-    let mode = Arc::new(ReminderCoordinatorMode(std::sync::atomic::AtomicBool::new(
-        true,
-    )));
+    let mode = ReminderCoordinatorMode::enabled();
     let mut orch = orch_with(reg, Some(fixture()))
         .with_coordinator_mode(mode)
         .with_coordinator_simple_mode_for_test(false);
@@ -1153,8 +1030,7 @@ async fn hidden_skill_does_not_emit_or_consume_listing() {
 
 #[tokio::test]
 async fn decision_visibility_deltas_preserve_the_existing_prompt_prefix() {
-    let mut registry = ToolRegistry::new();
-    registry.register_builtin(Arc::new(NamedTool("Skill")));
+    let registry = registry_with(&["Skill"]);
     let shared = Arc::new(std::sync::Mutex::new(vec![skill("stable")]));
     let orchestrator = orch_with(registry, Some(Arc::new(MutableSkills(shared.clone()))));
     let initial = orchestrator

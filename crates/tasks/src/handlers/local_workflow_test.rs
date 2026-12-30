@@ -912,26 +912,49 @@ fn logs(outcome: &workflow::RunOutcome) -> Vec<String> {
         .collect()
 }
 
-async fn run_bridge(script: &str, spawner: Arc<EchoSpawner>) -> workflow::RunOutcome {
+// Mirror the production entry point, naming only the inputs a test varies.
+#[derive(Default)]
+struct WorkflowOptions {
+    workflow_id: &'static str,
+    progress: Option<mpsc::UnboundedSender<String>>,
+    journal: Option<Arc<StdMutex<StdHashMap<String, String>>>>,
+    token_budget: Option<u64>,
+    shared_pool: Option<Arc<AtomicU64>>,
+    turn_start_baseline: u64,
+    nested: NestedConfig,
+    bus: Arc<AnalyticsBus>,
+    phase: Option<PhaseTelemetryCtx>,
+}
+
+async fn run_test_workflow(
+    script: &str,
+    spawner: Arc<dyn SubagentSpawner>,
+    options: WorkflowOptions,
+) -> Result<workflow::RunOutcome, workflow::WorkflowError> {
     run_workflow_script(
         script,
         DEFAULT_WORKFLOW_SUBAGENT,
-        "",
+        options.workflow_id,
         spawner,
         Arc::new(MockInvoker),
         Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
+        options.progress,
+        options.journal,
+        options.token_budget,
+        options.shared_pool,
+        options.turn_start_baseline,
+        options.nested,
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        options.bus,
+        options.phase,
     )
     .await
-    .expect("workflow runs to completion")
+}
+
+async fn run_bridge(script: &str, spawner: Arc<EchoSpawner>) -> workflow::RunOutcome {
+    run_test_workflow(script, spawner, WorkflowOptions::default())
+        .await
+        .expect("workflow runs to completion")
 }
 
 /// Reproduction for the "/workflows task stuck running" report: the production
@@ -991,22 +1014,13 @@ async fn run_with_progress_drain_completes_and_does_not_hang() {
     };
     let script = "export const meta = { name: 'x', description: 'y', phases: [{ title: 'A' }, { title: 'B' }] };\n\
                   phase('A'); const a = await agent('p1'); phase('B'); const b = await agent('p2'); return { a, b };";
-    let run = run_workflow_script(
+    let run = run_test_workflow(
         script,
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         Arc::new(YieldSpawner),
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        Some(ptx),
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions {
+            progress: Some(ptx),
+            ..Default::default()
+        },
     );
     // If a progress sender outlives `run`, `drain` never ends and this join hangs.
     let joined = tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -1031,22 +1045,10 @@ async fn run_with_progress_drain_completes_and_does_not_hang() {
 #[tokio::test]
 async fn agent_cap_rejects_the_1001st_spawn() {
     let spawner = Arc::new(EchoSpawner::default());
-    let result = run_workflow_script(
+    let result = run_test_workflow(
         "for (let i = 0; i < 1001; i++) { await agent('x'); } return 'done';",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions::default(),
     )
     .await;
     let err = result.expect_err("the 1001st agent() must throw the cap error");
@@ -1063,23 +1065,11 @@ async fn agent_cap_rejects_the_1001st_spawn() {
 #[tokio::test]
 async fn agent_cap_admits_first_1000_parallel_calls() {
     let spawner = Arc::new(EchoSpawner::default());
-    let outcome = run_workflow_script(
-        "const rs = await parallel(Array.from({ length: 1001 }, () => () => agent('x'))); return rs.length;",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
-        spawner.clone(),
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
-    )
+    let outcome = run_test_workflow(
+"const rs = await parallel(Array.from({ length: 1001 }, () => () => agent('x'))); return rs.length;",
+spawner.clone(),
+WorkflowOptions::default(),
+)
     .await
     .expect("parallel cap batch should resolve with null for the overflow slot");
     assert_eq!(outcome.result.as_deref(), Some("1001"));
@@ -1096,22 +1086,13 @@ async fn agent_cap_admits_first_1000_parallel_calls() {
 #[tokio::test]
 async fn unknown_agent_type_throws_not_found() {
     let spawner = Arc::new(EchoSpawner::default());
-    let result = run_workflow_script(
+    let result = run_test_workflow(
         "await agent('p', { agentType: 'nope' }); return 'done';",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "app-build",
         spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions {
+            workflow_id: "app-build",
+            ..Default::default()
+        },
     )
     .await;
     let err = result.expect_err("unknown agentType must throw");
@@ -1135,22 +1116,13 @@ async fn unknown_agent_type_throws_not_found() {
     // resolves at all". Same workflow id, same spawner, same call shape;
     // only the agentType differs.
     let known_spawner = Arc::new(EchoSpawner::default());
-    let outcome = run_workflow_script(
+    let outcome = run_test_workflow(
         "return await agent('p', { agentType: 'Explore' });",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "app-build",
         known_spawner.clone(),
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions {
+            workflow_id: "app-build",
+            ..Default::default()
+        },
     )
     .await
     .expect("a KNOWN agentType on the same workflow id must resolve, not throw");
@@ -1251,22 +1223,13 @@ async fn plugin_workflow_resolves_bare_agent_type_under_its_namespace() {
         listing: vec!["acme:builder".to_string()],
         ..Default::default()
     });
-    let outcome = run_workflow_script(
+    let outcome = run_test_workflow(
         "const r = await agent('p', { agentType: 'builder' }); return r;",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "acme:app-build",
         spawner.clone(),
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions {
+            workflow_id: "acme:app-build",
+            ..Default::default()
+        },
     )
     .await
     .expect("a bare agentType matching the workflow's own plugin namespace must resolve");
@@ -1303,22 +1266,13 @@ async fn plugin_namespaced_agent_wins_over_a_bare_shadow_when_both_are_registere
         listing: vec!["builder".to_string(), "acme:builder".to_string()],
         ..Default::default()
     });
-    let outcome = run_workflow_script(
+    let outcome = run_test_workflow(
         "const r = await agent('p', { agentType: 'builder' }); return r;",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "acme:app-build",
         spawner.clone(),
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions {
+            workflow_id: "acme:app-build",
+            ..Default::default()
+        },
     )
     .await
     .expect("the call must resolve, not throw");
@@ -1339,22 +1293,13 @@ async fn remote_agent_unavailable_plugin_role_cannot_fall_through_to_local_shado
         hidden_remote: Some("acme:builder".into()),
         ..Default::default()
     });
-    let error = run_workflow_script(
+    let error = run_test_workflow(
         "await agent('p', { agentType: 'builder' });",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "acme:app-build",
         spawner.clone(),
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions {
+            workflow_id: "acme:app-build",
+            ..Default::default()
+        },
     )
     .await
     .expect_err("hidden cloud role must not dispatch the local shadow");
@@ -1373,22 +1318,13 @@ async fn a_bare_agent_type_the_plugin_did_not_register_still_resolves() {
         listing: vec!["general-purpose".to_string(), "acme:builder".to_string()],
         ..Default::default()
     });
-    let outcome = run_workflow_script(
+    let outcome = run_test_workflow(
         "const r = await agent('p', { agentType: 'general-purpose' }); return r;",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "acme:app-build",
         spawner.clone(),
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions {
+            workflow_id: "acme:app-build",
+            ..Default::default()
+        },
     )
     .await
     .expect("a bare agentType with no namespaced sibling must still resolve");
@@ -1412,22 +1348,13 @@ async fn unknown_agent_type_under_plugin_workflow_names_both_spellings() {
         listing: vec!["acme:builder".to_string()],
         ..Default::default()
     });
-    let result = run_workflow_script(
+    let result = run_test_workflow(
         "await agent('p', { agentType: 'nope' }); return 'done';",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "acme:app-build",
         spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions {
+            workflow_id: "acme:app-build",
+            ..Default::default()
+        },
     )
     .await;
     let err = result.expect_err("an agentType matching neither spelling must still throw");
@@ -1493,23 +1420,15 @@ async fn resumed_plugin_workflow_resolves_bare_agent_type_via_registry() {
         listing: vec!["acme:builder".to_string()],
         ..Default::default()
     });
-    let outcome = run_workflow_script(
+    let outcome = run_test_workflow(
         "const r = await agent('p', { agentType: 'builder' }); return r;",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        // Bare, exactly as the resume/desktop paths derive it.
-        "app-build",
         spawner.clone(),
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        nested_with_plugin_workflows(&["acme:app-build"]),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions {
+            // Bare, exactly as the resume/desktop paths derive it.
+            workflow_id: "app-build",
+            nested: nested_with_plugin_workflows(&["acme:app-build"]),
+            ..Default::default()
+        },
     )
     .await
     .expect("a resumed plugin workflow must still resolve its own bare agentType");
@@ -1533,22 +1452,14 @@ async fn ambiguous_bare_workflow_name_resolves_no_namespace() {
         listing: vec!["acme:builder".to_string()],
         ..Default::default()
     });
-    let result = run_workflow_script(
+    let result = run_test_workflow(
         "await agent('p', { agentType: 'builder' }); return 'done';",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "app-build",
         spawner.clone(),
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        nested_with_plugin_workflows(&["acme:app-build", "other-plugin:app-build"]),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions {
+            workflow_id: "app-build",
+            nested: nested_with_plugin_workflows(&["acme:app-build", "other-plugin:app-build"]),
+            ..Default::default()
+        },
     )
     .await;
     let err = result.expect_err("an ambiguous bare workflow name must not resolve a namespace");
@@ -1573,22 +1484,10 @@ async fn ambiguous_bare_workflow_name_resolves_no_namespace() {
 
 #[tokio::test]
 async fn remote_isolation_is_rejected_in_local_workflow_build() {
-    let result = run_workflow_script(
+    let result = run_test_workflow(
         "await agent('p', { isolation: 'remote' });",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         Arc::new(EchoSpawner::default()),
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions::default(),
     )
     .await
     .expect_err("remote isolation must be unavailable in local build");
@@ -1619,22 +1518,14 @@ async fn budget_spent_is_turn_relative_via_baseline() {
     // baseline is 500, so a fresh 100-token subagent yields spent()==100.
     let pool = Arc::new(AtomicU64::new(500));
     let spawner = Arc::new(EchoSpawner::default());
-    let outcome = run_workflow_script(
+    let outcome = run_test_workflow(
         "await agent('a'); log('spent=' + budget.spent()); return '';",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        Some(pool),
-        500,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions {
+            shared_pool: Some(pool),
+            turn_start_baseline: 500,
+            ..Default::default()
+        },
     )
     .await
     .expect("runs");
@@ -1653,22 +1544,14 @@ async fn budget_ceiling_throws_when_turn_spend_exceeds_total() {
     // total=100; pool already at 150 this turn (baseline 0) → 150 >= 100.
     let pool = Arc::new(AtomicU64::new(150));
     let spawner = Arc::new(EchoSpawner::default());
-    let result = run_workflow_script(
+    let result = run_test_workflow(
         "await agent('a'); return 'done';",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        Some(100),
-        Some(pool),
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions {
+            token_budget: Some(100),
+            shared_pool: Some(pool),
+            ..Default::default()
+        },
     )
     .await;
     let err = result.expect_err("over-budget agent() must throw");
@@ -1687,22 +1570,14 @@ async fn shared_pool_makes_spent_read_main_loop_plus_subagents() {
     // Pre-seed as if the main loop already spent 500 output tokens this turn.
     let pool = Arc::new(AtomicU64::new(500));
     let spawner = Arc::new(EchoSpawner::default()); // 100 output tokens/agent
-    let outcome = run_workflow_script(
+    let outcome = run_test_workflow(
         "await agent('a'); await agent('b'); log('spent=' + budget.spent()); return '';",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        Some(1_000_000),
-        Some(pool.clone()),
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions {
+            token_budget: Some(1_000_000),
+            shared_pool: Some(pool.clone()),
+            ..Default::default()
+        },
     )
     .await
     .expect("workflow runs to completion");
@@ -1781,25 +1656,9 @@ async fn invalid_structured_output_parse_retries_reject_before_spawn() {
     ] {
         let spawner = Arc::new(EchoSpawner::default());
         let script = format!("await agent('p', {{ structuredOutputParseRetries: {invalid} }});");
-        let error = run_workflow_script(
-            &script,
-            DEFAULT_WORKFLOW_SUBAGENT,
-            "",
-            spawner.clone(),
-            Arc::new(MockInvoker),
-            Arc::new(MockBudget),
-            None,
-            None,
-            None,
-            None,
-            0,
-            NestedConfig::default(),
-            Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            Arc::new(AnalyticsBus::new()),
-            None,
-        )
-        .await
-        .expect_err("invalid retry count must fail");
+        let error = run_test_workflow(&script, spawner.clone(), WorkflowOptions::default())
+            .await
+            .expect_err("invalid retry count must fail");
         assert!(
             error
                 .to_string()
@@ -2133,29 +1992,20 @@ async fn agent_opts_map_to_the_spawn_request() {
 #[tokio::test]
 async fn top_level_args_global_reaches_the_script() {
     let spawner = Arc::new(EchoSpawner::default());
-    let outcome = run_workflow_script(
+    let outcome = run_test_workflow(
         "log('a=' + args.a); return args;",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig {
-            session_resolver: None,
-            allow_nested: false,
-            args: Some(r#"{"a":5}"#.to_string()),
-            fs: None,
-            plugin_workflows: None,
-            session_uuid: None,
+        WorkflowOptions {
+            nested: NestedConfig {
+                session_resolver: None,
+                allow_nested: false,
+                args: Some(r#"{"a":5}"#.to_string()),
+                fs: None,
+                plugin_workflows: None,
+                session_uuid: None,
+            },
+            ..Default::default()
         },
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
     )
     .await
     .unwrap();
@@ -2180,29 +2030,20 @@ async fn workflow_runs_a_nested_scriptpath_inline_sharing_the_runtime() {
         log('got=' + r.got + ' n=' + r.n);
         return r;
     "#;
-    let outcome = run_workflow_script(
+    let outcome = run_test_workflow(
         parent,
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         spawner.clone(),
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig {
-            session_resolver: None,
-            allow_nested: true,
-            args: None,
-            fs: Some(fs),
-            plugin_workflows: None,
-            session_uuid: None,
+        WorkflowOptions {
+            nested: NestedConfig {
+                session_resolver: None,
+                allow_nested: true,
+                args: None,
+                fs: Some(fs),
+                plugin_workflows: None,
+                session_uuid: None,
+            },
+            ..Default::default()
         },
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
     )
     .await
     .unwrap();
@@ -2239,29 +2080,20 @@ async fn workflow_runs_a_nested_name_from_user_workflows_dir() {
         log('source=' + r.source + ' n=' + r.n);
         return r;
     "#;
-    let outcome = run_workflow_script(
+    let outcome = run_test_workflow(
         parent,
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         spawner.clone(),
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig {
-            session_resolver: None,
-            allow_nested: true,
-            args: None,
-            fs: Some(fs),
-            plugin_workflows: None,
-            session_uuid: None,
+        WorkflowOptions {
+            nested: NestedConfig {
+                session_resolver: None,
+                allow_nested: true,
+                args: None,
+                fs: Some(fs),
+                plugin_workflows: None,
+                session_uuid: None,
+            },
+            ..Default::default()
         },
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
     )
     .await;
 
@@ -2318,29 +2150,20 @@ async fn workflow_runs_a_nested_name_from_plugin_workflow_registry() {
         log('source=' + r.source + ' n=' + r.n);
         return r;
     "#;
-    let outcome = run_workflow_script(
+    let outcome = run_test_workflow(
         parent,
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         spawner.clone(),
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig {
-            session_resolver: None,
-            allow_nested: true,
-            args: None,
-            fs: Some(fs),
-            plugin_workflows: Some(registry),
-            session_uuid: None,
+        WorkflowOptions {
+            nested: NestedConfig {
+                session_resolver: None,
+                allow_nested: true,
+                args: None,
+                fs: Some(fs),
+                plugin_workflows: Some(registry),
+                session_uuid: None,
+            },
+            ..Default::default()
         },
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
     )
     .await
     .unwrap();
@@ -4011,22 +3834,13 @@ async fn telemetry_no_phase_events_without_phase_calls() {
     bus.attach_sink(sink.clone()).await;
 
     let spawner = Arc::new(EchoSpawner::default());
-    run_workflow_script(
+    run_test_workflow(
         "return 'ok';",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        bus.clone(),
-        None,
+        WorkflowOptions {
+            bus: bus.clone(),
+            ..Default::default()
+        },
     )
     .await
     .expect("runs");
@@ -4050,31 +3864,23 @@ async fn telemetry_phase_completed_fires_per_phase_for_named_workflow() {
     bus.attach_sink(sink.clone()).await;
 
     let spawner = Arc::new(EchoSpawner::default());
-    run_workflow_script(
-        "phase('Step 1'); await agent('phase-1'); phase('Step 2'); await agent('phase-2'); return 'done';",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
-        spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        bus.clone(),
-        // Pass a named invocation_mode — oracle §7: only "named" (built-in source)
-        // emits tengu_workflow_phase_completed.
-        Some(PhaseTelemetryCtx {
+    run_test_workflow(
+"phase('Step 1'); await agent('phase-1'); phase('Step 2'); await agent('phase-2'); return 'done';",
+spawner,
+WorkflowOptions {
+bus: bus.clone(),
+// Pass a named invocation_mode — oracle §7: only "named" (built-in source)
+// emits tengu_workflow_phase_completed.
+phase: Some(PhaseTelemetryCtx {
             run_id: "wf_test".to_string(),
             workflow_source: Some("built-in".to_string()),
             script_is_verbatim_builtin: Some(true),
             workflow_name: Some("My Workflow".to_string()),
             invocation_mode: Some("named".to_string()),
         }),
-    )
+..Default::default()
+},
+)
     .await
     .expect("runs");
 
@@ -4121,28 +3927,20 @@ async fn telemetry_phase_completed_includes_phase_only_workflows() {
     let bus = Arc::new(AnalyticsBus::new());
     bus.attach_sink(sink.clone()).await;
 
-    run_workflow_script(
+    run_test_workflow(
         "phase('Empty 1'); log('no agents'); phase('Empty 2'); return 'done';",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         Arc::new(EchoSpawner::default()),
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        bus.clone(),
-        Some(PhaseTelemetryCtx {
-            run_id: "wf_test_phase_only".to_string(),
-            workflow_source: Some("built-in".to_string()),
-            script_is_verbatim_builtin: Some(true),
-            workflow_name: Some("phase-only".to_string()),
-            invocation_mode: Some("named".to_string()),
-        }),
+        WorkflowOptions {
+            bus: bus.clone(),
+            phase: Some(PhaseTelemetryCtx {
+                run_id: "wf_test_phase_only".to_string(),
+                workflow_source: Some("built-in".to_string()),
+                script_is_verbatim_builtin: Some(true),
+                workflow_name: Some("phase-only".to_string()),
+                invocation_mode: Some("named".to_string()),
+            }),
+            ..Default::default()
+        },
     )
     .await
     .expect("runs");
@@ -4178,30 +3976,22 @@ async fn telemetry_phase_completed_suppressed_for_inline_workflow() {
     bus.attach_sink(sink.clone()).await;
 
     let spawner = Arc::new(EchoSpawner::default());
-    run_workflow_script(
+    run_test_workflow(
         "phase('Step 1'); phase('Step 2'); return 'done';",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        bus.clone(),
-        // Inline invocation_mode: oracle §7 suppresses phase_completed for
-        // "inline" (and "scriptPath") — only "named" (built-in source) emits it.
-        Some(PhaseTelemetryCtx {
-            run_id: "wf_test_inline".to_string(),
-            workflow_source: Some("inline".to_string()),
-            script_is_verbatim_builtin: Some(false),
-            workflow_name: None,
-            invocation_mode: Some("inline".to_string()),
-        }),
+        WorkflowOptions {
+            bus: bus.clone(),
+            // Inline invocation_mode: oracle §7 suppresses phase_completed for
+            // "inline" (and "scriptPath") — only "named" (built-in source) emits it.
+            phase: Some(PhaseTelemetryCtx {
+                run_id: "wf_test_inline".to_string(),
+                workflow_source: Some("inline".to_string()),
+                script_is_verbatim_builtin: Some(false),
+                workflow_name: None,
+                invocation_mode: Some("inline".to_string()),
+            }),
+            ..Default::default()
+        },
     )
     .await
     .expect("runs");
@@ -4226,28 +4016,20 @@ async fn telemetry_phase_completed_suppressed_for_script_path_workflow() {
     bus.attach_sink(sink.clone()).await;
 
     let spawner = Arc::new(EchoSpawner::default());
-    run_workflow_script(
+    run_test_workflow(
         "phase('Step A'); return 'done';",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        bus.clone(),
-        Some(PhaseTelemetryCtx {
-            run_id: "wf_test_scriptpath".to_string(),
-            workflow_source: Some("/path/to/workflow.js".to_string()),
-            script_is_verbatim_builtin: Some(false),
-            workflow_name: None,
-            invocation_mode: Some("scriptPath".to_string()),
-        }),
+        WorkflowOptions {
+            bus: bus.clone(),
+            phase: Some(PhaseTelemetryCtx {
+                run_id: "wf_test_scriptpath".to_string(),
+                workflow_source: Some("/path/to/workflow.js".to_string()),
+                script_is_verbatim_builtin: Some(false),
+                workflow_name: None,
+                invocation_mode: Some("scriptPath".to_string()),
+            }),
+            ..Default::default()
+        },
     )
     .await
     .expect("runs");
@@ -4271,25 +4053,17 @@ async fn telemetry_phase_completed_suppressed_when_no_telemetry_ctx() {
     bus.attach_sink(sink.clone()).await;
 
     let spawner = Arc::new(EchoSpawner::default());
-    run_workflow_script(
+    run_test_workflow(
         "phase('Step 1'); return 'done';",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        bus.clone(),
-        // No PhaseTelemetryCtx → is_named_source = false → no phase_completed events.
-        // Note: run_bridge() / test helpers typically pass None here; this test
-        // documents that the gate also protects the None case (no ctx = not named).
-        None,
+        WorkflowOptions {
+            bus: bus.clone(),
+            // No PhaseTelemetryCtx → is_named_source = false → no phase_completed events.
+            // Note: run_bridge() / test helpers typically pass None here; this test
+            // documents that the gate also protects the None case (no ctx = not named).
+            phase: None,
+            ..Default::default()
+        },
     )
     .await
     .expect("runs");
@@ -4315,22 +4089,15 @@ async fn telemetry_budget_cap_fires() {
     // total=100; pool already at 150 this turn (baseline 0) → 150 >= 100.
     let pool = Arc::new(AtomicU64::new(150));
     let spawner = Arc::new(EchoSpawner::default());
-    let _ = run_workflow_script(
+    let _ = run_test_workflow(
         "await agent('a'); return 'done';",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        Some(100),
-        Some(pool),
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        bus.clone(),
-        None,
+        WorkflowOptions {
+            token_budget: Some(100),
+            shared_pool: Some(pool),
+            bus: bus.clone(),
+            ..Default::default()
+        },
     )
     .await; // expected Err
 
@@ -4362,22 +4129,13 @@ async fn telemetry_agent_cap_fires() {
     bus.attach_sink(sink.clone()).await;
 
     let spawner = Arc::new(EchoSpawner::default());
-    let _ = run_workflow_script(
+    let _ = run_test_workflow(
         "for (let i = 0; i < 1001; i++) { await agent('x'); } return 'done';",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        bus.clone(),
-        None,
+        WorkflowOptions {
+            bus: bus.clone(),
+            ..Default::default()
+        },
     )
     .await; // expected Err
 
@@ -4488,37 +4246,40 @@ async fn telemetry_launched_uses_declared_phase_count_and_utf16_script_size() {
 
 // ==== Structured progress event tests (Task 10) ==========================
 
+fn drain_progress(mut rx: mpsc::UnboundedReceiver<String>) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    while let Ok(line) = rx.try_recv() {
+        lines.push(line);
+    }
+    lines
+}
+
+async fn workflow_progress(script: &str) -> Vec<String> {
+    let (tx, rx) = mpsc::unbounded_channel::<String>();
+    let spawner = Arc::new(EchoSpawner::default());
+    run_test_workflow(
+        script,
+        spawner,
+        WorkflowOptions {
+            progress: Some(tx),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("runs");
+
+    drain_progress(rx)
+}
+
 /// A single-agent script emits `start` then `done` workflow_agent events to
 /// the progress spool, with the correct index (0-based), label, state, and
 /// toolUseID format (`workflow_agent_{index}_{suffix}`).
 #[tokio::test]
 async fn workflow_agent_progress_start_and_done_emitted() {
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    let spawner = Arc::new(EchoSpawner::default());
-    run_workflow_script(
+    let lines = workflow_progress(
         "const r = await agent('analyze the code', { label: 'my-label' }); log('r=' + r);",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
-        spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        Some(tx),
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
     )
-    .await
-    .expect("runs");
-
-    let mut lines: Vec<String> = Vec::new();
-    while let Ok(line) = rx.try_recv() {
-        lines.push(line);
-    }
+    .await;
 
     // Must have at least a `start` and a `done` agent event, plus a log.
     let agent_lines: Vec<&str> = lines
@@ -4556,32 +4317,7 @@ async fn workflow_agent_progress_start_and_done_emitted() {
 /// `log()` calls produce bare text lines (workflow_log style).
 #[tokio::test]
 async fn workflow_phase_and_log_progress_format() {
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    let spawner = Arc::new(EchoSpawner::default());
-    run_workflow_script(
-        "phase('Analysis'); log('hello world'); phase('Report');",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
-        spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        Some(tx),
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
-    )
-    .await
-    .expect("runs");
-
-    let mut lines: Vec<String> = Vec::new();
-    while let Ok(line) = rx.try_recv() {
-        lines.push(line);
-    }
+    let lines = workflow_progress("phase('Analysis'); log('hello world'); phase('Report');").await;
 
     // Phase lines render as "[index] === title ===".
     assert!(
@@ -4606,32 +4342,9 @@ async fn workflow_phase_and_log_progress_format() {
 /// Agent index increments monotonically across sequential agent() calls.
 #[tokio::test]
 async fn workflow_agent_index_is_monotonic() {
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    let spawner = Arc::new(EchoSpawner::default());
-    run_workflow_script(
-        "await agent('first'); await agent('second'); await agent('third');",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
-        spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        Some(tx),
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
-    )
-    .await
-    .expect("runs");
-
-    let mut lines: Vec<String> = Vec::new();
-    while let Ok(line) = rx.try_recv() {
-        lines.push(line);
-    }
+    let lines =
+        workflow_progress("await agent('first'); await agent('second'); await agent('third');")
+            .await;
 
     // Collect all start events and verify indices 0, 1, 2.
     let start_events: Vec<serde_json::Value> = lines
@@ -4661,36 +4374,24 @@ async fn workflow_agent_index_is_monotonic() {
 /// earliest agent or phase rows, and the phase indices stay correct.
 #[tokio::test]
 async fn workflow_progress_keeps_earliest_agents_through_log_flood() {
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx, rx) = mpsc::unbounded_channel::<String>();
     let spawner = Arc::new(EchoSpawner::default());
     // Earliest agents FIRST, then a >1000-line log flood (the cc trim
     // trigger), then a second phase with more agents.
-    run_workflow_script(
+    run_test_workflow(
         "phase('Early'); await agent('a0'); await agent('a1'); \
          for (let i = 0; i < 1100; i++) { log('flood ' + i); } \
          phase('Late'); await agent('a2');",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        Some(tx),
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions {
+            progress: Some(tx),
+            ..Default::default()
+        },
     )
     .await
     .expect("runs");
 
-    let mut lines: Vec<String> = Vec::new();
-    while let Ok(line) = rx.try_recv() {
-        lines.push(line);
-    }
+    let lines = drain_progress(rx);
 
     let agent_events: Vec<serde_json::Value> = lines
         .iter()
@@ -4748,32 +4449,7 @@ async fn workflow_progress_keeps_earliest_agents_through_log_flood() {
 /// Agent events include phaseIndex/phaseTitle when agent() is dispatched during a phase.
 #[tokio::test]
 async fn workflow_agent_carries_phase_context() {
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    let spawner = Arc::new(EchoSpawner::default());
-    run_workflow_script(
-        "phase('MyPhase'); await agent('task1');",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
-        spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        Some(tx),
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
-    )
-    .await
-    .expect("runs");
-
-    let mut lines: Vec<String> = Vec::new();
-    while let Ok(line) = rx.try_recv() {
-        lines.push(line);
-    }
+    let lines = workflow_progress("phase('MyPhase'); await agent('task1');").await;
 
     let start_event = lines
         .iter()
@@ -4819,7 +4495,7 @@ async fn workflow_agent_cached_event_on_journal_replay() {
         .to_string();
 
     // Run 2: resume — agent replays from journal, should see `cached` event.
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx, rx) = mpsc::unbounded_channel::<String>();
     let journal_path = dir.path().join(format!("workflow-{run_id}.json"));
     let journal_content = fs
         .read_file(journal_path.to_str().unwrap(), None, None)
@@ -4830,30 +4506,19 @@ async fn workflow_agent_cached_event_on_journal_replay() {
         serde_json::from_str(&journal_content).expect("journal JSON");
     let journal = Arc::new(std::sync::Mutex::new(cache));
 
-    run_workflow_script(
+    run_test_workflow(
         script,
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         Arc::new(EchoSpawner::default()),
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        Some(tx),
-        Some(journal),
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions {
+            progress: Some(tx),
+            journal: Some(journal),
+            ..Default::default()
+        },
     )
     .await
     .expect("resume runs");
 
-    let mut lines: Vec<String> = Vec::new();
-    while let Ok(line) = rx.try_recv() {
-        lines.push(line);
-    }
+    let lines = drain_progress(rx);
 
     let cached_event = lines
         .iter()
@@ -4876,35 +4541,23 @@ async fn workflow_agent_cached_event_on_journal_replay() {
 /// A failed agent emits an `error` workflow_agent event.
 #[tokio::test]
 async fn workflow_agent_error_event_on_failure() {
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx, rx) = mpsc::unbounded_channel::<String>();
     let spawner = Arc::new(EchoSpawner {
         fail: true,
         ..Default::default()
     });
-    run_workflow_script(
+    run_test_workflow(
         "const r = await agent('task'); log('r=' + r);",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         spawner,
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        Some(tx),
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions {
+            progress: Some(tx),
+            ..Default::default()
+        },
     )
     .await
     .expect("runs (failed agent is not a script error)");
 
-    let mut lines: Vec<String> = Vec::new();
-    while let Ok(line) = rx.try_recv() {
-        lines.push(line);
-    }
+    let lines = drain_progress(rx);
 
     let error_event = lines
         .iter()
@@ -4927,25 +4580,13 @@ async fn workflow_agent_error_event_on_failure() {
 /// a failed agent reject with its original reason.
 #[tokio::test]
 async fn workflow_agent_throw_on_error_preserves_failure_reason() {
-    let err = run_workflow_script(
+    let err = run_test_workflow(
         "await agent('task', { throwOnError: true });",
-        DEFAULT_WORKFLOW_SUBAGENT,
-        "",
         Arc::new(EchoSpawner {
             fail: true,
             ..Default::default()
         }),
-        Arc::new(MockInvoker),
-        Arc::new(MockBudget),
-        None,
-        None,
-        None,
-        None,
-        0,
-        NestedConfig::default(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        Arc::new(AnalyticsBus::new()),
-        None,
+        WorkflowOptions::default(),
     )
     .await
     .expect_err("throwOnError must reject the agent promise");

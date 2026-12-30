@@ -22,53 +22,20 @@
 //! `runtime/src/desktop/mod.rs`), so this test drives the exact production
 //! entry point rather than the private helper.
 
-use async_trait::async_trait;
+#[path = "common/unused_host.rs"]
+mod unused_host;
+use unused_host::{UnusedHttp, UnusedRuntime};
+
 use hooks::registry::HookRegistry;
 use hooks::HookExecutorImpl;
-use lingxi_core::host::{HttpError, HttpTransport, RuntimeError, RuntimeSpawner};
-use lingxi_core::types::{HttpRequest, HttpResponse};
 use orchestrator::test_support::{MockApiClient, MockOutputStream, NoOpPermissionGate};
 use orchestrator::{ConversationOrchestrator, MemoryFile, OrchestratorConfig};
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 use tempfile::TempDir;
 use tokio::sync::RwLock;
 use tool_api::read_file_state::{ReadFileEntry, ReadFileStateMap};
 use tool_api::registry::ToolRegistry;
-
-struct UnusedHttp;
-#[async_trait]
-impl HttpTransport for UnusedHttp {
-    async fn request(&self, _req: HttpRequest) -> Result<HttpResponse, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-    async fn stream_sse(
-        &self,
-        _req: HttpRequest,
-    ) -> Result<lingxi_core::host::http::SseStream, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-}
-struct UnusedRuntime;
-#[async_trait]
-impl RuntimeSpawner for UnusedRuntime {
-    async fn spawn(
-        &self,
-        _name: &str,
-        _task: Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-    ) -> Result<lingxi_core::host::BackgroundTaskHandle, RuntimeError> {
-        Err(RuntimeError::Internal("unused".into()))
-    }
-    async fn sleep(&self, _d: Duration) {}
-    async fn cancel(
-        &self,
-        _h: &lingxi_core::host::BackgroundTaskHandle,
-    ) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-}
 
 /// Load the real memory hierarchy for `cwd` with the Managed tier pointed at an
 /// empty directory, so the fixture sees exactly the files this test wrote.

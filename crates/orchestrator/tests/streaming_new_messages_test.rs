@@ -13,6 +13,10 @@
 //! loops drain — there is no separate streaming consumption path in TS, so the
 //! Rust streaming driver must append identically to the batched one.
 
+#[path = "common/unused_host.rs"]
+mod unused_host;
+use unused_host::{UnusedHttp, UnusedRuntime};
+
 use async_trait::async_trait;
 use hooks::definition::{HookDefinition, HookExecutor as DefHookExecutor, HookSource};
 use hooks::events::{HookEvent, HookEventType};
@@ -20,10 +24,7 @@ use hooks::executor::BuiltinHookHandler;
 use hooks::registry::{HookContext, HookRegistry};
 use hooks::response::{HookOutcome, HookResponse, HookResult};
 use hooks::HookExecutorImpl;
-use lingxi_core::host::{HttpError, HttpTransport, RuntimeError, RuntimeSpawner};
-use lingxi_core::types::{
-    ContentBlock, ConversationMessage, HookId, HttpRequest, HttpResponse, MessageId, ToolUseId,
-};
+use lingxi_core::types::{ContentBlock, ConversationMessage, HookId, MessageId, ToolUseId};
 use orchestrator::test_support::{
     content_block_start_text, content_block_start_tool_use, content_block_stop, input_json_delta,
     message_delta_stop, message_start, message_stop, noop_hook_executor, text_delta, MockApiClient,
@@ -34,9 +35,7 @@ use permission::result::PermissionMetadata;
 use permission::{PermissionDecisionReason, PermissionResult};
 use serde_json::json;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::RwLock;
 use tool_api::progress::ToolProgressSender;
 use tool_api::registry::ToolRegistry;
@@ -44,39 +43,6 @@ use tool_api::tool_trait::{
     DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
     ValidationError,
 };
-
-// ---- unused HTTP / Runtime stubs (Builtin hooks never touch them) ----
-struct UnusedHttp;
-#[async_trait]
-impl HttpTransport for UnusedHttp {
-    async fn request(&self, _req: HttpRequest) -> Result<HttpResponse, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-    async fn stream_sse(
-        &self,
-        _req: HttpRequest,
-    ) -> Result<lingxi_core::host::http::SseStream, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-}
-struct UnusedRuntime;
-#[async_trait]
-impl RuntimeSpawner for UnusedRuntime {
-    async fn spawn(
-        &self,
-        _name: &str,
-        _task: Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-    ) -> Result<lingxi_core::host::BackgroundTaskHandle, RuntimeError> {
-        Err(RuntimeError::Internal("unused".into()))
-    }
-    async fn sleep(&self, _d: Duration) {}
-    async fn cancel(
-        &self,
-        _h: &lingxi_core::host::BackgroundTaskHandle,
-    ) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-}
 
 /// A `PreToolUse` builtin hook that returns `additionalContext` (the model-facing
 /// channel), which the turn loop surfaces as a standalone meta user message
@@ -131,113 +97,20 @@ fn context_pre_hook_executor() -> Arc<HookExecutorImpl> {
     Arc::new(exec)
 }
 
-/// A tool whose success result carries an extra conversation message in
-/// `new_messages` (the Skill-tool shape). The text `"EXPANDED-SKILL-PROMPT"`
-/// matches the batched-path test fixture so the two stay in lock-step.
-struct InjectingTool;
-
-#[async_trait]
-impl Tool for InjectingTool {
-    fn name(&self) -> &str {
-        "Inject"
-    }
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<serde_json::Value> =
-            once_cell::sync::Lazy::new(|| json!({ "type": "object", "properties": {} }));
-        static SCHEMA_SOURCE: once_cell::sync::Lazy<
-            lingxi_core::types::utf16_json::Utf16JsonProjection,
-        > = once_cell::sync::Lazy::new(|| tool_api::tool_trait::generated_builtin_schema(&SCHEMA));
-        &SCHEMA_SOURCE
-    }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024 * 1024
-    }
-    fn is_concurrency_safe(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) -> bool {
-        true
-    }
-    fn is_read_only(&self, _input: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    async fn validate_input(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &tool_api::context::ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
-    async fn check_permissions(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &tool_api::context::ToolUseContext,
-    ) -> PermissionResult {
-        PermissionResult::Allow {
-            reason: PermissionDecisionReason::Other {
-                reason: "test".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: PermissionMetadata::default(),
-        }
-    }
-    async fn description(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _opts: &DescriptionOptions,
-    ) -> String {
-        "inject".into()
-    }
-    async fn prompt(
-        &self,
-        _opts: &PromptOptions,
-    ) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
-        String::new().into()
-    }
-    async fn call(
-        &self,
-        _input: lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: tool_api::context::ToolUseContext,
-        _tx: ToolProgressSender,
-    ) -> Result<ToolCallResult, ToolError> {
-        Ok(ToolCallResult {
-            data: tool_api::tool_trait::generated_builtin_result(&json!({
-                "content": "TOOL-RESULT",
-                "model_content": "Launching skill: demo",
-            })),
-            model_content: None,
-            new_messages: vec![ConversationMessage::user(
-                MessageId::new(),
-                "EXPANDED-SKILL-PROMPT".into(),
-            )],
-            context_modifier: None,
-            is_error: false,
-            subagent_hooks_fired: false,
-            mcp_meta: None,
-        })
-    }
+enum MessageTool {
+    /// Replay the expanded skill prompt immediately after its tool result.
+    Inject,
+    /// Normal tools leave history unchanged beyond their own result.
+    Plain,
 }
 
-/// A tool whose success result carries NO `new_messages` — the common case for
-/// every non-skill tool. The streaming driver must leave history untouched
-/// beyond the assistant + `tool_result` messages, byte-identical to before.
-struct PlainTool;
-
 #[async_trait]
-impl Tool for PlainTool {
+impl Tool for MessageTool {
     fn name(&self) -> &str {
-        "Plain"
+        match self {
+            Self::Inject => "Inject",
+            Self::Plain => "Plain",
+        }
     }
     fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
         static SCHEMA: once_cell::sync::Lazy<serde_json::Value> =
@@ -295,7 +168,10 @@ impl Tool for PlainTool {
         _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         _opts: &DescriptionOptions,
     ) -> String {
-        "plain".into()
+        match self {
+            Self::Inject => "inject".into(),
+            Self::Plain => "plain".into(),
+        }
     }
     async fn prompt(
         &self,
@@ -309,17 +185,26 @@ impl Tool for PlainTool {
         _ctx: tool_api::context::ToolUseContext,
         _tx: ToolProgressSender,
     ) -> Result<ToolCallResult, ToolError> {
-        Ok(ToolCallResult {
-            data: tool_api::tool_trait::generated_builtin_result(
-                &json!({ "content": "TOOL-RESULT", "model_content": "ok" }),
-            ),
-            model_content: None,
-            new_messages: vec![],
-            context_modifier: None,
-            is_error: false,
-            subagent_hooks_fired: false,
-            mcp_meta: None,
-        })
+        let mut result = match self {
+            Self::Inject => {
+                ToolCallResult::from_data(tool_api::tool_trait::generated_builtin_result(&json!({
+                    "content": "TOOL-RESULT",
+                    "model_content": "Launching skill: demo",
+                })))
+            }
+            Self::Plain => {
+                ToolCallResult::from_data(tool_api::tool_trait::generated_builtin_result(
+                    &json!({ "content": "TOOL-RESULT", "model_content": "ok" }),
+                ))
+            }
+        };
+        if matches!(self, Self::Inject) {
+            result.new_messages.push(ConversationMessage::user(
+                MessageId::new(),
+                "EXPANDED-SKILL-PROMPT".into(),
+            ));
+        }
+        Ok(result)
     }
 }
 
@@ -399,7 +284,7 @@ fn text_block_matches(block: &ContentBlock, expected: &str) -> bool {
 async fn streaming_replays_tool_injected_new_messages_into_history() {
     let tu = ToolUseId::new();
     let api = two_turns(tu.clone(), "Inject");
-    let orch = streaming_orch(registry_with(Arc::new(InjectingTool)), api);
+    let orch = streaming_orch(registry_with(Arc::new(MessageTool::Inject)), api);
 
     let outcome = orch.run_turn_streaming("go").await.expect("streaming turn");
     assert!(
@@ -481,7 +366,7 @@ async fn streaming_replays_tool_injected_new_messages_into_history() {
 async fn streaming_tool_without_new_messages_leaves_history_unchanged() {
     let tu = ToolUseId::new();
     let api = two_turns(tu, "Plain");
-    let orch = streaming_orch(registry_with(Arc::new(PlainTool)), api);
+    let orch = streaming_orch(registry_with(Arc::new(MessageTool::Plain)), api);
 
     let outcome = orch.run_turn_streaming("go").await.expect("streaming turn");
     assert!(
@@ -568,7 +453,7 @@ async fn streaming_pre_tool_additional_context_is_a_separate_message_after_tool_
     // The `Plain` tool returns NO new_messages, so the ONLY injected message is
     // the PreToolUse additionalContext reminder.
     let orch = streaming_orch_with_hooks(
-        registry_with(Arc::new(PlainTool)),
+        registry_with(Arc::new(MessageTool::Plain)),
         api,
         context_pre_hook_executor(),
     );

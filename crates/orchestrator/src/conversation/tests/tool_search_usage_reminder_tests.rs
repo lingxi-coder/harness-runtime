@@ -1,124 +1,18 @@
-use super::*;
-use crate::test_support::{
-    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
+use super::reminder_fixture::{
+    deferred_tool, registry_with, reminder_orchestrator, ReminderCoordinatorMode,
 };
-use crate::ConversationOrchestrator;
-use crate::OrchestratorConfig;
+use crate::{ConversationOrchestrator, OrchestratorConfig};
 use lingxi_core::types::MessageId;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
-use tool_api::context::ToolUseContext;
-use tool_api::progress::ToolProgressSender;
 use tool_api::registry::ToolRegistry;
-use tool_api::tool_trait::{
-    DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
-    ValidationError,
-};
 
 static ENV_LOCK: StdMutex<()> = StdMutex::new(());
 
-struct DeferTool {
-    name: &'static str,
-    defer: bool,
-}
-#[async_trait]
-impl Tool for DeferTool {
-    fn name(&self) -> &str {
-        self.name
-    }
-    fn should_defer(&self) -> bool {
-        self.defer
-    }
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<lingxi_core::types::utf16_json::Utf16JsonProjection> =
-            once_cell::sync::Lazy::new(|| {
-                tool_api::tool_trait::generated_builtin_result(
-                    &serde_json::json!({ "type": "object", "properties": {} }),
-                )
-            });
-        &SCHEMA
-    }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) -> bool {
-        true
-    }
-    fn is_read_only(&self, _input: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    async fn validate_input(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
-    async fn check_permissions(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &ToolUseContext,
-    ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other { reason: "t".into() },
-            updated_input: None,
-            update_destination: None,
-            metadata: permission::result::PermissionMetadata::default(),
-        }
-    }
-    async fn description(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _opts: &DescriptionOptions,
-    ) -> String {
-        String::new()
-    }
-    async fn prompt(
-        &self,
-        _opts: &PromptOptions,
-    ) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
-        String::new().into()
-    }
-    async fn call(
-        &self,
-        _input: lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: ToolUseContext,
-        _tx: ToolProgressSender,
-    ) -> Result<ToolCallResult, ToolError> {
-        Ok(ToolCallResult {
-            data: tool_api::tool_trait::generated_builtin_result(&serde_json::json!({})),
-            model_content: None,
-            new_messages: vec![],
-            context_modifier: None,
-            is_error: false,
-            mcp_meta: None,
-            subagent_hooks_fired: false,
-        })
-    }
-}
-
 fn registry(deferral_enabled: bool) -> ToolRegistry {
-    let mut reg = ToolRegistry::new();
-    reg.register_builtin(Arc::new(DeferTool {
-        name: "ToolSearch",
-        defer: false,
-    }));
+    let mut reg = registry_with(&["ToolSearch"]);
     for name in ["Zeta", "Alpha"] {
-        reg.register_builtin(Arc::new(DeferTool { name, defer: true }));
+        reg.register_builtin(deferred_tool(name));
     }
     if deferral_enabled {
         reg.set_deferral(Arc::new(tool_api::defer::DeferralState::new(
@@ -131,14 +25,9 @@ fn registry(deferral_enabled: bool) -> ToolRegistry {
 }
 
 async fn orch(reg: ToolRegistry, assistant_turns: usize) -> ConversationOrchestrator {
-    let orch = ConversationOrchestrator::new(
+    let orch = reminder_orchestrator(
         OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(reg),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::with_files(vec![])),
+        reg,
         PathBuf::from("/work/repo"),
     );
     {
@@ -177,9 +66,7 @@ async fn the_gate_is_off_by_default() {
 async fn with_the_gate_on_it_lists_the_undiscovered_tools_sorted() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_var("LINGXI_TOOL_SEARCH_REMINDER", "1");
-    let mode = Arc::new(ReminderCoordinatorMode(std::sync::atomic::AtomicBool::new(
-        true,
-    )));
+    let mode = ReminderCoordinatorMode::enabled();
     let orch = orch(registry(true), 40)
         .await
         .with_coordinator_mode(mode.clone())
@@ -189,7 +76,7 @@ async fn with_the_gate_on_it_lists_the_undiscovered_tools_sorted() {
         .tool_search_usage_reminder_message(false)
         .await
         .is_none());
-    mode.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    mode.disable();
     let msg = orch.tool_search_usage_reminder_message(false).await;
     std::env::remove_var("LINGXI_TOOL_SEARCH_REMINDER");
     let text = msg.expect("40 turns > everyNTurns=15").text_content();
@@ -225,12 +112,4 @@ async fn it_never_fires_alongside_a_todo_reminder_or_with_deferral_off() {
     assert!(a.is_none(), "task_reminder_same_turn");
     assert!(b.is_none(), "mode_not_tst");
     assert!(c.is_none(), "turnsSinceLastToolSearch < everyNTurns");
-}
-
-struct ReminderCoordinatorMode(std::sync::atomic::AtomicBool);
-
-impl lingxi_core::host::coordinator_mode::CoordinatorModeHandle for ReminderCoordinatorMode {
-    fn is_enabled(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::SeqCst)
-    }
 }

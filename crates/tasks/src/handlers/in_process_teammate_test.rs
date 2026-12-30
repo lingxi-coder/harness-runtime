@@ -446,19 +446,9 @@ fn make_handler_with_sink(
     InProcessTeammateHandler,
     Arc<RecordingSink>,
 ) {
-    let dir = tempfile::tempdir().unwrap();
-    let fs: Arc<dyn FileSystem> = Arc::new(InMemoryFs::new());
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let output = Arc::new(TaskOutputManager::new(
-        PathBuf::from(dir.path()),
-        fs.clone(),
-    ));
-    let pool = Arc::new(StateMachinePool::new(
-        runtime.clone() as Arc<dyn RuntimeSpawner>,
-        8,
-    ));
+    let (dir, fs, runtime, handler) = make_handler(api);
     let sink = Arc::new(RecordingSink::default());
-    let handler = InProcessTeammateHandler::new(pool, output, api).with_status_sink(sink.clone());
+    let handler = handler.with_status_sink(sink.clone());
     (dir, fs, runtime, handler, sink)
 }
 
@@ -478,6 +468,29 @@ async fn await_terminal(sink: &Arc<RecordingSink>) -> Option<TaskStatus> {
         }
         tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     }
+}
+
+async fn spawn_buddy(
+    handler: &InProcessTeammateHandler,
+    context: TaskContext,
+    agent_id: lingxi_core::types::AgentId,
+    team: &str,
+    description: &str,
+) -> TaskHandle {
+    handler
+        .spawn(
+            TaskSpawnInput::InProcessTeammate {
+                spawn_request: None,
+                inheritance: None,
+                agent_id,
+                name: "buddy".into(),
+                team_name: team.into(),
+                description: description.into(),
+            },
+            context,
+        )
+        .await
+        .unwrap()
 }
 
 fn ctx(fs: Arc<dyn FileSystem>, runtime: Arc<MockRuntimeSpawner>) -> TaskContext {
@@ -2224,20 +2237,14 @@ async fn explicit_activation_prevents_provider_and_status_work_before_commit() {
     let (dir, fs, rt, handler, sink) = make_handler_with_sink(api);
     sink.require_activation();
     let c = ctx(fs.clone(), rt);
-    let mut handle = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                spawn_request: None,
-                inheritance: None,
-                agent_id: lingxi_core::types::AgentId::new(),
-                name: "buddy".into(),
-                team_name: String::new(),
-                description: "work".into(),
-            },
-            c.clone(),
-        )
-        .await
-        .unwrap();
+    let mut handle = spawn_buddy(
+        &handler,
+        c.clone(),
+        lingxi_core::types::AgentId::new(),
+        "",
+        "work",
+    )
+    .await;
 
     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     assert_eq!(api_handle.call_count(), 0, "provider must wait for commit");
@@ -2267,20 +2274,7 @@ async fn spawn_send_message_then_kill_lifecycle() {
     let c = ctx(fs.clone(), rt.clone());
     let agent_id = lingxi_core::types::AgentId::new();
 
-    let h = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                spawn_request: None,
-                inheritance: None,
-                agent_id,
-                name: "buddy".into(),
-                team_name: "alpha".into(),
-                description: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            },
-            c.clone(),
-        )
-        .await
-        .unwrap();
+    let h = spawn_buddy(&handler, c.clone(), agent_id, "alpha", "").await;
     assert!(h.task_id.starts_with('t'), "teammate ids prefix 't'");
     assert!(h.cleanup.is_some(), "cleanup hook present");
     assert_eq!(
@@ -2393,20 +2387,7 @@ async fn failed_turn_set_spools_failed_and_reports_terminal() {
     let c = ctx(fs.clone(), rt.clone());
 
     let agent_id = lingxi_core::types::AgentId::new();
-    let h = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                spawn_request: None,
-                inheritance: None,
-                agent_id,
-                name: "buddy".into(),
-                team_name: "alpha".into(),
-                description: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            },
-            c,
-        )
-        .await
-        .unwrap();
+    let h = spawn_buddy(&handler, c, agent_id, "alpha", "").await;
 
     let spool = dir.path().join(format!("{}.output", h.task_id));
     let spool_str = spool.to_str().unwrap().to_string();
@@ -2449,20 +2430,7 @@ async fn failed_turn_set_reports_error_reason_through_set_failed() {
     let (_dir, fs, rt, handler, sink) = make_handler_with_sink(api);
     let c = ctx(fs.clone(), rt.clone());
 
-    let h = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                spawn_request: None,
-                inheritance: None,
-                agent_id: lingxi_core::types::AgentId::new(),
-                name: "buddy".into(),
-                team_name: "alpha".into(),
-                description: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            },
-            c,
-        )
-        .await
-        .unwrap();
+    let h = spawn_buddy(&handler, c, lingxi_core::types::AgentId::new(), "alpha", "").await;
 
     assert_eq!(await_terminal(&sink).await, Some(TaskStatus::Failed));
     let failures = sink.failures();
@@ -2483,20 +2451,14 @@ async fn send_message_after_runner_terminated_is_not_found() {
     let (dir, fs, rt, handler) = make_handler(api);
     let c = ctx(fs.clone(), rt.clone());
 
-    let h = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                spawn_request: None,
-                inheritance: None,
-                agent_id: lingxi_core::types::AgentId::new(),
-                name: "buddy".into(),
-                team_name: "alpha".into(),
-                description: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            },
-            c.clone(),
-        )
-        .await
-        .unwrap();
+    let h = spawn_buddy(
+        &handler,
+        c.clone(),
+        lingxi_core::types::AgentId::new(),
+        "alpha",
+        "",
+    )
+    .await;
 
     // Let turn-set 1 land so the runner is parked and reachable.
     let spool = dir.path().join(format!("{}.output", h.task_id));
@@ -2554,20 +2516,10 @@ fn make_handler_with_idle_firer(
     InProcessTeammateHandler,
     Arc<RecordingIdleFirer>,
 ) {
-    let dir = tempfile::tempdir().unwrap();
-    let fs: Arc<dyn FileSystem> = Arc::new(InMemoryFs::new());
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let output = Arc::new(TaskOutputManager::new(
-        PathBuf::from(dir.path()),
-        fs.clone(),
-    ));
-    let pool = Arc::new(StateMachinePool::new(
-        runtime.clone() as Arc<dyn RuntimeSpawner>,
-        8,
-    ));
+    let (dir, fs, runtime, handler) = make_handler(api);
     let firer = Arc::new(RecordingIdleFirer::default());
-    let handler = InProcessTeammateHandler::new(pool, output, api)
-        .with_teammate_idle_firer(firer.clone() as Arc<dyn hooks::TeammateIdleFirer>);
+    let handler =
+        handler.with_teammate_idle_firer(firer.clone() as Arc<dyn hooks::TeammateIdleFirer>);
     (dir, fs, runtime, handler, firer)
 }
 
@@ -2655,20 +2607,14 @@ async fn no_idle_firer_is_a_noop() {
     let (dir, fs, rt, handler) = make_handler(api);
     let c = ctx(fs.clone(), rt.clone());
 
-    let h = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                spawn_request: None,
-                inheritance: None,
-                agent_id: lingxi_core::types::AgentId::new(),
-                name: "buddy".into(),
-                team_name: "alpha".into(),
-                description: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            },
-            c.clone(),
-        )
-        .await
-        .unwrap();
+    let h = spawn_buddy(
+        &handler,
+        c.clone(),
+        lingxi_core::types::AgentId::new(),
+        "alpha",
+        "",
+    )
+    .await;
 
     // The turn-set completes and parks exactly as before — no firer, no
     // panic, no behavioral change.
@@ -2725,20 +2671,14 @@ async fn blocking_idle_hook_feedback_drives_one_follow_up_turn() {
         ..Default::default()
     });
     let c = ctx(fs.clone(), rt);
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                spawn_request: None,
-                inheritance: None,
-                agent_id: lingxi_core::types::AgentId::new(),
-                name: "buddy".into(),
-                team_name: String::new(),
-                description: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            },
-            c.clone(),
-        )
-        .await
-        .unwrap();
+    let handle = spawn_buddy(
+        &handler,
+        c.clone(),
+        lingxi_core::types::AgentId::new(),
+        "",
+        "",
+    )
+    .await;
     let spool = dir.path().join(format!("{}.output", handle.task_id));
     let body = await_spool(&fs, spool.to_str().unwrap(), |body| {
         body.contains("answer two")
@@ -2776,20 +2716,14 @@ async fn idle_hook_prevent_continuation_terminates_the_teammate() {
         .with_status_sink(sink.clone())
         .with_teammate_idle_firer(firer);
     let c = ctx(fs, runtime);
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                spawn_request: None,
-                inheritance: None,
-                agent_id: lingxi_core::types::AgentId::new(),
-                name: "buddy".into(),
-                team_name: String::new(),
-                description: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            },
-            c.clone(),
-        )
-        .await
-        .unwrap();
+    let handle = spawn_buddy(
+        &handler,
+        c.clone(),
+        lingxi_core::types::AgentId::new(),
+        "",
+        "",
+    )
+    .await;
 
     assert_eq!(await_terminal(&sink).await, Some(TaskStatus::Completed));
     await_entry_removed(&handler, &handle.task_id).await;
@@ -2824,20 +2758,7 @@ async fn hook_follow_up_injection_failure_cleans_status_entry_and_pool_slot() {
     .with_status_sink(sink.clone())
     .with_teammate_idle_firer(firer.clone());
     let agent_id = lingxi_core::types::AgentId::new();
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                spawn_request: None,
-                inheritance: None,
-                agent_id,
-                name: "buddy".into(),
-                team_name: String::new(),
-                description: "work".into(),
-            },
-            ctx(fs, runtime),
-        )
-        .await
-        .unwrap();
+    let handle = spawn_buddy(&handler, ctx(fs, runtime), agent_id, "", "work").await;
 
     tokio::time::timeout(std::time::Duration::from_secs(2), firer.started.acquire())
         .await
@@ -2891,20 +2812,14 @@ async fn explicit_kill_during_idle_hook_is_not_overwritten_by_late_feedback() {
             .with_status_sink(sink.clone())
             .with_teammate_idle_firer(firer.clone());
     let c = ctx(fs, runtime);
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                spawn_request: None,
-                inheritance: None,
-                agent_id: lingxi_core::types::AgentId::new(),
-                name: "buddy".into(),
-                team_name: String::new(),
-                description: "work".into(),
-            },
-            c.clone(),
-        )
-        .await
-        .unwrap();
+    let handle = spawn_buddy(
+        &handler,
+        c.clone(),
+        lingxi_core::types::AgentId::new(),
+        "",
+        "work",
+    )
+    .await;
 
     tokio::time::timeout(std::time::Duration::from_secs(2), firer.started.acquire())
         .await
@@ -2940,20 +2855,14 @@ async fn message_received_while_busy_waits_for_the_idle_poll() {
     ));
     let handler = InProcessTeammateHandler::new(pool, output, api.clone());
     let c = ctx(fs, runtime);
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                spawn_request: None,
-                inheritance: None,
-                agent_id: lingxi_core::types::AgentId::new(),
-                name: "buddy".into(),
-                team_name: String::new(),
-                description: "initial".into(),
-            },
-            c.clone(),
-        )
-        .await
-        .unwrap();
+    let handle = spawn_buddy(
+        &handler,
+        c.clone(),
+        lingxi_core::types::AgentId::new(),
+        "",
+        "initial",
+    )
+    .await;
 
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
@@ -3286,20 +3195,14 @@ async fn spawn_auto_claims_next_available_task() {
     let api = ScriptedApiClient::new(vec!["answer one"]);
     let (_d, fs, rt, handler) = make_handler(api);
     let c = ctx(fs, rt);
-    let h = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                spawn_request: None,
-                inheritance: None,
-                agent_id: lingxi_core::types::AgentId::new(),
-                name: "buddy".into(),
-                team_name: team.into(),
-                description: "seeded description".into(),
-            },
-            c.clone(),
-        )
-        .await
-        .unwrap();
+    let h = spawn_buddy(
+        &handler,
+        c.clone(),
+        lingxi_core::types::AgentId::new(),
+        team,
+        "seeded description",
+    )
+    .await;
 
     // Activation starts the worker, which claims before its first provider
     // request. Wait for that externally observable side effect rather than
@@ -3341,20 +3244,14 @@ async fn pool_allocation_failure_rolls_back_startup_claim() {
     let handler =
         InProcessTeammateHandler::new(pool, output, ScriptedApiClient::new(vec!["unused"]))
             .with_status_sink(sink.clone());
-    let mut handle = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                spawn_request: None,
-                inheritance: None,
-                agent_id: lingxi_core::types::AgentId::new(),
-                name: "buddy".into(),
-                team_name: team.into(),
-                description: "work".into(),
-            },
-            ctx(fs, runtime),
-        )
-        .await
-        .unwrap();
+    let mut handle = spawn_buddy(
+        &handler,
+        ctx(fs, runtime),
+        lingxi_core::types::AgentId::new(),
+        team,
+        "work",
+    )
+    .await;
 
     handle.activate();
     // Startup rollback includes real asynchronous task-store I/O. A fixed
@@ -3398,20 +3295,14 @@ async fn spawn_auto_claims_next_available_task_from_injected_config_home() {
     let (_d, fs, rt, handler) = make_handler(api);
     let handler = handler.with_config_home(config_home.clone());
     let c = ctx(fs, rt);
-    let h = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                spawn_request: None,
-                inheritance: None,
-                agent_id: lingxi_core::types::AgentId::new(),
-                name: "buddy".into(),
-                team_name: team.into(),
-                description: "seeded description".into(),
-            },
-            c.clone(),
-        )
-        .await
-        .unwrap();
+    let h = spawn_buddy(
+        &handler,
+        c.clone(),
+        lingxi_core::types::AgentId::new(),
+        team,
+        "seeded description",
+    )
+    .await;
 
     let t = await_claim(&store, &tid, "buddy").await;
     assert_eq!(
@@ -3444,20 +3335,14 @@ async fn idle_poll_claims_late_task_and_drives_next_turn_set() {
     let api_handle = api.clone();
     let (dir, fs, rt, handler) = make_handler(api);
     let c = ctx(fs.clone(), rt);
-    let h = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                spawn_request: None,
-                inheritance: None,
-                agent_id: lingxi_core::types::AgentId::new(),
-                name: "buddy".into(),
-                team_name: team.into(),
-                description: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            },
-            c.clone(),
-        )
-        .await
-        .unwrap();
+    let h = spawn_buddy(
+        &handler,
+        c.clone(),
+        lingxi_core::types::AgentId::new(),
+        team,
+        "",
+    )
+    .await;
     let spool = dir.path().join(format!("{}.output", h.task_id));
     let spool_str = spool.to_str().unwrap().to_string();
 
@@ -3507,20 +3392,14 @@ async fn killed_teammate_stops_claiming() {
     let api = ScriptedApiClient::new(vec!["answer one"]);
     let (dir, fs, rt, handler) = make_handler(api);
     let c = ctx(fs.clone(), rt);
-    let h = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                spawn_request: None,
-                inheritance: None,
-                agent_id: lingxi_core::types::AgentId::new(),
-                name: "buddy".into(),
-                team_name: team.into(),
-                description: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-            },
-            c.clone(),
-        )
-        .await
-        .unwrap();
+    let h = spawn_buddy(
+        &handler,
+        c.clone(),
+        lingxi_core::types::AgentId::new(),
+        team,
+        "",
+    )
+    .await;
     let spool = dir.path().join(format!("{}.output", h.task_id));
     let spool_str = spool.to_str().unwrap().to_string();
     let _ = await_spool(&fs, &spool_str, |b| b.contains("answer one")).await;
@@ -3926,6 +3805,31 @@ async fn assigned_teammate_color_reaches_actual_agent_context() {
     assert_eq!(context.agent_spawn_provenance, provenance);
 }
 
+async fn spawn_planner(
+    handler: &InProcessTeammateHandler,
+    agent_id: lingxi_core::types::AgentId,
+    context: TaskContext,
+) -> TaskHandle {
+    handler
+        .spawn(
+            TaskSpawnInput::InProcessTeammate {
+                agent_id,
+                name: "planner".into(),
+                team_name: "team".into(),
+                description: "make a plan".into(),
+                inheritance: None,
+                spawn_request: Some(lingxi_core::host::SubagentSpawnRequest {
+                    parent_native_query_depth: None,
+                    mode: Some("plan".into()),
+                    ..Default::default()
+                }),
+            },
+            context,
+        )
+        .await
+        .unwrap()
+}
+
 struct PlanReviewTransport {
     requests: StdMutex<Vec<lingxi_core::types::utf16_json::Utf16JsonProjection>>,
     modes: StdMutex<Vec<String>>,
@@ -4244,24 +4148,7 @@ async fn typed_plan_verdict_waits_for_idle_then_resumes_with_approval_prose() {
         .with_plan_approval_mailbox(transport);
     let agent_id = lingxi_core::types::AgentId::new();
     let context = ctx(fs.clone(), rt);
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                agent_id,
-                name: "planner".into(),
-                team_name: "team".into(),
-                description: "make a plan".into(),
-                inheritance: None,
-                spawn_request: Some(lingxi_core::host::SubagentSpawnRequest {
-                    parent_native_query_depth: None,
-                    mode: Some("plan".into()),
-                    ..Default::default()
-                }),
-            },
-            context.clone(),
-        )
-        .await
-        .unwrap();
+    let handle = spawn_planner(&handler, agent_id, context.clone()).await;
     api.first_started.acquire().await.unwrap().forget();
     let requester = lingxi_core::host::teammate_plan::requester(&agent_id).unwrap();
     let submitted = requester
@@ -4332,24 +4219,7 @@ async fn teammate_plan_file_comes_from_the_published_identity() {
         ));
     let agent_id = lingxi_core::types::AgentId::new();
     let context = ctx(fs.clone(), rt);
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::InProcessTeammate {
-                agent_id,
-                name: "planner".into(),
-                team_name: "team".into(),
-                description: "make a plan".into(),
-                inheritance: None,
-                spawn_request: Some(lingxi_core::host::SubagentSpawnRequest {
-                    parent_native_query_depth: None,
-                    mode: Some("plan".into()),
-                    ..Default::default()
-                }),
-            },
-            context.clone(),
-        )
-        .await
-        .unwrap();
+    let handle = spawn_planner(&handler, agent_id, context.clone()).await;
     api.first_started.acquire().await.unwrap().forget();
     let requester = lingxi_core::host::teammate_plan::requester(&agent_id).unwrap();
     let expected = plans_dir.join(format!("brave-quiet-otter-agent-{}.md", agent_id.as_uuid()));

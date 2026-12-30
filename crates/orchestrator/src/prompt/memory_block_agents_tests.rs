@@ -383,39 +383,14 @@ impl tool_api::tool_trait::Tool for SuccessfulReadFixture {
             });
         &SCHEMA
     }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
+    crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
 
-    fn is_enabled(&self, _: &tool_api::tool_trait::ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024 * 1024
-    }
-    fn is_concurrency_safe(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    fn is_read_only(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
     async fn check_permissions(
         &self,
         _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         _: &tool_api::context::ToolUseContext,
     ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other {
-                reason: "Read outcome fixture".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: permission::result::PermissionMetadata::default(),
-        }
+        crate::test_tool::allow("Read outcome fixture")
     }
     async fn description(
         &self,

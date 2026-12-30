@@ -58,14 +58,11 @@ async fn second_turn_releases_snapshot_lock_before_context_routing() {
             })
             .collect(),
     ));
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         crate::OrchestratorConfig::default(),
         api.clone(),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         dir.path().to_owned(),
     );
     orch.run_turn("first").await.unwrap();
@@ -490,14 +487,11 @@ async fn nonempty_session_context_reaches_the_model_request_with_source_units() 
         }],
         Some("end_turn"),
     )]));
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         config,
         api.clone(),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         dir.path().to_owned(),
     );
 

@@ -1,7 +1,5 @@
 use super::*;
-use crate::test_support::{
-    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
-};
+use crate::test_support::MockOutputStream;
 use async_trait::async_trait;
 use lingxi_core::host::filesystem::{FileContent, FileEvent, FlockGuard};
 use lingxi_core::host::{FileSystem, FsError};
@@ -99,25 +97,7 @@ impl Tool for BlockTool {
             Utf16JsonProjection::from_serde_value(&serde_json::json!({"type":"object"})).unwrap()
         })
     }
-    fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-        ToolInputRepairMetadata::Known {
-            schema: ToolInputRepairSchema::Advertised,
-            schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-    fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(&self, _: &Utf16JsonProjection) -> bool {
-        false
-    }
-    fn is_read_only(&self, _: &Utf16JsonProjection) -> bool {
-        false
-    }
+    crate::test_tool::metadata!(max_chars = 1024, concurrent = false, read_only = false);
     fn interrupt_behavior(&self, _: &Utf16JsonProjection) -> InterruptBehavior {
         InterruptBehavior::Block
     }
@@ -126,14 +106,7 @@ impl Tool for BlockTool {
         _: &Utf16JsonProjection,
         _: &ToolUseContext,
     ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other {
-                reason: "realtime storage fixture".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: Default::default(),
-        }
+        crate::test_tool::allow("realtime storage fixture")
     }
     async fn description(&self, _: &Utf16JsonProjection, _: &DescriptionOptions) -> String {
         "realtime storage fixture".into()
@@ -188,14 +161,9 @@ impl Fixture {
         let mut registry = ToolRegistry::new();
         registry.register_builtin(Arc::new(BlockTool(tool.clone())));
         let orch = ConversationOrchestrator::into_shared(
-            ConversationOrchestrator::new(
-                crate::OrchestratorConfig::default(),
-                Arc::new(MockApiClient::new(Vec::new())),
+            crate::test_session::with_tools(
                 Arc::new(registry),
-                noop_hook_executor(),
-                Arc::new(NoOpPermissionGate),
                 Arc::new(MockOutputStream::new()),
-                Arc::new(StaticMemoryProvider::empty()),
                 root.path().to_path_buf(),
             )
             .with_session_id(id)

@@ -1,36 +1,10 @@
-use crate::test_support::{
-    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
-};
+use crate::test_session::InlineRuntime;
+use crate::test_support::MockApiClient;
 use crate::ConversationOrchestrator;
-use crate::OrchestratorConfig;
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tempfile::TempDir;
-use tool_api::registry::ToolRegistry;
-
-struct InlineRuntime;
-#[async_trait]
-impl lingxi_core::host::RuntimeSpawner for InlineRuntime {
-    async fn spawn(
-        &self,
-        name: &str,
-        task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-    ) -> Result<lingxi_core::host::BackgroundTaskHandle, lingxi_core::host::RuntimeError> {
-        tokio::spawn(task);
-        Ok(lingxi_core::host::BackgroundTaskHandle {
-            task_name: name.to_string(),
-            task_id: 0,
-        })
-    }
-    async fn sleep(&self, _d: std::time::Duration) {}
-    async fn cancel(
-        &self,
-        _h: &lingxi_core::host::BackgroundTaskHandle,
-    ) -> Result<(), lingxi_core::host::RuntimeError> {
-        Ok(())
-    }
-}
 
 struct NoopSideQuery;
 #[async_trait]
@@ -67,17 +41,8 @@ pub(super) fn test_memory_prefetch(
 }
 
 fn orch_with_memdir(memdir: &std::path::Path) -> ConversationOrchestrator {
-    ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::with_files(vec![])),
-        PathBuf::from("/work/repo"),
-    )
-    .with_memory_prefetch(test_memory_prefetch(memdir))
+    crate::test_session::empty(PathBuf::from("/work/repo"))
+        .with_memory_prefetch(test_memory_prefetch(memdir))
 }
 
 #[tokio::test]

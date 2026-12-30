@@ -11,9 +11,7 @@ use crate::test_support_stream::{
 use llm_runtime::{ContentBlock as ApiContentBlock, ExecutionUsage, HistoryResponse};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tool_api::tool_trait::{
-    DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
-};
+use tool_api::tool_trait::{DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError};
 
 const MODEL: &str = "claude-opus-4-6";
 const PROBE: &str = "RecoveryEffectProbe";
@@ -111,29 +109,7 @@ impl Tool for EffectProbe {
         SCHEMA.get_or_init(|| Utf16JsonProjection::parse(r#"{"type":"object"}"#).unwrap())
     }
 
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-
-    fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-        true
-    }
-
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-
-    fn is_concurrency_safe(&self, _: &Utf16JsonProjection) -> bool {
-        true
-    }
-
-    fn is_read_only(&self, _: &Utf16JsonProjection) -> bool {
-        false
-    }
+    crate::test_tool::metadata!(max_chars = 1024, concurrent = true, read_only = false);
 
     async fn description(&self, _: &Utf16JsonProjection, _: &DescriptionOptions) -> String {
         "Record an observable effect".into()
@@ -148,14 +124,7 @@ impl Tool for EffectProbe {
         _: &Utf16JsonProjection,
         _: &tool_api::context::ToolUseContext,
     ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other {
-                reason: "recovery admission regression".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: permission::result::PermissionMetadata::default(),
-        }
+        crate::test_tool::allow("recovery admission regression")
     }
 
     async fn call(

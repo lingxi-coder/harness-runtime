@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn effective_subscriber_prefers_live_snapshot() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter_with_subscriber(transport, SubscriberState::default())
         .with_subscription(shared_slot(Some(
             lingxi_core::host::subscription::SubscriptionSnapshot {
@@ -24,14 +24,14 @@ fn effective_subscriber_falls_back_when_slot_empty_or_absent() {
     };
 
     // No slot attached → static build-time state.
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter_with_subscriber(transport, static_state);
     let sub = adapter.effective_subscriber();
     assert!(sub.is_subscriber);
     assert!(!sub.is_enterprise);
 
     // Slot attached but unresolved (None) → static build-time state.
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter =
         make_adapter_with_subscriber(transport, static_state).with_subscription(shared_slot(None));
     let sub = adapter.effective_subscriber();
@@ -41,7 +41,7 @@ fn effective_subscriber_falls_back_when_slot_empty_or_absent() {
 
 #[test]
 fn effective_subscriber_non_enterprise_tier_is_not_enterprise() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter_with_subscriber(transport, SubscriberState::default())
         .with_subscription(shared_slot(Some(
             lingxi_core::host::subscription::SubscriptionSnapshot {
@@ -57,7 +57,7 @@ fn effective_subscriber_non_enterprise_tier_is_not_enterprise() {
 
 #[tokio::test]
 async fn bridge_resolves_and_forwards_local_model() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport.clone());
     let resp = adapter
         .messages_create(crate::MessagesCreateRequest::new(
@@ -75,7 +75,7 @@ async fn bridge_resolves_and_forwards_local_model() {
 
 #[test]
 fn available_models_non_empty() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     let models = adapter.available_models();
     assert!(
@@ -86,7 +86,7 @@ fn available_models_non_empty() {
 
 #[tokio::test]
 async fn bridge_forwards_batched_tools() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport.clone());
     let tools = vec![source_tool_declaration(
         "Read",
@@ -108,7 +108,7 @@ async fn bridge_forwards_batched_tools() {
 
 #[tokio::test]
 async fn messages_create_with_tools_on_tool_capable_model_succeeds() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport.clone());
     let tools = vec![source_tool_declaration(
         "Read",
@@ -130,7 +130,7 @@ async fn messages_create_with_tools_on_tool_capable_model_succeeds() {
 #[tokio::test]
 async fn image_to_vision_model_is_allowed() {
     use lingxi_core::types::{ContentBlock, ConversationMessage, ImageSource, MessageId};
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport);
     let msgs = vec![ConversationMessage::User {
         api_message_override: None,
@@ -183,13 +183,7 @@ async fn live_path_surfaces_rate_limit_headers() {
     ]);
     let adapter = make_adapter(transport.clone());
     let resp = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await
         .expect("ok after retry");
     assert_eq!(resp.stop_reason.as_deref(), Some("end_turn"));
@@ -200,16 +194,10 @@ async fn live_path_surfaces_rate_limit_headers() {
 /// Plan test: betas and User-Agent are injected post-prepare.
 #[tokio::test]
 async fn betas_and_user_agent_applied_post_prepare() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let adapter = make_adapter(transport.clone());
     let _ = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await
         .expect("ok");
     let headers = transport.seen_headers(0);
@@ -1307,13 +1295,7 @@ async fn retry_terminal_after_budget() {
         Some(0),
     );
     let result = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await;
     assert!(result.is_err(), "must fail after exhausting budget");
     // Should have tried DEFAULT_MAX_RETRIES + 1 = 11 times.
@@ -1344,13 +1326,7 @@ async fn headerless_503_decline_retries_v2p_once_then_is_terminal() {
     });
     let adapter = make_adapter(transport.clone());
     let result = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await;
     assert!(result.is_err(), "x-should-retry:false must be terminal");
     assert_eq!(
@@ -1383,13 +1359,7 @@ async fn tool_use_id_round_trip_within_turn() {
     let transport = FakeTransport::always(ProviderResponse::json(200, response_json));
     let adapter = make_adapter(transport);
     let resp = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await
         .expect("ok");
     match resp.content.as_slice() {

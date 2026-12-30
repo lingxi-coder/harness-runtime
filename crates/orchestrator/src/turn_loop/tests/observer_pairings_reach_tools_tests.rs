@@ -12,9 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tool_api::context::ToolUseContext;
 use tool_api::registry::ToolRegistry;
-use tool_api::tool_trait::{
-    DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
-};
+use tool_api::tool_trait::{DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError};
 
 /// Reports back whether the dispatcher handed it the session's pairing
 /// table, and whether it is the SAME allocation the host installed.
@@ -25,46 +23,15 @@ impl Tool for Probe {
     fn name(&self) -> &str {
         "Probe"
     }
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<lingxi_core::types::utf16_json::Utf16JsonProjection> =
-            once_cell::sync::Lazy::new(|| {
-                tool_api::tool_trait::generated_builtin_result(&json!({"type":"object"}))
-            });
-        &SCHEMA
-    }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
+    crate::test_tool::schema!({"type": "object"});
+    crate::test_tool::metadata!(max_chars = 1024, concurrent = true, read_only = true);
 
-    fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-        true
-    }
-    fn is_read_only(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    fn is_concurrency_safe(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
     async fn check_permissions(
         &self,
         _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         _: &ToolUseContext,
     ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other {
-                reason: "probe".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: permission::result::PermissionMetadata::default(),
-        }
+        crate::test_tool::allow("probe")
     }
     async fn description(
         &self,

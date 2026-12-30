@@ -3,9 +3,7 @@
 use super::*;
 use crate::conversation::ConversationOrchestrator;
 use crate::streaming_executor::StreamingToolExecutor;
-use crate::test_support::{
-    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
-};
+use crate::test_support::{MockApiClient, MockOutputStream};
 use crate::test_support_stream::{
     content_block_start_text, content_block_start_thinking, content_block_start_tool_use,
     content_block_stop, message_delta_stop, message_start, message_start_with_usage, message_stop,
@@ -79,14 +77,11 @@ async fn fallback_stitch_stops_when_published_tombstone_sidecar_fails() {
     let api = Arc::new(MockApiClient::new(vec![]));
     let output: Arc<dyn OutputStream> = Arc::new(MockOutputStream::new());
     let orch = ConversationOrchestrator::into_shared(
-        ConversationOrchestrator::new(
+        crate::test_session::new(
             crate::OrchestratorConfig::default(),
             api.clone(),
             Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             output.clone(),
-            Arc::new(StaticMemoryProvider::empty()),
             directory.path().to_path_buf(),
         )
         .with_jsonl_writer(writer.clone())
@@ -298,6 +293,23 @@ fn server_fallback_reset_tombstones_all_query_tool_result_rows_and_keeps_other_j
     ));
 }
 
+fn fallback_pump<'a, 'e>(
+    executor: &'a mut StreamingToolExecutor<'e>,
+    assistant_id: MessageId,
+) -> ExecutorPump<'a, 'e> {
+    ExecutorPump {
+        executor,
+        assistant_id,
+        query_history: Vec::new().into(),
+        model_profile: None,
+        record_supersedes: true,
+        user_cancel: None,
+        suppress_live_text: false,
+        suppress_live_thinking: false,
+        settlement: None,
+    }
+}
+
 async fn pump_tracked_turn(
     stream: BoxStream<'static, Result<HistoryEvent, LlmError>>,
     output: &Arc<dyn OutputStream>,
@@ -364,14 +376,11 @@ fn orchestrator_with_fallback_allowlist_for_source(
             .expect("test model allowlist is an array of strings"),
     );
     config.query_source = query_source.to_string();
-    ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
+    ConversationOrchestrator::into_shared(crate::test_session::new(
         config,
         Arc::new(MockApiClient::new(vec![])),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         PathBuf::from("/tmp"),
     ))
 }
@@ -706,17 +715,7 @@ async fn accepted_midstream_hop_replaces_completed_rows_with_the_eligible_incomi
     let turn = pump_tracked_turn(
         boxed(events),
         &output,
-        ExecutorPump {
-            executor: &mut executor,
-            assistant_id,
-            query_history: Vec::new().into(),
-            model_profile: None,
-            record_supersedes: true,
-            user_cancel: None,
-            suppress_live_text: false,
-            suppress_live_thinking: false,
-            settlement: None,
-        },
+        fallback_pump(&mut executor, assistant_id),
     )
     .await
     .expect("accepted fallback should complete");
@@ -870,17 +869,7 @@ async fn completed_eligible_stitch_is_not_undone_by_a_later_transport_error() {
     let failure = pump_tracked_turn(
         boxed(events),
         &output,
-        ExecutorPump {
-            executor: &mut executor,
-            assistant_id: MessageId::new(),
-            query_history: Vec::new().into(),
-            model_profile: None,
-            record_supersedes: true,
-            user_cancel: None,
-            suppress_live_text: false,
-            suppress_live_thinking: false,
-            settlement: None,
-        },
+        fallback_pump(&mut executor, MessageId::new()),
     )
     .await
     .expect_err("the incomplete response remains a stream failure");
@@ -1015,17 +1004,7 @@ async fn accepted_hop_without_eligible_text_keeps_original_rows_and_does_not_rep
     let turn = pump_tracked_turn(
         boxed(events),
         &output,
-        ExecutorPump {
-            executor: &mut executor,
-            assistant_id,
-            query_history: Vec::new().into(),
-            model_profile: None,
-            record_supersedes: true,
-            user_cancel: None,
-            suppress_live_text: false,
-            suppress_live_thinking: false,
-            settlement: None,
-        },
+        fallback_pump(&mut executor, assistant_id),
     )
     .await
     .expect("an accepted hop without eligible text is still a completed response");
@@ -1095,17 +1074,7 @@ async fn empty_retained_text_removes_only_discarded_tool_cards() {
     let turn = pump_tracked_turn(
         boxed(events),
         &output,
-        ExecutorPump {
-            executor: &mut executor,
-            assistant_id: MessageId::new(),
-            query_history: Vec::new().into(),
-            model_profile: None,
-            record_supersedes: true,
-            user_cancel: None,
-            suppress_live_text: false,
-            suppress_live_thinking: false,
-            settlement: None,
-        },
+        fallback_pump(&mut executor, MessageId::new()),
     )
     .await
     .expect("fallback without retained text should complete");
@@ -1178,17 +1147,7 @@ async fn repeated_api_block_index_tombstones_only_the_latest_completed_row() {
     let turn = pump_tracked_turn(
         boxed(events),
         &output,
-        ExecutorPump {
-            executor: &mut executor,
-            assistant_id: MessageId::new(),
-            query_history: Vec::new().into(),
-            model_profile: None,
-            record_supersedes: true,
-            user_cancel: None,
-            suppress_live_text: false,
-            suppress_live_thinking: false,
-            settlement: None,
-        },
+        fallback_pump(&mut executor, MessageId::new()),
     )
     .await
     .expect("multiple accepted hops with reused block indices should complete");
@@ -1272,17 +1231,7 @@ async fn later_visible_stitch_seed_replaces_earlier_pending_seed() {
     let turn = pump_tracked_turn(
         boxed(events),
         &output,
-        ExecutorPump {
-            executor: &mut executor,
-            assistant_id: MessageId::new(),
-            query_history: Vec::new().into(),
-            model_profile: None,
-            record_supersedes: true,
-            user_cancel: None,
-            suppress_live_text: false,
-            suppress_live_thinking: false,
-            settlement: None,
-        },
+        fallback_pump(&mut executor, MessageId::new()),
     )
     .await
     .expect("the latest pending J seed should merge on C");
@@ -1376,17 +1325,7 @@ async fn accepted_visible_hop_without_new_seed_reemits_the_pending_j_begin() {
     let turn = pump_tracked_turn(
         boxed(events),
         &output,
-        ExecutorPump {
-            executor: &mut executor,
-            assistant_id: MessageId::new(),
-            query_history: Vec::new().into(),
-            model_profile: None,
-            record_supersedes: true,
-            user_cancel: None,
-            suppress_live_text: false,
-            suppress_live_thinking: false,
-            settlement: None,
-        },
+        fallback_pump(&mut executor, MessageId::new()),
     )
     .await
     .expect("the second accepted hop reuses pending J despite its empty terminal event");
@@ -1513,17 +1452,7 @@ async fn reused_block_index_does_not_relabel_an_older_pending_j_original() {
     let turn = pump_tracked_turn(
         boxed(events),
         &output,
-        ExecutorPump {
-            executor: &mut executor,
-            assistant_id: MessageId::new(),
-            query_history: Vec::new().into(),
-            model_profile: None,
-            record_supersedes: true,
-            user_cancel: None,
-            suppress_live_text: false,
-            suppress_live_thinking: false,
-            settlement: None,
-        },
+        fallback_pump(&mut executor, MessageId::new()),
     )
     .await
     .expect("later accepted hops preserve the displaced J row's physical model");
@@ -1603,17 +1532,7 @@ async fn usage_only_delta_can_set_details_before_a_terminal_reason_exists() {
     let turn = pump_tracked_turn(
         boxed(events),
         &output,
-        ExecutorPump {
-            executor: &mut executor,
-            assistant_id: MessageId::new(),
-            query_history: Vec::new().into(),
-            model_profile: None,
-            record_supersedes: true,
-            user_cancel: None,
-            suppress_live_text: false,
-            suppress_live_thinking: false,
-            settlement: None,
-        },
+        fallback_pump(&mut executor, MessageId::new()),
     )
     .await
     .expect("the eligible row should consume the pending J seam");
@@ -1689,17 +1608,7 @@ async fn terminal_reason_delta_replaces_and_can_clear_prior_stop_details() {
     let turn = pump_tracked_turn(
         boxed(events),
         &output,
-        ExecutorPump {
-            executor: &mut executor,
-            assistant_id: MessageId::new(),
-            query_history: Vec::new().into(),
-            model_profile: None,
-            record_supersedes: true,
-            user_cancel: None,
-            suppress_live_text: false,
-            suppress_live_thinking: false,
-            settlement: None,
-        },
+        fallback_pump(&mut executor, MessageId::new()),
     )
     .await
     .expect("the eligible row should consume the pending J seam");
@@ -1824,17 +1733,7 @@ async fn nonvisible_midstream_observation_does_not_replace_display_or_reset_tool
     let turn = pump_tracked_turn(
         boxed(events),
         &output,
-        ExecutorPump {
-            executor: &mut executor,
-            assistant_id: MessageId::new(),
-            query_history: Vec::new().into(),
-            model_profile: None,
-            record_supersedes: true,
-            user_cancel: None,
-            suppress_live_text: false,
-            suppress_live_thinking: false,
-            settlement: None,
-        },
+        fallback_pump(&mut executor, MessageId::new()),
     )
     .await
     .expect("nonvisible observation should remain observational");
@@ -1904,17 +1803,7 @@ async fn server_fallback_tombstones_tools_by_completed_block_index_and_retains_t
     let turn = pump_tracked_turn(
         boxed(events),
         &output,
-        ExecutorPump {
-            executor: &mut executor,
-            assistant_id: lingxi_core::types::MessageId::new(),
-            query_history: Vec::new().into(),
-            model_profile: None,
-            record_supersedes: true,
-            user_cancel: None,
-            suppress_live_text: false,
-            suppress_live_thinking: false,
-            settlement: None,
-        },
+        fallback_pump(&mut executor, lingxi_core::types::MessageId::new()),
     )
     .await
     .expect("fallback stream should complete");
@@ -1999,17 +1888,7 @@ async fn assert_fallback_observation_survives_stream_failure(error: Option<LlmEr
     let failure = pump_tracked_turn(
         boxed(events),
         &output,
-        ExecutorPump {
-            executor: &mut executor,
-            assistant_id: MessageId::new(),
-            query_history: Vec::new().into(),
-            model_profile: None,
-            record_supersedes: true,
-            user_cancel: None,
-            suppress_live_text: false,
-            suppress_live_thinking: false,
-            settlement: None,
-        },
+        fallback_pump(&mut executor, MessageId::new()),
     )
     .await
     .expect_err("transport close or EOF should remain a stream failure");
@@ -2130,17 +2009,7 @@ async fn declined_server_fallback_returns_event_and_paid_usage_without_partial_o
     let failure = pump_tracked_turn(
         boxed(events),
         &output,
-        ExecutorPump {
-            executor: &mut executor,
-            assistant_id: lingxi_core::types::MessageId::new(),
-            query_history: Vec::new().into(),
-            model_profile: None,
-            record_supersedes: true,
-            user_cancel: None,
-            suppress_live_text: false,
-            suppress_live_thinking: false,
-            settlement: None,
-        },
+        fallback_pump(&mut executor, lingxi_core::types::MessageId::new()),
     )
     .await
     .expect_err("the regular fallback allowlist rejects this model");

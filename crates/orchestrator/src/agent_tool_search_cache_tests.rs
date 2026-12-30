@@ -151,25 +151,7 @@ impl Tool for StartChild {
     fn input_schema(&self) -> &Utf16JsonProjection {
         &self.schema
     }
-    fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-        ToolInputRepairMetadata::Known {
-            schema: ToolInputRepairSchema::Advertised,
-            schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-    fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(&self, _: &Utf16JsonProjection) -> bool {
-        false
-    }
-    fn is_read_only(&self, _: &Utf16JsonProjection) -> bool {
-        true
-    }
+    crate::test_tool::metadata!(max_chars = 1024, concurrent = false, read_only = true);
     fn interrupt_behavior(
         &self,
         _: &Utf16JsonProjection,
@@ -183,14 +165,7 @@ impl Tool for StartChild {
         _: &Utf16JsonProjection,
         _: &ToolUseContext,
     ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other {
-                reason: "fixture".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: Default::default(),
-        }
+        crate::test_tool::allow("fixture")
     }
     async fn description(&self, _: &Utf16JsonProjection, _: &DescriptionOptions) -> String {
         "Run the isolated fixture child.".into()

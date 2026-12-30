@@ -12,3 +12,6 @@ pub mod lifecycle;
 pub mod openai;
 pub mod provider;
 pub mod token_manager;
+
+#[cfg(test)]
+mod testsupport;

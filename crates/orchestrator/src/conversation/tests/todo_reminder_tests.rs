@@ -1,108 +1,11 @@
+use super::reminder_fixture::{registry_with, reminder_orchestrator, ReminderCoordinatorMode};
 use super::*;
 use crate::prompt::todo_reminder::{TaskReminderItem, TodoReminderTaskProvider};
-use crate::test_support::{
-    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
-    TODO_REMINDER_ENV_LOCK as ENV_LOCK,
-};
+use crate::test_support::TODO_REMINDER_ENV_LOCK as ENV_LOCK;
 use crate::OrchestratorConfig;
 use lingxi_core::{TodoItem, TodoState};
 use std::sync::Arc;
-use tool_api::context::ToolUseContext;
-use tool_api::progress::ToolProgressSender;
 use tool_api::registry::ToolRegistry;
-use tool_api::tool_trait::{
-    DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
-    ValidationError,
-};
-
-/// Minimal name-only tool for the tool-presence gates.
-struct NamedTool(&'static str);
-#[async_trait]
-impl Tool for NamedTool {
-    fn name(&self) -> &str {
-        self.0
-    }
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<lingxi_core::types::utf16_json::Utf16JsonProjection> =
-            once_cell::sync::Lazy::new(|| {
-                tool_api::tool_trait::generated_builtin_result(
-                    &serde_json::json!({ "type": "object", "properties": {} }),
-                )
-            });
-        &SCHEMA
-    }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) -> bool {
-        true
-    }
-    fn is_read_only(&self, _input: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    async fn validate_input(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
-    async fn check_permissions(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &ToolUseContext,
-    ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other { reason: "t".into() },
-            updated_input: None,
-            update_destination: None,
-            metadata: permission::result::PermissionMetadata::default(),
-        }
-    }
-    async fn description(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _opts: &DescriptionOptions,
-    ) -> String {
-        String::new()
-    }
-    async fn prompt(
-        &self,
-        _opts: &PromptOptions,
-    ) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
-        String::new().into()
-    }
-    async fn call(
-        &self,
-        _input: lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: ToolUseContext,
-        _tx: ToolProgressSender,
-    ) -> Result<ToolCallResult, ToolError> {
-        Ok(ToolCallResult {
-            data: tool_api::tool_trait::generated_builtin_result(&serde_json::json!({})),
-            model_content: None,
-            new_messages: vec![],
-            context_modifier: None,
-            is_error: false,
-            mcp_meta: None,
-            subagent_hooks_fired: false,
-        })
-    }
-}
 
 /// Static V2 task source.
 struct StaticTasks(Vec<TaskReminderItem>);
@@ -122,18 +25,12 @@ impl TodoReminderTaskProvider for StaticTasks {
 const UNGATED_MODEL: &str = "claude-sonnet-4-5";
 
 fn orch_with(tools: ToolRegistry) -> ConversationOrchestrator {
-    let api = Arc::new(MockApiClient::new(vec![]));
-    let orch = ConversationOrchestrator::new(
+    let orch = reminder_orchestrator(
         OrchestratorConfig {
             model: UNGATED_MODEL.into(),
             ..Default::default()
         },
-        api,
-        Arc::new(tools),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
+        tools,
         std::env::temp_dir(),
     );
     orch.tools
@@ -161,7 +58,7 @@ async fn the_model_gate_suppresses_the_reminder() {
             Some(v) => std::env::set_var("LINGXI_ENABLE_TASKS", v),
             None => std::env::remove_var("LINGXI_ENABLE_TASKS"),
         }
-        let orch = orch_with(reg_with(&[tool]));
+        let orch = orch_with(registry_with(&[tool]));
         // The gated model is what `OrchestratorConfig::default()` already
         // carries; `orch_with` overrides it, so put it back for this test.
         orch.tools
@@ -191,14 +88,6 @@ fn orchestrator_default_model() -> &'static str {
     crate::config::DEFAULT_MODEL
 }
 
-fn reg_with(names: &[&'static str]) -> ToolRegistry {
-    let mut reg = ToolRegistry::new();
-    for n in names {
-        reg.register_builtin(Arc::new(NamedTool(n)));
-    }
-    reg
-}
-
 /// Make the session non-empty (the binary `!e||e.length===0 ⇒ []` gate) and
 /// optionally arm both counters at their thresholds.
 async fn prime_session(orch: &ConversationOrchestrator, write_c: u32, reminder_c: u32) {
@@ -215,7 +104,7 @@ async fn prime_session(orch: &ConversationOrchestrator, write_c: u32, reminder_c
 
 #[tokio::test]
 async fn bump_increments_both_counters_each_turn() {
-    let orch = orch_with(reg_with(&["TodoWrite"]));
+    let orch = orch_with(registry_with(&["TodoWrite"]));
     orch.bump_reminder_turn_counters().await;
     orch.bump_reminder_turn_counters().await;
     let s = orch.session.lock().await;
@@ -227,7 +116,7 @@ async fn bump_increments_both_counters_each_turn() {
 async fn note_tool_call_resets_write_counter_on_todowrite_v1() {
     let _g = ENV_LOCK.lock().await;
     std::env::set_var("LINGXI_ENABLE_TASKS", "off"); // ⇒ V1 selected
-    let orch = orch_with(reg_with(&["TodoWrite"]));
+    let orch = orch_with(registry_with(&["TodoWrite"]));
     {
         let mut s = orch.session.lock().await;
         s.turns_since_last_todo_write = 7;
@@ -258,7 +147,7 @@ async fn note_tool_call_resets_write_counter_on_todowrite_v1() {
 async fn note_tool_call_resets_on_taskupdate_v2_default() {
     let _g = ENV_LOCK.lock().await;
     std::env::remove_var("LINGXI_ENABLE_TASKS"); // default ⇒ V2
-    let orch = orch_with(reg_with(&["TaskUpdate"]));
+    let orch = orch_with(registry_with(&["TaskUpdate"]));
     {
         let mut s = orch.session.lock().await;
         s.turns_since_last_todo_write = 9;
@@ -283,17 +172,15 @@ async fn no_fire_below_threshold() {
     let _g = ENV_LOCK.lock().await;
     std::env::remove_var("LINGXI_TODO_REMINDER_MODE");
     std::env::set_var("LINGXI_ENABLE_TASKS", "off"); // V1
-    let mode = Arc::new(ReminderCoordinatorMode(std::sync::atomic::AtomicBool::new(
-        true,
-    )));
-    let orch = orch_with(reg_with(&["TodoWrite"]))
+    let mode = ReminderCoordinatorMode::enabled();
+    let orch = orch_with(registry_with(&["TodoWrite"]))
         .with_coordinator_mode(mode.clone())
         .with_coordinator_simple_mode_for_test(false);
     prime_session(&orch, 10, 10).await;
     assert!(orch.tools.find_by_name("TodoWrite").is_some());
     assert!(orch.todo_reminder_message().await.is_none());
     assert_eq!(orch.session.lock().await.turns_since_last_reminder, 10);
-    mode.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    mode.disable();
     orch.session.lock().await.turns_since_last_todo_write = 9; // write ctr one short
     assert!(orch.todo_reminder_message().await.is_none());
     // Now both at threshold ⇒ fires.
@@ -309,7 +196,7 @@ async fn no_fire_below_threshold() {
 async fn no_fire_when_history_empty() {
     let _g = ENV_LOCK.lock().await;
     std::env::set_var("LINGXI_ENABLE_TASKS", "off");
-    let orch = orch_with(reg_with(&["TodoWrite"]));
+    let orch = orch_with(registry_with(&["TodoWrite"]));
     // counters armed but NO history.
     {
         let mut s = orch.session.lock().await;
@@ -327,7 +214,7 @@ async fn no_fire_when_history_empty() {
 async fn no_fire_when_tool_absent() {
     let _g = ENV_LOCK.lock().await;
     std::env::set_var("LINGXI_ENABLE_TASKS", "off"); // V1 needs TodoWrite
-    let orch = orch_with(reg_with(&["Read"])); // no TodoWrite
+    let orch = orch_with(registry_with(&["Read"])); // no TodoWrite
     prime_session(&orch, 10, 10).await;
     assert!(orch.todo_reminder_message().await.is_none());
     std::env::remove_var("LINGXI_ENABLE_TASKS");
@@ -338,7 +225,7 @@ async fn no_fire_when_brief_present() {
     let _g = ENV_LOCK.lock().await;
     std::env::set_var("LINGXI_ENABLE_TASKS", "off");
     // TodoWrite present AND Brief (SendUserMessage) present ⇒ skip.
-    let orch = orch_with(reg_with(&["TodoWrite", "SendUserMessage"]));
+    let orch = orch_with(registry_with(&["TodoWrite", "SendUserMessage"]));
     prime_session(&orch, 10, 10).await;
     assert!(orch.todo_reminder_message().await.is_none());
     std::env::remove_var("LINGXI_ENABLE_TASKS");
@@ -349,7 +236,7 @@ async fn killswitch_off_suppresses() {
     let _g = ENV_LOCK.lock().await;
     std::env::set_var("LINGXI_ENABLE_TASKS", "off");
     std::env::set_var("LINGXI_TODO_REMINDER_MODE", "off");
-    let orch = orch_with(reg_with(&["TodoWrite"]));
+    let orch = orch_with(registry_with(&["TodoWrite"]));
     prime_session(&orch, 10, 10).await;
     assert!(
         orch.todo_reminder_message().await.is_none(),
@@ -366,7 +253,7 @@ async fn v1_fires_with_exact_text_no_items_and_resets_reminder_ctr() {
     let _g = ENV_LOCK.lock().await;
     std::env::remove_var("LINGXI_TODO_REMINDER_MODE");
     std::env::set_var("LINGXI_ENABLE_TASKS", "off"); // V1
-    let orch = orch_with(reg_with(&["TodoWrite"]));
+    let orch = orch_with(registry_with(&["TodoWrite"]));
     prime_session(&orch, 10, 10).await;
     let msg = orch.todo_reminder_message().await.expect("fires");
     // `Zy`/`NT` envelope + `isMeta:!0` (2.1.238 @296690005). NOTE the body's
@@ -387,7 +274,7 @@ async fn v1_fires_with_items_byte_exact() {
     let _g = ENV_LOCK.lock().await;
     std::env::remove_var("LINGXI_TODO_REMINDER_MODE");
     std::env::set_var("LINGXI_ENABLE_TASKS", "off"); // V1
-    let orch = orch_with(reg_with(&["TodoWrite"]));
+    let orch = orch_with(registry_with(&["TodoWrite"]));
     prime_session(&orch, 10, 10).await;
     {
         let mut s = orch.session.lock().await;
@@ -416,8 +303,8 @@ async fn v2_fires_with_items_from_provider_byte_exact() {
     let _g = ENV_LOCK.lock().await;
     std::env::remove_var("LINGXI_TODO_REMINDER_MODE");
     std::env::remove_var("LINGXI_ENABLE_TASKS"); // default ⇒ V2
-    let orch =
-        orch_with(reg_with(&["TaskUpdate"])).with_todo_reminder_tasks(Arc::new(StaticTasks(vec![
+    let orch = orch_with(registry_with(&["TaskUpdate"])).with_todo_reminder_tasks(Arc::new(
+        StaticTasks(vec![
             TaskReminderItem {
                 id: "1".into(),
                 status: TodoState::Completed,
@@ -428,7 +315,8 @@ async fn v2_fires_with_items_from_provider_byte_exact() {
                 status: TodoState::Pending,
                 subject: "beta".into(),
             },
-        ])));
+        ]),
+    ));
     prime_session(&orch, 10, 10).await;
     let msg = orch.todo_reminder_message().await.expect("fires");
     let text = msg.text_content();
@@ -451,7 +339,7 @@ async fn v2_fires_base_only_without_provider() {
     let _g = ENV_LOCK.lock().await;
     std::env::remove_var("LINGXI_TODO_REMINDER_MODE");
     std::env::remove_var("LINGXI_ENABLE_TASKS"); // V2
-    let orch = orch_with(reg_with(&["TaskUpdate"])); // no task provider
+    let orch = orch_with(registry_with(&["TaskUpdate"])); // no task provider
     prime_session(&orch, 10, 10).await;
     let msg = orch.todo_reminder_message().await.expect("fires");
     assert_eq!(
@@ -459,12 +347,4 @@ async fn v2_fires_base_only_without_provider() {
         "<system-reminder>\nThe task tools haven't been used recently. If you're working on tasks that would benefit from tracking progress, consider using TaskCreate to add new tasks and TaskUpdate to update task status (set to in_progress when starting, completed when done). Also consider cleaning up the task list if it has become stale. Only use these if relevant to the current work. This is just a gentle reminder - ignore if not applicable.\n\n</system-reminder>"
     );
     std::env::remove_var("LINGXI_ENABLE_TASKS");
-}
-
-struct ReminderCoordinatorMode(std::sync::atomic::AtomicBool);
-
-impl lingxi_core::host::coordinator_mode::CoordinatorModeHandle for ReminderCoordinatorMode {
-    fn is_enabled(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::SeqCst)
-    }
 }

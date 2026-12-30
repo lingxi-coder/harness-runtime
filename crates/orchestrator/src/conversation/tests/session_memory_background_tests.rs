@@ -1,7 +1,4 @@
 use super::*;
-use crate::test_support::{
-    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
-};
 use async_trait::async_trait;
 use lingxi_llm_client::providers::anthropic::system_prompt::{PromptText, SystemPromptInput};
 use sidequery::{SideQueryClient, SideQueryError, SideQueryRequest, SideQueryResponse};
@@ -95,17 +92,8 @@ fn cache_safe_params() -> sidequery::CacheSafeParams {
 #[tokio::test]
 async fn compact_snapshot_keeps_request_tool_schema_profile_and_effort() {
     let slot = Arc::new(sidequery::CacheSafeParamsSlot::new());
-    let orch = ConversationOrchestrator::new(
-        crate::OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(tool_api::registry::ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::path::PathBuf::from("/tmp"),
-    )
-    .with_cache_safe_slot(slot.clone());
+    let orch = crate::test_session::empty(std::path::PathBuf::from("/tmp"))
+        .with_cache_safe_slot(slot.clone());
     orch.session.lock().await.model_profile = Some("parent-provider".into());
     orch.set_effort(Some("high".into()));
     let tools = vec![lingxi_core::host::SourceToolWireDefinition {
@@ -172,18 +160,9 @@ async fn clear_does_not_wait_for_network_extraction_or_commit_stale_result() {
     });
     let slot = Arc::new(sidequery::CacheSafeParamsSlot::new());
     slot.save(cache_safe_params()).await;
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(Vec::new())),
-        Arc::new(tool_api::registry::ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        dir.path().to_path_buf(),
-    )
-    .with_cache_safe_slot(slot)
-    .with_session_memory(handle.clone());
+    let orch = crate::test_session::empty(dir.path().to_path_buf())
+        .with_cache_safe_slot(slot)
+        .with_session_memory(handle.clone());
     let old_session_id = orch.session.lock().await.session_id.to_string();
     let stale_path = memory::session_memory::session_memory_path(dir.path(), &old_session_id);
 
@@ -261,20 +240,11 @@ async fn hot_memory_disable_fences_legacy_extraction_commit_and_blocks_a_fresh_q
         };
         Box::pin(async move { Ok(preferences) })
     });
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(Vec::new())),
-        Arc::new(tool_api::registry::ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        dir.path().to_path_buf(),
-    )
-    .with_cache_safe_slot(slot)
-    .with_memory_prefetch(prefetch.clone())
-    .with_memory_preferences_provider(provider)
-    .with_session_memory(handle.clone());
+    let orch = crate::test_session::empty(dir.path().to_path_buf())
+        .with_cache_safe_slot(slot)
+        .with_memory_prefetch(prefetch.clone())
+        .with_memory_preferences_provider(provider)
+        .with_session_memory(handle.clone());
     orch.refresh_memory_activation().await;
     let session_id = orch.session.lock().await.session_id;
     let stale_path =

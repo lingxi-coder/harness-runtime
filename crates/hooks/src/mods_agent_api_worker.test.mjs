@@ -1,27 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { decodeModsIpcFrame, encodeModsIpcFrame } from './mods_ipc_codec.mjs';
-
-async function loadPrepared(request, id, message) {
-  const prepared = await request(id, {
-    kind: 'prepare', root: message.root, module: message.module,
-    sourceGraph: {
-      entry: message.module,
-      compilerVersion: 'worker-test sourceGraph (plain JavaScript passthrough)',
-      files: [{ file: message.module, source: await readFile(message.module, 'utf8') }],
-      links: [],
-    },
-  });
-  assert.equal(prepared.kind, 'prepared', JSON.stringify(prepared));
-  return request(id, { ...message, kind: 'load', preparedToken: prepared.token });
-}
+import { closeModsWorker, loadPrepared, startModsWorker } from './test_mods_worker.mjs';
 
 test('direct agent list and spawn use the Native wrapper and current host API context', async t => {
   const root = await mkdtemp(join(tmpdir(), 'mods-agent-api-'));
@@ -90,27 +72,12 @@ test('direct agent list and spawn use the Native wrapper and current host API co
   `);
   t.after(() => rm(root, { recursive: true, force: true }));
 
-  const workerPath = fileURLToPath(new URL('./mods_worker.mjs', import.meta.url));
-  const worker = spawn(process.execPath, ['--experimental-vm-modules', workerPath], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  t.after(() => { if (!worker.killed) worker.kill(); });
-
   const requests = [];
-  const pending = new Map();
-  const lines = createInterface({ input: worker.stdout, crlfDelay: Infinity });
-  lines.on('line', line => {
-    const frame = decodeModsIpcFrame(line);
-    if (frame.kind === 'api.callers') {
-      worker.stdin.write(`${encodeModsIpcFrame({
-        id: frame.id, kind: 'api.callers.result', callId: frame.callId,
-      })}\n`);
-      return;
-    }
-    if (frame.kind === 'api') {
+  const { worker, request } = startModsWorker(t, {
+    api(frame) {
       requests.push(frame);
       const spawnIndex = requests.filter(request => request.method === 'agent.spawn').length;
-      const result = frame.method === 'agent.list'
+      return frame.method === 'agent.list'
         ? [{
           id: 'listed-agent', status: 'running', sentinel: { preserved: true },
           numbers: { nan: NaN, positiveInfinity: Infinity, negativeInfinity: -Infinity, negativeZero: -0 },
@@ -122,27 +89,7 @@ test('direct agent list and spawn use the Native wrapper and current host API co
           { deny: 'denied' },
           { isError: true, text: 'host error' },
         ][spawnIndex - 1];
-      worker.stdin.write(`${encodeModsIpcFrame({
-        id: frame.id, kind: 'api.result', callId: frame.callId, result,
-      })}\n`);
-      return;
-    }
-    if (frame.id !== 0 && frame.kind !== 'progress') {
-      pending.get(frame.id)?.(frame);
-      pending.delete(frame.id);
-    }
-  });
-  worker.once('exit', () => {
-    for (const resolve of pending.values()) resolve({ kind: 'worker.exit' });
-    pending.clear();
-  });
-  const request = (id, message) => new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(`worker request ${id} timed out`));
-    }, 3_000);
-    pending.set(id, frame => { clearTimeout(timeout); resolve(frame); });
-    worker.stdin.write(`${encodeModsIpcFrame({ id, ...message })}\n`);
+    },
   });
 
   const loaded = await loadPrepared(request, 1, {
@@ -204,9 +151,7 @@ test('direct agent list and spawn use the Native wrapper and current host API co
   assert(requests.every(request => !Object.hasOwn(request, 'hookOrigin')),
     'origin remains host-resolved from the opaque ticket');
 
-  worker.stdin.end();
-  const [exitCode] = await once(worker, 'exit');
-  assert.equal(exitCode, 0);
+  await closeModsWorker(worker);
 });
 
 test('agent.spawn hooks can clear the model and profile before reaching host core', async t => {
@@ -222,47 +167,13 @@ test('agent.spawn hooks can clear the model and profile before reaching host cor
   `);
   t.after(() => rm(root, { recursive: true, force: true }));
 
-  const workerPath = fileURLToPath(new URL('./mods_worker.mjs', import.meta.url));
-  const worker = spawn(process.execPath, ['--experimental-vm-modules', workerPath], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  t.after(() => { if (!worker.killed) worker.kill(); });
-
   const coreInputs = [];
-  const pending = new Map();
-  const lines = createInterface({ input: worker.stdout, crlfDelay: Infinity });
-  lines.on('line', line => {
-    const frame = decodeModsIpcFrame(line);
-    if (frame.kind === 'api.callers') {
-      worker.stdin.write(`${encodeModsIpcFrame({
-        id: frame.id, kind: 'api.callers.result', callId: frame.callId,
-      })}\n`);
-      return;
-    }
-    if (frame.kind === 'next') {
+  const { worker, request } = startModsWorker(t, {
+    acceptZeroId: true,
+    next(frame) {
       coreInputs.push(frame.input);
-      worker.stdin.write(`${encodeModsIpcFrame({
-        id: frame.id, kind: 'next.result', callId: frame.callId,
-        result: { model: 'inherited-model', agentId: 'child-id' },
-      })}\n`);
-      return;
-    }
-    if (frame.kind !== 'progress' && pending.has(frame.id)) {
-      pending.get(frame.id)(frame);
-      pending.delete(frame.id);
-    }
-  });
-  worker.once('exit', () => {
-    for (const resolve of pending.values()) resolve({ kind: 'worker.exit' });
-    pending.clear();
-  });
-  const request = (id, message) => new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(`worker request ${id} timed out`));
-    }, 3_000);
-    pending.set(id, frame => { clearTimeout(timeout); resolve(frame); });
-    worker.stdin.write(`${encodeModsIpcFrame({ id, ...message })}\n`);
+      return { model: 'inherited-model', agentId: 'child-id' };
+    },
   });
 
   const loaded = await loadPrepared(request, 1, {
@@ -286,9 +197,7 @@ test('agent.spawn hooks can clear the model and profile before reaching host cor
       'the worker must forward the cleared route instead of falling back to the original route');
   }
 
-  worker.stdin.end();
-  const [exitCode] = await once(worker, 'exit');
-  assert.equal(exitCode, 0);
+  await closeModsWorker(worker);
 });
 
 test('$.mcp.connect resolves the raw plugin server through the host API and returns its result', async t => {
@@ -307,49 +216,12 @@ test('$.mcp.connect resolves the raw plugin server through the host API and retu
   `);
   t.after(() => rm(root, { recursive: true, force: true }));
 
-  const workerPath = fileURLToPath(new URL('./mods_worker.mjs', import.meta.url));
-  const worker = spawn(process.execPath, ['--experimental-vm-modules', workerPath], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  t.after(() => { if (!worker.killed) worker.kill(); });
-
   const apiRequests = [];
-  const pending = new Map();
-  const lines = createInterface({ input: worker.stdout, crlfDelay: Infinity });
-  lines.on('line', line => {
-    const frame = decodeModsIpcFrame(line);
-    if (frame.kind === 'api.callers') {
-      worker.stdin.write(`${encodeModsIpcFrame({
-        id: frame.id, kind: 'api.callers.result', callId: frame.callId,
-      })}\n`);
-      return;
-    }
-    if (frame.kind === 'api') {
+  const { worker, request } = startModsWorker(t, {
+    api(frame) {
       apiRequests.push(frame);
-      worker.stdin.write(`${encodeModsIpcFrame({
-        id: frame.id,
-        kind: 'api.result',
-        callId: frame.callId,
-        result: { isConnected: true, server: 'plugin:demo:jira' },
-      })}\n`);
-      return;
-    }
-    if (frame.id !== 0 && frame.kind !== 'progress') {
-      pending.get(frame.id)?.(frame);
-      pending.delete(frame.id);
-    }
-  });
-  worker.once('exit', () => {
-    for (const resolve of pending.values()) resolve({ kind: 'worker.exit' });
-    pending.clear();
-  });
-  const request = (id, message) => new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(`worker request ${id} timed out`));
-    }, 3_000);
-    pending.set(id, frame => { clearTimeout(timeout); resolve(frame); });
-    worker.stdin.write(`${encodeModsIpcFrame({ id, ...message })}\n`);
+      return { isConnected: true, server: 'plugin:demo:jira' };
+    },
   });
 
   const loaded = await loadPrepared(request, 1, {
@@ -371,7 +243,5 @@ test('$.mcp.connect resolves the raw plugin server through the host API and retu
   assert.equal(apiRequests[0].storageId, 'demo@marketplace');
   assert.equal(apiRequests[0].apiContextTicket, 'host-opaque-origin-ticket');
 
-  worker.stdin.end();
-  const [exitCode] = await once(worker, 'exit');
-  assert.equal(exitCode, 0);
+  await closeModsWorker(worker);
 });

@@ -10,10 +10,7 @@ use std::sync::Arc;
 use tool_api::context::ToolUseContext;
 use tool_api::progress::ToolProgressSender;
 use tool_api::registry::ToolRegistry;
-use tool_api::tool_trait::{
-    DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
-    ValidationError,
-};
+use tool_api::tool_trait::{DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError};
 
 /// The "no `tools:` frontmatter" policy (claude `s===undefined`) — keeps the
 /// whole tool pool. Used as the default in the system-prompt-focused tests.
@@ -24,14 +21,11 @@ fn keep_all_tools() -> agent::AgentToolPolicy {
 }
 
 fn orch_with_config(config: OrchestratorConfig) -> ConversationOrchestrator {
-    ConversationOrchestrator::new(
+    crate::test_session::new(
         config,
         Arc::new(MockApiClient::new(vec![])),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::with_files(vec![])),
         PathBuf::from("/work/repo"),
     )
 }
@@ -77,49 +71,14 @@ impl Tool for NamedTool {
             )
         })
     }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
+    crate::test_tool::metadata!(max_chars = 1024, concurrent = true, read_only = true);
 
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) -> bool {
-        true
-    }
-    fn is_read_only(&self, _input: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    async fn validate_input(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
     async fn check_permissions(
         &self,
         _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         _ctx: &ToolUseContext,
     ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other {
-                reason: "test".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: permission::result::PermissionMetadata::default(),
-        }
+        crate::test_tool::allow("test")
     }
     async fn description(
         &self,
@@ -158,14 +117,9 @@ fn orch_with_tools(names: &[&'static str]) -> ConversationOrchestrator {
     for n in names {
         registry.register_builtin(Arc::new(NamedTool(n)) as Arc<dyn Tool>);
     }
-    ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
+    crate::test_session::with_tools(
         Arc::new(registry),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::with_files(vec![])),
         PathBuf::from("/work/repo"),
     )
 }
@@ -310,16 +264,7 @@ async fn large_memory_warnings_are_recomputed_from_the_live_memory_set() {
     );
 
     // An empty memory set reports nothing — the panel stays byte-identical.
-    let empty = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::with_files(vec![])),
-        PathBuf::from("/work/repo"),
-    );
+    let empty = crate::test_session::empty(PathBuf::from("/work/repo"));
     assert_eq!(empty.large_memory_warnings().await, Some(Vec::new()));
 }
 
@@ -506,16 +451,7 @@ async fn lifecycle_hook_ctx_reports_live_permission_mode() {
 
 #[tokio::test]
 async fn lifecycle_hook_ctx_uses_trimmed_last_assistant_text() {
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::with_files(vec![])),
-        PathBuf::from("/work/repo"),
-    );
+    let orch = crate::test_session::empty(PathBuf::from("/work/repo"));
 
     {
         let session_handle = orch.session();

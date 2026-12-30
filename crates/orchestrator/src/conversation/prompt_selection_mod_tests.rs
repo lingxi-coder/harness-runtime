@@ -474,14 +474,11 @@ async fn spawned_same_route_reuses_exact_captured_utf16_without_reresolving() {
         inner: MockApiClient::new(vec![]),
         resolutions: AtomicUsize::new(0),
     });
-    let orch = ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
+    let orch = ConversationOrchestrator::into_shared(crate::test_session::new(
         OrchestratorConfig::default(),
         api.clone(),
         tool_registry(),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     ));
     let policy = orch
@@ -536,14 +533,11 @@ async fn changed_profile_rebuilds_tools_with_frozen_mode_and_preserves_custom_so
         inner: MockApiClient::new(vec![]),
         resolutions: AtomicUsize::new(0),
     });
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         OrchestratorConfig::default(),
         api,
         tool_registry(),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     );
     let policy = orch

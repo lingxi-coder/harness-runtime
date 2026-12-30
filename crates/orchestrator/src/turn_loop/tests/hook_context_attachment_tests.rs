@@ -34,15 +34,7 @@ impl Tool for EchoTool {
     fn name(&self) -> &str {
         "Echo"
     }
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<lingxi_core::types::utf16_json::Utf16JsonProjection> =
-            once_cell::sync::Lazy::new(|| {
-                tool_api::tool_trait::generated_builtin_result(
-                    &json!({ "type": "object", "properties": {} }),
-                )
-            });
-        &SCHEMA
-    }
+    crate::test_tool::schema!({"type": "object", "properties": {}});
     /// Declared so a PostToolUse `updatedToolOutput` can FAIL validation
     /// and exercise the `hook_error_during_execution` arm.
     fn output_schema(&self) -> Option<&lingxi_core::types::utf16_json::Utf16JsonProjection> {
@@ -55,49 +47,14 @@ impl Tool for EchoTool {
             });
         Some(&OUT)
     }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
+    crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
 
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024 * 1024
-    }
-    fn is_concurrency_safe(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) -> bool {
-        true
-    }
-    fn is_read_only(&self, _input: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    async fn validate_input(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
     async fn check_permissions(
         &self,
         _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         _ctx: &ToolUseContext,
     ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other {
-                reason: "test".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: permission::result::PermissionMetadata::default(),
-        }
+        crate::test_tool::allow("test")
     }
     async fn description(
         &self,
@@ -196,12 +153,18 @@ impl BuiltinHookHandler for FixedPostHook {
     }
 }
 
-fn post_hook_executor(response: HookResponse) -> Arc<HookExecutorImpl> {
+fn fixed_hook_executor(
+    name: &str,
+    event: HookEventType,
+    response: HookResponse,
+    started: Option<Arc<tokio::sync::Notify>>,
+) -> Arc<HookExecutorImpl> {
     let hook = HookDefinition {
         id: HookId::new(),
-        name: "fixed-post".into(),
-        events: vec![HookEventType::PostToolUse],
+        name: name.into(),
+        events: vec![event],
         if_condition: None,
+        // The builtin id must match FixedPostHook::id(), regardless of the event.
         executor: DefHookExecutor::Builtin {
             handler_id: "fixed-post".into(),
         },
@@ -220,26 +183,44 @@ fn post_hook_executor(response: HookResponse) -> Arc<HookExecutorImpl> {
     registry.register(hook);
     let reg = Arc::new(tokio::sync::RwLock::new(registry));
     let mut exec = HookExecutorImpl::new(reg, Arc::new(UnusedHttp), Arc::new(UnusedRuntime));
-    exec.register_builtin(Arc::new(FixedPostHook {
-        response,
-        started: None,
-    }));
+    exec.register_builtin(Arc::new(FixedPostHook { response, started }));
     Arc::new(exec)
 }
 
-fn orch_with_post_hook(response: HookResponse) -> ConversationOrchestrator {
+fn echo_orch(executor: Arc<HookExecutorImpl>) -> ConversationOrchestrator {
     let mut registry = ToolRegistry::new();
     registry.register_builtin(Arc::new(EchoTool) as Arc<dyn Tool>);
     ConversationOrchestrator::new(
         OrchestratorConfig::default(),
         Arc::new(MockApiClient::new(vec![])),
         Arc::new(registry),
-        post_hook_executor(response),
+        executor,
         Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
         Arc::new(crate::test_support::StaticMemoryProvider::empty()),
         PathBuf::from("/tmp"),
     )
+}
+
+fn post_hook_executor(response: HookResponse) -> Arc<HookExecutorImpl> {
+    fixed_hook_executor("fixed-post", HookEventType::PostToolUse, response, None)
+}
+
+fn orch_with_post_hook(response: HookResponse) -> ConversationOrchestrator {
+    echo_orch(post_hook_executor(response))
+}
+
+#[track_caller]
+fn assert_single_attachment<T: std::fmt::Debug, G>(queued: &[(T, G)]) {
+    assert_eq!(
+        queued.len(),
+        1,
+        "one attachment, got {:?}",
+        queued
+            .iter()
+            .map(|(projection, _)| projection)
+            .collect::<Vec<_>>()
+    );
 }
 
 fn uses() -> Vec<(
@@ -581,54 +562,13 @@ async fn failed_agent_dispatch_consumes_its_child_route_and_admission_failure_ha
     }
 }
 
-/// Same as [`post_hook_executor`] but registered for `PostToolBatch`, the
-/// once-per-batch event fired after every tool in the batch has run.
-fn batch_hook_executor(response: HookResponse) -> Arc<HookExecutorImpl> {
-    let hook = HookDefinition {
-        id: HookId::new(),
-        name: "fixed-batch".into(),
-        events: vec![HookEventType::PostToolBatch],
-        if_condition: None,
-        // Must match `FixedPostHook::id()` — the registry resolves the
-        // builtin by handler id, and a mismatch silently never fires.
-        executor: DefHookExecutor::Builtin {
-            handler_id: "fixed-post".into(),
-        },
-        source: HookSource::Session,
-        blocking: true,
-        timeout: None,
-        priority: 0,
-        once: false,
-        status_message: None,
-        async_rewake: false,
-        async_timeout: None,
-        rewake_message: None,
-        on_failure: None,
-    };
-    let mut registry = HookRegistry::new();
-    registry.register(hook);
-    let reg = Arc::new(tokio::sync::RwLock::new(registry));
-    let mut exec = HookExecutorImpl::new(reg, Arc::new(UnusedHttp), Arc::new(UnusedRuntime));
-    exec.register_builtin(Arc::new(FixedPostHook {
-        response,
-        started: None,
-    }));
-    Arc::new(exec)
-}
-
 fn orch_with_batch_hook(response: HookResponse) -> ConversationOrchestrator {
-    let mut registry = ToolRegistry::new();
-    registry.register_builtin(Arc::new(EchoTool) as Arc<dyn Tool>);
-    ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(registry),
-        batch_hook_executor(response),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(crate::test_support::StaticMemoryProvider::empty()),
-        PathBuf::from("/tmp"),
-    )
+    echo_orch(fixed_hook_executor(
+        "fixed-batch",
+        HookEventType::PostToolBatch,
+        response,
+        None,
+    ))
 }
 
 struct CancellingBatchHook {
@@ -998,15 +938,7 @@ async fn post_tool_use_additional_context_is_queued_as_an_attachment() {
         .await
         .expect("dispatch");
     let queued = orch.take_queued_hook_attachments(&id).await;
-    assert_eq!(
-        queued.len(),
-        1,
-        "one attachment, got {:?}",
-        queued
-            .iter()
-            .map(|(projection, _)| projection)
-            .collect::<Vec<_>>()
-    );
+    assert_single_attachment(&queued);
     assert_eq!(
         queued[0].0.to_json_string().unwrap(),
         format!(
@@ -1568,15 +1500,7 @@ async fn post_tool_use_block_emits_a_blocking_error_attachment_and_meta() {
         .expect("dispatch");
 
     let queued = orch.take_queued_hook_attachments(&id).await;
-    assert_eq!(
-        queued.len(),
-        1,
-        "one attachment, got {:?}",
-        queued
-            .iter()
-            .map(|(projection, _)| projection)
-            .collect::<Vec<_>>()
-    );
+    assert_single_attachment(&queued);
     assert_eq!(
         queued[0].0.to_json_string().unwrap(),
         format!(
@@ -1635,15 +1559,7 @@ async fn post_tool_use_prevent_continuation_is_persisted_as_an_attachment() {
         .expect("dispatch");
 
     let queued = orch.take_queued_hook_attachments(&id).await;
-    assert_eq!(
-        queued.len(),
-        1,
-        "one attachment, got {:?}",
-        queued
-            .iter()
-            .map(|(projection, _)| projection)
-            .collect::<Vec<_>>()
-    );
+    assert_single_attachment(&queued);
     assert_eq!(
         queued[0].0.to_json_string().unwrap(),
         format!(
@@ -1774,15 +1690,7 @@ async fn schema_mismatch_notice_is_an_attachment_the_model_never_sees() {
         "the schema-mismatch notice must not reach the model: {injected:?}"
     );
     let queued = orch.take_queued_hook_attachments(&id).await;
-    assert_eq!(
-        queued.len(),
-        1,
-        "one attachment, got {:?}",
-        queued
-            .iter()
-            .map(|(projection, _)| projection)
-            .collect::<Vec<_>>()
-    );
+    assert_single_attachment(&queued);
     assert_eq!(
         queued[0].0.string_at("/type"),
         Some("hook_error_during_execution")
@@ -1864,36 +1772,12 @@ fn orch_with_pre_hook_and_output(
     ConversationOrchestrator,
     Arc<tokio::sync::RwLock<HookRegistry>>,
 ) {
-    let hook = HookDefinition {
-        id: HookId::new(),
-        name: "fixed-pre".into(),
-        events: vec![HookEventType::PreToolUse],
-        if_condition: None,
-        executor: DefHookExecutor::Builtin {
-            handler_id: "fixed-post".into(),
-        },
-        source: HookSource::Session,
-        blocking: true,
-        timeout: None,
-        priority: 0,
-        once: false,
-        status_message: None,
-        async_rewake: false,
-        async_timeout: None,
-        rewake_message: None,
-        on_failure: None,
-    };
-    let mut registry = HookRegistry::new();
-    registry.register(hook);
-    let mut exec = HookExecutorImpl::new(
-        Arc::new(tokio::sync::RwLock::new(registry)),
-        Arc::new(UnusedHttp),
-        Arc::new(UnusedRuntime),
-    );
-    exec.register_builtin(Arc::new(FixedPostHook {
+    let exec = fixed_hook_executor(
+        "fixed-pre",
+        HookEventType::PreToolUse,
         response,
-        started: hook_started,
-    }));
+        hook_started,
+    );
     let mut tools = ToolRegistry::new();
     tools.register_builtin(Arc::new(EchoTool) as Arc<dyn Tool>);
     let mod_registry = Arc::new(tokio::sync::RwLock::new(HookRegistry::new()));
@@ -1901,7 +1785,7 @@ fn orch_with_pre_hook_and_output(
         OrchestratorConfig::default(),
         Arc::new(MockApiClient::new(vec![])),
         Arc::new(tools),
-        Arc::new(exec),
+        exec,
         Arc::new(NoOpPermissionGate),
         output,
         Arc::new(crate::test_support::StaticMemoryProvider::empty()),
@@ -2210,15 +2094,7 @@ async fn pre_tool_use_prevent_continuation_is_persisted_as_an_attachment() {
         .await
         .expect("dispatch");
     let queued = orch.take_queued_hook_attachments(&id).await;
-    assert_eq!(
-        queued.len(),
-        1,
-        "one attachment, got {:?}",
-        queued
-            .iter()
-            .map(|(projection, _)| projection)
-            .collect::<Vec<_>>()
-    );
+    assert_single_attachment(&queued);
     assert_eq!(
         queued[0].0.to_json_string().unwrap(),
         format!(
@@ -2330,63 +2206,22 @@ async fn deferred_tool_persists_traceparent_when_current_trace_is_attached() {
 /// A PreToolUse `additionalContext` gets the same treatment.
 #[tokio::test]
 async fn pre_tool_use_additional_context_is_queued_and_rendered_as_meta() {
-    let hook = HookDefinition {
-        id: HookId::new(),
-        name: "fixed-pre".into(),
-        events: vec![HookEventType::PreToolUse],
-        if_condition: None,
-        executor: DefHookExecutor::Builtin {
-            handler_id: "fixed-post".into(),
-        },
-        source: HookSource::Session,
-        blocking: true,
-        timeout: None,
-        priority: 0,
-        once: false,
-        status_message: None,
-        async_rewake: false,
-        async_timeout: None,
-        rewake_message: None,
-        on_failure: None,
-    };
-    let mut registry = HookRegistry::new();
-    registry.register(hook);
-    let reg = Arc::new(tokio::sync::RwLock::new(registry));
-    let mut exec = HookExecutorImpl::new(reg, Arc::new(UnusedHttp), Arc::new(UnusedRuntime));
-    exec.register_builtin(Arc::new(FixedPostHook {
-        response: HookResponse {
+    let orch = echo_orch(fixed_hook_executor(
+        "fixed-pre",
+        HookEventType::PreToolUse,
+        HookResponse {
             additional_context: Some("PRE-CTX".into()),
             ..HookResponse::default()
         },
-        started: None,
-    }));
-    let mut tools = ToolRegistry::new();
-    tools.register_builtin(Arc::new(EchoTool) as Arc<dyn Tool>);
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(tools),
-        Arc::new(exec),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(crate::test_support::StaticMemoryProvider::empty()),
-        PathBuf::from("/tmp"),
-    );
+        None,
+    ));
     let uses = uses();
     let id = uses[0].0.clone();
     let (_results, _prevent, injected, _mods) = dispatch_tool_uses_tracked(&orch, &uses, None)
         .await
         .expect("dispatch");
     let queued = orch.take_queued_hook_attachments(&id).await;
-    assert_eq!(
-        queued.len(),
-        1,
-        "one attachment, got {:?}",
-        queued
-            .iter()
-            .map(|(projection, _)| projection)
-            .collect::<Vec<_>>()
-    );
+    assert_single_attachment(&queued);
     assert_eq!(queued[0].0.string_at("/hookName"), Some("PreToolUse:Echo"));
     let rendering = injected
         .iter()

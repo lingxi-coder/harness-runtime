@@ -451,6 +451,10 @@ enum FakeResponse {
 }
 
 impl FakeTransport {
+    fn successful() -> Arc<Self> {
+        Self::always(ProviderResponse::json(200, ok_response_json()))
+    }
+
     /// Return the same response on every call.
     fn always(resp: ProviderResponse) -> Arc<Self> {
         Arc::new(Self {
@@ -1031,6 +1035,34 @@ impl Drop for HookRetirementProbe {
     }
 }
 
+fn empty_request(model: &str) -> crate::MessagesCreateRequest {
+    crate::MessagesCreateRequest::new(model, None, None, Vec::new(), Vec::new())
+}
+
+fn bedrock_adapter(model: &str, transport: Arc<dyn Transport>) -> ApiService {
+    make_adapter_for_protocol_with_transport(
+        ProtocolFamily::BedrockClaude,
+        ProviderId::BedrockClaude,
+        "https://bedrock.example.test",
+        "bedrock",
+        model,
+        transport,
+    )
+}
+
+fn lock_cache_and_thinking() -> (
+    std::sync::MutexGuard<'static, ()>,
+    std::sync::MutexGuard<'static, ()>,
+) {
+    let cache = CACHE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let thinking = THINKING_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    (cache, thinking)
+}
+
 fn ok_response_json() -> serde_json::Value {
     serde_json::json!({
         "id": "msg_test",
@@ -1300,7 +1332,7 @@ fn make_adapter_for_protocol(
         base_url,
         "p",
         "model",
-        FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+        FakeTransport::successful(),
     )
 }
 
@@ -1518,7 +1550,7 @@ fn native_capability_adapter(profiles: Vec<ProviderProfile>) -> ApiService {
         })
         .expect("client"),
     );
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     ApiService::new(
         client,
         transport,
@@ -1673,7 +1705,7 @@ fn reasoning_route_fixture() -> ApiService {
     .collect();
     ApiService::new(
         Arc::new(ModelRuntime::from_config(ClientConfig { providers }).unwrap()),
-        FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+        FakeTransport::successful(),
         Default::default(),
         Default::default(),
         "test",
@@ -3004,12 +3036,7 @@ async fn run_bedrock_afk_stream_retry(
     use futures::StreamExt;
     use lingxi_llm_client::NativeAnthropicRequestContext;
 
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_BEDROCK_BASE_URL",
         "CLAUDE_CODE_SIMULATE_PROXY_USAGE",
@@ -3037,14 +3064,7 @@ async fn run_bedrock_afk_stream_retry(
             frames: successful_bedrock_anthropic_frames(model),
         },
     ]);
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::BedrockClaude,
-        ProviderId::BedrockClaude,
-        "https://bedrock.example.test",
-        "bedrock",
-        model,
-        transport.clone(),
-    );
+    let service = bedrock_adapter(model, transport.clone());
     let scope = crate::thinking_scope::ThinkingRecoveryScope::default();
     let mut request = LlmRequest::new(model).with_user_text("Hi");
     request.profile = Some("bedrock".into());

@@ -108,17 +108,7 @@ async fn context_collapse_projects_initial_and_retry_snapshots_without_mutating_
         }],
         None,
     );
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::env::temp_dir(),
-    )
-    .with_compaction(compactor);
+    let orch = crate::test_session::empty(std::env::temp_dir()).with_compaction(compactor);
 
     let prepared = orch.apply_context_collapse_projection(PreparedModelCall {
         history_snapshot: raw.clone(),
@@ -156,14 +146,11 @@ async fn batched_turn_uses_shared_model_call_preparer() {
         }],
         Some("end_turn"),
     )]));
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         OrchestratorConfig::default(),
         api.clone(),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     )
     .with_model_call_preparer(preparer.clone());
@@ -270,14 +257,11 @@ async fn thinking_strip_persistence_ignores_worker_only_rejections() {
     }
     let worker = MessageId::new();
     let main = MessageId::new();
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         OrchestratorConfig::default(),
         Arc::new(SharedRecoveryApi([(worker, 0)].into_iter().collect())),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     );
     orch.session

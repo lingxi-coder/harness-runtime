@@ -101,9 +101,14 @@ pub mod transcript_paths;
 pub mod turn_loop;
 mod vision_model_call;
 
+#[cfg(test)]
+mod test_session;
+
 // Preserve runtime hook/permission aliases and fixed-memory helpers at their
 // existing paths; the module gates its scripted clients and recording mocks.
 pub mod test_support;
+#[cfg(test)]
+mod test_tool;
 
 /// Streaming-path test fixtures (`MockStreamingApiClient`, `scripted!`).
 #[cfg(any(test, feature = "test-support"))]

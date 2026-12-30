@@ -20,9 +20,7 @@
 
 use crate::conversation::hooks_impl::GoalEvalOutcome;
 use crate::conversation::MessageId;
-use crate::test_support::{
-    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
-};
+use crate::test_support::{MockApiClient, MockOutputStream};
 use crate::ConversationOrchestrator;
 use crate::OrchestratorConfig;
 use std::path::PathBuf;
@@ -30,17 +28,7 @@ use std::sync::Arc;
 use tool_api::registry::ToolRegistry;
 
 fn orch(bus: Arc<telemetry::AnalyticsBus>) -> ConversationOrchestrator {
-    ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::with_files(vec![])),
-        PathBuf::from("/work/repo"),
-    )
-    .with_analytics_bus(bus)
+    crate::test_session::empty(PathBuf::from("/work/repo")).with_analytics_bus(bus)
 }
 
 async fn bus_and_sink() -> (Arc<telemetry::AnalyticsBus>, Arc<telemetry::InMemorySink>) {
@@ -440,14 +428,11 @@ fn orch_with_api(
     bus: Arc<telemetry::AnalyticsBus>,
     api: Arc<dyn crate::OrchestratorApiClient>,
 ) -> ConversationOrchestrator {
-    ConversationOrchestrator::new(
+    crate::test_session::new(
         OrchestratorConfig::default(),
         api,
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::with_files(vec![])),
         PathBuf::from("/work/repo"),
     )
     .with_analytics_bus(bus)

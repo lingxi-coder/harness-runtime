@@ -198,7 +198,7 @@ async fn a_transport_failure_keeps_unknown_execution_outcome() {
 
 #[tokio::test]
 async fn rejected_dispatch_admission_never_sends_or_marks_the_attempt() {
-    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let transport = FakeTransport::successful();
     let service = make_adapter_with_retries(transport.clone(), Some(0));
     let probe = Arc::new(AttemptProbe::default());
     service.set_model_attempt_hooks(Arc::new(probe.clone()));
@@ -354,7 +354,7 @@ async fn stalled_stream_error_body_times_out_and_settles_once() {
 #[tokio::test]
 async fn owned_main_request_requires_and_settles_its_registered_attempt() {
     for bind_hooks in [false, true] {
-        let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+        let transport = FakeTransport::successful();
         let service = make_adapter_with_retries(transport.clone(), Some(0));
         service.set_thinking(crate::model::thinking::ThinkingConfig::Disabled);
         let probe = Arc::new(AttemptProbe::default());
@@ -412,7 +412,7 @@ async fn owned_main_request_requires_and_settles_its_registered_attempt() {
 #[tokio::test]
 async fn scope_quota_rechecks_revocation_after_awaited_host_admission() {
     for streaming in [false, true] {
-        let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+        let transport = FakeTransport::successful();
         let quota = scope_quota(1);
         let service = Arc::new(
             make_adapter_with_retries(transport.clone(), Some(0))
@@ -520,7 +520,7 @@ async fn scope_quota_checks_final_codec_fields_and_rejects_generation_multiplier
             serde_json::json!({"best_of": 3}),
         ),
     ] {
-        let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+        let transport = FakeTransport::successful();
         let quota = scope_quota(1);
         let service = scope_wire_service(protocol, extra, AuthStrategy::None, transport.clone())
             .with_scope_output_quota(Some(quota.clone()));
@@ -548,7 +548,7 @@ async fn scope_quota_validates_real_sdk_wire_limits_for_supported_protocols() {
         ProtocolFamily::GeminiGenerateContent,
         ProtocolFamily::GeminiInteractions,
     ] {
-        let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+        let transport = FakeTransport::successful();
         let quota = scope_quota(1);
         let service = scope_wire_service(
             protocol,
@@ -576,7 +576,7 @@ async fn scope_quota_validates_real_sdk_wire_limits_for_supported_protocols() {
 #[tokio::test]
 async fn scope_quota_never_drops_the_limit_for_unsupported_subscription_routes() {
     for auth in [AuthStrategy::ChatGptOAuth, AuthStrategy::ChatGptPlan] {
-        let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+        let transport = FakeTransport::successful();
         let quota = scope_quota(1);
         let service = scope_wire_service(
             ProtocolFamily::OpenAiResponses,

@@ -16,12 +16,7 @@ fn bedrock_stream_fixture_uses_eventstream_crc_and_chunk_envelope() {
 async fn native_stream_hq_unknown_400_uses_the_same_provenance_guards() {
     use futures::StreamExt;
 
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_BEDROCK_BASE_URL",
         "CLAUDE_CODE_SIMULATE_PROXY_USAGE",
@@ -47,14 +42,7 @@ async fn native_stream_hq_unknown_400_uses_the_same_provenance_guards() {
             frames: successful_bedrock_anthropic_frames(model),
         },
     ]);
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::BedrockClaude,
-        ProviderId::BedrockClaude,
-        "https://bedrock.example.test",
-        "bedrock",
-        model,
-        transport.clone(),
-    );
+    let service = bedrock_adapter(model, transport.clone());
     let scope = crate::thinking_scope::ThinkingRecoveryScope::default();
     let mut request = LlmRequest::new(model).with_user_text("Hi");
     request.profile = Some("bedrock".into());
@@ -87,12 +75,7 @@ async fn native_stream_hq_unknown_400_uses_the_same_provenance_guards() {
 async fn ordinary_stream_context_1m_generic_refusal_retires_tbc_before_context_1m_retry() {
     use futures::StreamExt;
 
-    let _cache_env_lock = CACHE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let _thinking_env_lock = THINKING_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let (_cache_env_lock, _thinking_env_lock) = lock_cache_and_thinking();
     let _restore = CacheEnvRestore::clear(&[
         "ANTHROPIC_BASE_URL",
         "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL",
@@ -117,14 +100,7 @@ async fn ordinary_stream_context_1m_generic_refusal_retires_tbc_before_context_1
             frames: successful_bedrock_anthropic_frames(model),
         },
     ]);
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::BedrockClaude,
-        ProviderId::BedrockClaude,
-        "https://bedrock.example.test",
-        "bedrock",
-        model,
-        transport.clone(),
-    );
+    let service = bedrock_adapter(model, transport.clone());
     let scope = crate::thinking_scope::ThinkingRecoveryScope::default();
     let model_key = native_foundry_model_key(&model.encode_utf16().collect::<Vec<_>>());
     let mut request = LlmRequest::new(model).with_user_text("Hi");
@@ -198,14 +174,7 @@ async fn ordinary_stream_context_1m_retry_latches_at_message_start_and_suppresse
             frames: successful_bedrock_anthropic_frames(model),
         },
     ]);
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::BedrockClaude,
-        ProviderId::BedrockClaude,
-        "https://bedrock.example.test",
-        "bedrock",
-        model,
-        transport.clone(),
-    );
+    let service = bedrock_adapter(model, transport.clone());
     let scope = crate::thinking_scope::ThinkingRecoveryScope::default();
     let model_key = native_foundry_model_key(&model.encode_utf16().collect::<Vec<_>>());
     let mut request = LlmRequest::new(model).with_user_text("Hi");
@@ -281,14 +250,7 @@ async fn ordinary_stream_context_1m_retry_without_message_start_does_not_latch()
             frames: Vec::new(),
         },
     ]);
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::BedrockClaude,
-        ProviderId::BedrockClaude,
-        "https://bedrock.example.test",
-        "bedrock",
-        model,
-        transport.clone(),
-    );
+    let service = bedrock_adapter(model, transport.clone());
     let scope = crate::thinking_scope::ThinkingRecoveryScope::default();
     let key = native_foundry_model_key(&model.encode_utf16().collect::<Vec<_>>());
     let mut request = LlmRequest::new(model).with_user_text("Hi");

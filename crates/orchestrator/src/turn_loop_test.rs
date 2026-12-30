@@ -13,6 +13,28 @@ macro_rules! source_fixture {
     };
 }
 
+fn test_roots(cwd: &std::path::Path) -> permission::FsRoots {
+    permission::FsRoots {
+        cwd: cwd.to_path_buf(),
+        home: Some(cwd.to_path_buf()),
+        lingxi_home: cwd.join(".lingxi"),
+    }
+}
+
+async fn load_mod_registry(
+    name: &str,
+    root: &std::path::Path,
+    module: &std::path::Path,
+) -> hooks::HookRegistry {
+    let host = hooks::mods::ModHost::start(None).await.unwrap();
+    host.load(name, root, module, source_fixture!({}))
+        .await
+        .unwrap();
+    let mut registry = hooks::HookRegistry::new();
+    registry.set_mod_host(host);
+    registry
+}
+
 fn exact_text_display(block: &lingxi_core::types::ContentBlock) -> &str {
     match block {
         lingxi_core::types::ContentBlock::Text { text, .. } => text,
@@ -40,25 +62,16 @@ fn exact_text_display(block: &lingxi_core::types::ContentBlock) -> &str {
 #[cfg(test)]
 mod terminal_sequence_tests {
     use crate::conversation::ConversationOrchestrator;
-    use crate::test_support::{
-        noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate,
-        StaticMemoryProvider,
-    };
+    use crate::test_support::MockOutputStream;
     use crate::turn_loop::apply_terminal_sequence;
-    use crate::OrchestratorConfig;
     use std::path::PathBuf;
     use std::sync::Arc;
     use tool_api::registry::ToolRegistry;
 
     fn orch_with_output(output: Arc<MockOutputStream>) -> ConversationOrchestrator {
-        ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
+        crate::test_session::with_tools(
             Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             output,
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         )
     }
@@ -292,8 +305,7 @@ mod read_file_state_tests {
     use tool_api::progress::ToolProgressSender;
     use tool_api::registry::ToolRegistry;
     use tool_api::tool_trait::{
-        DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
-        ValidationError,
+        DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError,
     };
 
     /// Minimal Read/Edit/Write-shaped stub. Resolves `file_path` against
@@ -323,53 +335,14 @@ mod read_file_state_tests {
             });
             &SCHEMA
         }
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
 
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        fn is_read_only(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        async fn validate_input(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
         async fn check_permissions(
             &self,
             _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -415,6 +388,13 @@ mod read_file_state_tests {
     /// Build an orchestrator whose registry contains the given stub tools,
     /// rooted at `cwd`. The API queue is empty (these tests drive
     /// `dispatch_tool_uses` directly, never `run_turn`).
+    fn stub_read_tool(cwd: &std::path::Path) -> Arc<StubFileTool> {
+        Arc::new(StubFileTool {
+            name: "Read",
+            cwd: cwd.to_path_buf(),
+        })
+    }
+
     fn orch_with_tools(cwd: PathBuf, tools: Vec<Arc<dyn Tool>>) -> ConversationOrchestrator {
         orch_with_tools_and_gate(cwd, tools, Arc::new(NoOpPermissionGate))
     }
@@ -534,50 +514,16 @@ mod read_file_state_tests {
             "ExactInputEcho"
         }
 
-        fn input_schema(&self) -> &Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<Utf16JsonProjection> =
-                once_cell::sync::Lazy::new(|| source_fixture!({ "type": "object" }));
-            &SCHEMA
-        }
+        crate::test_tool::schema!({"type": "object"});
 
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
-
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-
-        fn max_result_size_chars(&self) -> usize {
-            1024
-        }
-
-        fn is_concurrency_safe(&self, _input: &Utf16JsonProjection) -> bool {
-            true
-        }
-
-        fn is_read_only(&self, _input: &Utf16JsonProjection) -> bool {
-            true
-        }
+        crate::test_tool::metadata!(max_chars = 1024, concurrent = true, read_only = true);
 
         async fn check_permissions(
             &self,
             _input: &Utf16JsonProjection,
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: Default::default(),
-            }
+            crate::test_tool::allow("test")
         }
 
         async fn description(
@@ -705,10 +651,7 @@ mod read_file_state_tests {
         tokio::fs::write(dir.path().join("real.txt"), "RECOVERED")
             .await
             .unwrap();
-        let tool = Arc::new(StubFileTool {
-            name: "Read",
-            cwd: dir.path().to_path_buf(),
-        });
+        let tool = stub_read_tool(dir.path());
         let orch = orch_with_tools(dir.path().to_path_buf(), vec![tool]);
 
         let tuid = ToolUseId::new();
@@ -765,10 +708,7 @@ mod read_file_state_tests {
         tokio::fs::write(dir.path().join("real.txt"), "RECOVERED")
             .await
             .unwrap();
-        let tool = Arc::new(StubFileTool {
-            name: "Read",
-            cwd: dir.path().to_path_buf(),
-        });
+        let tool = stub_read_tool(dir.path());
         let gate = Arc::new(RecordingUpdateGate::default());
         let orch = orch_with_tools_and_gate(dir.path().to_path_buf(), vec![tool], gate.clone());
         let tool_use_id = ToolUseId::new();
@@ -885,10 +825,7 @@ mod read_file_state_tests {
         tokio::fs::write(dir.path().join("real.txt"), "RECOVERED")
             .await
             .unwrap();
-        let tool = Arc::new(StubFileTool {
-            name: "Read",
-            cwd: dir.path().to_path_buf(),
-        });
+        let tool = stub_read_tool(dir.path());
         let gate = Arc::new(RecordingUpdateGate::default());
         let orch = orch_with_tools_and_gate(dir.path().to_path_buf(), vec![tool], gate.clone());
         let tool_use_id = ToolUseId::new();
@@ -930,10 +867,7 @@ mod read_file_state_tests {
         tokio::fs::write(dir.path().join("real.txt"), "SHOULD_NOT_READ")
             .await
             .unwrap();
-        let tool = Arc::new(StubFileTool {
-            name: "Read",
-            cwd: dir.path().to_path_buf(),
-        });
+        let tool = stub_read_tool(dir.path());
         let orch = orch_with_tools(dir.path().to_path_buf(), vec![tool]);
 
         let tuid = ToolUseId::new();
@@ -990,16 +924,8 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("recovery-mod", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut hook_registry = hooks::HookRegistry::new();
-        hook_registry.set_mod_host(host);
-        let tool = Arc::new(StubFileTool {
-            name: "Read",
-            cwd: dir.path().to_path_buf(),
-        });
+        let hook_registry = super::load_mod_registry("recovery-mod", dir.path(), &module).await;
+        let tool = stub_read_tool(dir.path());
         let orch = orch_with_tools(dir.path().to_path_buf(), vec![tool])
             .with_hook_registry(Arc::new(tokio::sync::RwLock::new(hook_registry)));
         let tool_use_id = ToolUseId::new();
@@ -1047,12 +973,7 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("recovery-lazy", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("recovery-lazy", dir.path(), &module).await;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let permission_checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let tool = Arc::new(SchemaCallTrackerTool {
@@ -1104,10 +1025,7 @@ mod read_file_state_tests {
         tokio::fs::write(dir.path().join("real.txt"), "SHOULD_NOT_READ")
             .await
             .unwrap();
-        let tool = Arc::new(StubFileTool {
-            name: "Read",
-            cwd: dir.path().to_path_buf(),
-        });
+        let tool = stub_read_tool(dir.path());
         let gate = Arc::new(PolicyPermissionGate::new(
             Arc::new(PermissionPolicy::from_rules(
                 permission::PermissionMode::Default,
@@ -1149,10 +1067,7 @@ mod read_file_state_tests {
     #[tokio::test]
     async fn orphaned_permission_noop_when_already_resolved() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let tool = Arc::new(StubFileTool {
-            name: "Read",
-            cwd: dir.path().to_path_buf(),
-        });
+        let tool = stub_read_tool(dir.path());
         let orch = orch_with_tools(dir.path().to_path_buf(), vec![tool]);
 
         let tuid = ToolUseId::new();
@@ -1210,10 +1125,7 @@ mod read_file_state_tests {
     #[tokio::test]
     async fn orphaned_permission_noop_when_tool_use_absent() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let tool = Arc::new(StubFileTool {
-            name: "Read",
-            cwd: dir.path().to_path_buf(),
-        });
+        let tool = stub_read_tool(dir.path());
         let orch = orch_with_tools(dir.path().to_path_buf(), vec![tool]);
         let recovered = orch
             .run_orphaned_permission(
@@ -1236,10 +1148,7 @@ mod read_file_state_tests {
         // queryHelpers.ts:256-259): emit/push NOTHING but report handled
         // (`Ok(true)`) so the caller's per-id gate is consumed.
         let dir = tempfile::tempdir().expect("tempdir");
-        let tool = Arc::new(StubFileTool {
-            name: "Read",
-            cwd: dir.path().to_path_buf(),
-        });
+        let tool = stub_read_tool(dir.path());
         let orch = orch_with_tools(dir.path().to_path_buf(), vec![tool]);
 
         let tuid = ToolUseId::new();
@@ -1284,10 +1193,7 @@ mod read_file_state_tests {
         tokio::fs::write(dir.path().join("b.txt"), "BBB")
             .await
             .unwrap();
-        let tool = Arc::new(StubFileTool {
-            name: "Read",
-            cwd: dir.path().to_path_buf(),
-        });
+        let tool = stub_read_tool(dir.path());
         let orch = orch_with_tools(dir.path().to_path_buf(), vec![tool]);
 
         let (id1, id2) = (ToolUseId::new(), ToolUseId::new());
@@ -1343,10 +1249,7 @@ mod read_file_state_tests {
         tokio::fs::write(dir.path().join("real.txt"), "ONCE")
             .await
             .unwrap();
-        let tool = Arc::new(StubFileTool {
-            name: "Read",
-            cwd: dir.path().to_path_buf(),
-        });
+        let tool = stub_read_tool(dir.path());
         let orch = orch_with_tools(dir.path().to_path_buf(), vec![tool]);
 
         let tuid = ToolUseId::new();
@@ -1374,6 +1277,31 @@ mod read_file_state_tests {
     // ----- JSON-schema input-validation gate -------------------------------
     // Exercise the shared Native schema gate at the dispatcher boundary.
     // Concrete Native diagnostics have separate raw-byte oracle fixtures.
+
+    fn schemic_uses() -> Vec<(ToolUseId, String, Utf16JsonProjection, Option<String>)> {
+        vec![(
+            ToolUseId::new(),
+            "Schemic".to_string(),
+            source_fixture!({"path":"/x"}),
+            None,
+        )]
+    }
+
+    fn schema_tracker(called: Arc<std::sync::atomic::AtomicBool>) -> Arc<SchemaCallTrackerTool> {
+        Arc::new(SchemaCallTrackerTool {
+            called,
+            rejected_message_id: None,
+            permission_checks: None,
+        })
+    }
+
+    fn schema_orch(
+        registry: hooks::HookRegistry,
+        called: Arc<std::sync::atomic::AtomicBool>,
+    ) -> ConversationOrchestrator {
+        orch_with_tools(PathBuf::from("/tmp"), vec![schema_tracker(called)])
+            .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)))
+    }
 
     fn schema_gate_tool_result(block: &lingxi_core::types::ContentBlock) -> (&str, bool) {
         match block {
@@ -1413,14 +1341,7 @@ mod read_file_state_tests {
             });
             &SCHEMA
         }
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
 
         fn output_schema(&self) -> Option<&lingxi_core::types::utf16_json::Utf16JsonProjection> {
             static SCHEMA: once_cell::sync::Lazy<
@@ -1460,31 +1381,6 @@ mod read_file_state_tests {
                 .at_pointer("/mappedError")
                 .and_then(lingxi_core::types::utf16_json::JsonValueView::as_bool)
         }
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        fn is_read_only(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        async fn validate_input(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
         async fn on_input_schema_rejected(
             &self,
             _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
@@ -1503,14 +1399,7 @@ mod read_file_state_tests {
             if let Some(counter) = &self.permission_checks {
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -1550,14 +1439,7 @@ mod read_file_state_tests {
     #[tokio::test]
     async fn schema_gate_rejects_missing_required_field() {
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let orch = orch_with_tools(
-            PathBuf::from("/tmp"),
-            vec![Arc::new(SchemaCallTrackerTool {
-                called: called.clone(),
-                rejected_message_id: None,
-                permission_checks: None,
-            })],
-        );
+        let orch = orch_with_tools(PathBuf::from("/tmp"), vec![schema_tracker(called.clone())]);
         let uses = vec![(
             ToolUseId::new(),
             "Schemic".to_string(),
@@ -1583,20 +1465,8 @@ mod read_file_state_tests {
     #[tokio::test]
     async fn schema_gate_passes_valid_input_through_to_call() {
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let orch = orch_with_tools(
-            PathBuf::from("/tmp"),
-            vec![Arc::new(SchemaCallTrackerTool {
-                called: called.clone(),
-                rejected_message_id: None,
-                permission_checks: None,
-            })],
-        );
-        let uses = vec![(
-            ToolUseId::new(),
-            "Schemic".to_string(),
-            source_fixture!({ "path": "/x" }),
-            None,
-        )];
+        let orch = orch_with_tools(PathBuf::from("/tmp"), vec![schema_tracker(called.clone())]);
+        let uses = schemic_uses();
         let results = dispatch_tool_uses(&orch, &uses).await.expect("dispatch");
         assert_eq!(results.len(), 1);
         let (content, _is_error) = schema_gate_tool_result(&results[0]);
@@ -1633,33 +1503,12 @@ mod read_file_state_tests {
             });
             &SCHEMA
         }
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::metadata!(
+            max_chars = 1024 * 1024,
+            concurrent = true,
+            read_only = false
+        );
 
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        fn is_read_only(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            false
-        }
         async fn check_permissions(
             &self,
             _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
@@ -1668,14 +1517,7 @@ mod read_file_state_tests {
             if let Some(permission_checks) = &self.permission_checks {
                 permission_checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test tool".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test tool")
         }
         async fn description(
             &self,
@@ -1722,47 +1564,17 @@ mod read_file_state_tests {
         fn name(&self) -> &str {
             self.name
         }
-        fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<
-                lingxi_core::types::utf16_json::Utf16JsonProjection,
-            > = once_cell::sync::Lazy::new(|| source_fixture!({"type":"object"}));
-            &SCHEMA
-        }
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::schema!({"type": "object"});
+        crate::test_tool::metadata!(max_chars = 1024, concurrent = false, read_only = false);
 
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
         fn is_mcp(&self) -> bool {
             true
-        }
-        fn is_concurrency_safe(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            false
-        }
-        fn is_read_only(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            false
         }
         async fn tool_check_permission_ceiling(
             &self,
             _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         ) -> Option<lingxi_core::host::McpPermissionCeiling> {
             Some(lingxi_core::host::McpPermissionCeiling::Ask)
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024
         }
         async fn check_permissions(
             &self,
@@ -1956,12 +1768,7 @@ mod read_file_state_tests {
             "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("permission-probe", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("permission-probe", dir.path(), &module).await;
 
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let tool = Arc::new(McpCeilingProbeTool {
@@ -1969,11 +1776,7 @@ mod read_file_state_tests {
             called: called.clone(),
         });
         let cwd = dir.path().to_path_buf();
-        let roots = permission::FsRoots {
-            cwd: cwd.clone(),
-            home: Some(cwd.clone()),
-            lingxi_home: cwd.join(".lingxi"),
-        };
+        let roots = super::test_roots(&cwd);
         let policy = Arc::new(
             PermissionPolicy::from_rules(permission::PermissionMode::Default, rules)
                 .with_roots(roots),
@@ -2054,11 +1857,7 @@ mod read_file_state_tests {
             permission_checks: None,
         }));
         let cwd = dir.path().to_path_buf();
-        let roots = permission::FsRoots {
-            cwd: cwd.clone(),
-            home: Some(cwd.clone()),
-            lingxi_home: cwd.join(".lingxi"),
-        };
+        let roots = super::test_roots(&cwd);
         let rules: Vec<PermissionRule> = content_rule
             .map(|content| PermissionRule {
                 value: PermissionRuleValue::from_rule_string(content),
@@ -2132,28 +1931,10 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("deny-test", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("deny-test", dir.path(), &module).await;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let orch = orch_with_tools(
-            PathBuf::from("/tmp"),
-            vec![Arc::new(SchemaCallTrackerTool {
-                called: called.clone(),
-                rejected_message_id: None,
-                permission_checks: None,
-            })],
-        )
-        .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
-        let uses = vec![(
-            ToolUseId::new(),
-            "Schemic".to_string(),
-            source_fixture!({ "path": "/x" }),
-            None,
-        )];
+        let orch = schema_orch(registry, called.clone());
+        let uses = schemic_uses();
         let results = dispatch_tool_uses(&orch, &uses).await.unwrap();
         let (content, is_error) = schema_gate_tool_result(&results[0]);
         assert!(is_error);
@@ -2184,27 +1965,15 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("session-test", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("session-test", dir.path(), &module).await;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let session_cwd = tool_api::SessionCwd::new(first_cwd.clone(), vec![first_cwd.clone()]);
         let cwd_cell = Arc::new(std::sync::Mutex::new(first_cwd.clone()));
         session_cwd.link_live_cwd(cwd_cell.clone());
-        let orch = orch_with_tools(
-            first_cwd.clone(),
-            vec![Arc::new(SchemaCallTrackerTool {
-                called: called.clone(),
-                rejected_message_id: None,
-                permission_checks: None,
-            })],
-        )
-        .with_current_cwd(cwd_cell)
-        .with_session_cwd(session_cwd.clone())
-        .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
+        let orch = orch_with_tools(first_cwd.clone(), vec![schema_tracker(called.clone())])
+            .with_current_cwd(cwd_cell)
+            .with_session_cwd(session_cwd.clone())
+            .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
         let (id, model) = {
             let mut session = orch.session.lock().await;
             session
@@ -2290,22 +2059,9 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("rewrite-test", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("rewrite-test", dir.path(), &module).await;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let orch = orch_with_tools(
-            PathBuf::from("/tmp"),
-            vec![Arc::new(SchemaCallTrackerTool {
-                called: called.clone(),
-                rejected_message_id: None,
-                permission_checks: None,
-            })],
-        )
-        .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
+        let orch = schema_orch(registry, called.clone());
         let uses = vec![(
             ToolUseId::new(),
             "Schemic".to_string(),
@@ -2342,28 +2098,10 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("check-test", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("check-test", dir.path(), &module).await;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let orch = orch_with_tools(
-            PathBuf::from("/tmp"),
-            vec![Arc::new(SchemaCallTrackerTool {
-                called: called.clone(),
-                rejected_message_id: None,
-                permission_checks: None,
-            })],
-        )
-        .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
-        let uses = vec![(
-            ToolUseId::new(),
-            "Schemic".to_string(),
-            source_fixture!({"path":"/x"}),
-            None,
-        )];
+        let orch = schema_orch(registry, called.clone());
+        let uses = schemic_uses();
         let results = dispatch_tool_uses(&orch, &uses).await.unwrap();
         let (content, is_error) = schema_gate_tool_result(&results[0]);
         assert!(is_error);
@@ -2401,12 +2139,7 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("permission-phase", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("permission-phase", dir.path(), &module).await;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let permission_checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut tools = ToolRegistry::new();
@@ -2415,11 +2148,7 @@ mod read_file_state_tests {
             permission_checks: Some(permission_checks.clone()),
         }));
         let cwd = dir.path().to_path_buf();
-        let roots = permission::FsRoots {
-            cwd: cwd.clone(),
-            home: Some(cwd.clone()),
-            lingxi_home: cwd.join(".lingxi"),
-        };
+        let roots = super::test_roots(&cwd);
         let policy = Arc::new(
             PermissionPolicy::from_rules(permission::PermissionMode::DontAsk, vec![])
                 .with_roots(roots),
@@ -2529,23 +2258,14 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("org-ceiling", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("org-ceiling", dir.path(), &module).await;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let tool = Arc::new(McpCeilingProbeTool {
             name: "McpConnector",
             called: called.clone(),
         });
         let cwd = dir.path().to_path_buf();
-        let roots = permission::FsRoots {
-            cwd: cwd.clone(),
-            home: Some(cwd.clone()),
-            lingxi_home: cwd.join(".lingxi"),
-        };
+        let roots = super::test_roots(&cwd);
         let policy = Arc::new(
             PermissionPolicy::from_rules(permission::PermissionMode::Default, Vec::new())
                 .with_roots(roots),
@@ -2649,11 +2369,7 @@ mod read_file_state_tests {
             called: called.clone(),
         });
         let cwd = dir.path().to_path_buf();
-        let roots = permission::FsRoots {
-            cwd: cwd.clone(),
-            home: Some(cwd.clone()),
-            lingxi_home: cwd.join(".lingxi"),
-        };
+        let roots = super::test_roots(&cwd);
         let policy = Arc::new(
             PermissionPolicy::from_rules(
                 permission::PermissionMode::Default,
@@ -2866,12 +2582,7 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("lazy-check", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("lazy-check", dir.path(), &module).await;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let gate = Arc::new(CountingGate(std::sync::atomic::AtomicUsize::new(0)));
         let permission_checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2944,12 +2655,7 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("rule-first", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("rule-first", dir.path(), &module).await;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let permission_checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut tools = ToolRegistry::new();
@@ -3021,11 +2727,7 @@ mod read_file_state_tests {
         registry.set_mod_host(host.clone());
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut tools = ToolRegistry::new();
-        tools.register_builtin(Arc::new(SchemaCallTrackerTool {
-            called: called.clone(),
-            rejected_message_id: None,
-            permission_checks: None,
-        }));
+        tools.register_builtin(schema_tracker(called.clone()));
         let policy = Arc::new(PermissionPolicy::from_rules(
             permission::PermissionMode::Default,
             vec![PermissionRule::allow_tool_session("Schemic")],
@@ -3155,19 +2857,10 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("allow-test", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("allow-test", dir.path(), &module).await;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut tools = ToolRegistry::new();
-        tools.register_builtin(Arc::new(SchemaCallTrackerTool {
-            called: called.clone(),
-            rejected_message_id: None,
-            permission_checks: None,
-        }));
+        tools.register_builtin(schema_tracker(called.clone()));
         let policy = Arc::new(PermissionPolicy::from_rules(
             permission::PermissionMode::Default,
             vec![PermissionRule {
@@ -3191,12 +2884,7 @@ mod read_file_state_tests {
             PathBuf::from("/tmp"),
         )
         .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
-        let uses = vec![(
-            ToolUseId::new(),
-            "Schemic".to_string(),
-            source_fixture!({"path":"/x"}),
-            None,
-        )];
+        let uses = schemic_uses();
         let results = dispatch_tool_uses(&orch, &uses).await.unwrap();
         let (content, is_error) = schema_gate_tool_result(&results[0]);
         assert!(!is_error, "{content}");
@@ -3249,19 +2937,10 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("ask-test", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("ask-test", dir.path(), &module).await;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut tools = ToolRegistry::new();
-        tools.register_builtin(Arc::new(SchemaCallTrackerTool {
-            called: called.clone(),
-            rejected_message_id: None,
-            permission_checks: None,
-        }));
+        tools.register_builtin(schema_tracker(called.clone()));
         let prompt = Arc::new(RecordingPrompt(std::sync::Mutex::new(None)));
         let gate = Arc::new(PolicyPermissionGate::new(
             Arc::new(PermissionPolicy::from_rules(
@@ -3323,12 +3002,7 @@ mod read_file_state_tests {
             }"#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("utf16-context", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("utf16-context", dir.path(), &module).await;
         let orch = orch_with_tools(PathBuf::from("/tmp"), vec![])
             .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
         let id = lingxi_core::types::MessageId::new();
@@ -3410,20 +3084,11 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("result-test", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("result-test", dir.path(), &module).await;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let output = Arc::new(MockOutputStream::new());
         let mut tools = ToolRegistry::new();
-        tools.register_builtin(Arc::new(SchemaCallTrackerTool {
-            called: called.clone(),
-            rejected_message_id: None,
-            permission_checks: None,
-        }));
+        tools.register_builtin(schema_tracker(called.clone()));
         let orch = ConversationOrchestrator::new(
             OrchestratorConfig::default(),
             Arc::new(MockApiClient::new(vec![])),
@@ -3435,12 +3100,7 @@ mod read_file_state_tests {
             PathBuf::from("/tmp"),
         )
         .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
-        let uses = vec![(
-            ToolUseId::new(),
-            "Schemic".to_string(),
-            source_fixture!({ "path": "/x" }),
-            None,
-        )];
+        let uses = schemic_uses();
         let results = dispatch_tool_uses(&orch, &uses).await.unwrap();
         let (content, is_error) = schema_gate_tool_result(&results[0]);
         assert_eq!(content, "redacted");
@@ -3509,28 +3169,10 @@ mod read_file_state_tests {
             }"#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("context-test", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("context-test", dir.path(), &module).await;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let orch = orch_with_tools(
-            PathBuf::from("/tmp"),
-            vec![Arc::new(SchemaCallTrackerTool {
-                called: called.clone(),
-                rejected_message_id: None,
-                permission_checks: None,
-            })],
-        )
-        .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
-        let uses = vec![(
-            ToolUseId::new(),
-            "Schemic".to_string(),
-            source_fixture!({"path":"/x"}),
-            None,
-        )];
+        let orch = schema_orch(registry, called.clone());
+        let uses = schemic_uses();
         let dispatched = dispatch_tool_uses_tracked_deferred(&orch, &uses, None, None)
             .await
             .unwrap();
@@ -3580,28 +3222,10 @@ mod read_file_state_tests {
             }"#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("text-test", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("text-test", dir.path(), &module).await;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let orch = orch_with_tools(
-            PathBuf::from("/tmp"),
-            vec![Arc::new(SchemaCallTrackerTool {
-                called: called.clone(),
-                rejected_message_id: None,
-                permission_checks: None,
-            })],
-        )
-        .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
-        let uses = vec![(
-            ToolUseId::new(),
-            "Schemic".to_string(),
-            source_fixture!({"path":"/x"}),
-            None,
-        )];
+        let orch = schema_orch(registry, called.clone());
+        let uses = schemic_uses();
         let dispatched = dispatch_tool_uses_tracked_deferred(&orch, &uses, None, None)
             .await
             .unwrap();
@@ -3634,28 +3258,10 @@ mod read_file_state_tests {
             let dir = tempfile::tempdir().unwrap();
             let module = dir.path().join("register.js");
             std::fs::write(&module, source).unwrap();
-            let host = hooks::mods::ModHost::start(None).await.unwrap();
-            host.load("schema-test", dir.path(), &module, source_fixture!({}))
-                .await
-                .unwrap();
-            let mut registry = hooks::HookRegistry::new();
-            registry.set_mod_host(host);
+            let registry = super::load_mod_registry("schema-test", dir.path(), &module).await;
             let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let orch = orch_with_tools(
-                PathBuf::from("/tmp"),
-                vec![Arc::new(SchemaCallTrackerTool {
-                    called: called.clone(),
-                    rejected_message_id: None,
-                    permission_checks: None,
-                })],
-            )
-            .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
-            let uses = vec![(
-                ToolUseId::new(),
-                "Schemic".to_string(),
-                source_fixture!({"path":"/x"}),
-                None,
-            )];
+            let orch = schema_orch(registry, called.clone());
+            let uses = schemic_uses();
             let dispatched = dispatch_tool_uses_tracked_deferred(&orch, &uses, None, None)
                 .await
                 .unwrap();
@@ -3693,21 +3299,9 @@ mod read_file_state_tests {
             "ParserError"
         }
 
-        fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<
-                lingxi_core::types::utf16_json::Utf16JsonProjection,
-            > = once_cell::sync::Lazy::new(|| source_fixture!({"type":"object"}));
-            &SCHEMA
-        }
+        crate::test_tool::schema!({"type": "object"});
 
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::metadata!(max_chars = 1024, concurrent = true, read_only = true);
 
         fn output_schema(&self) -> Option<&lingxi_core::types::utf16_json::Utf16JsonProjection> {
             static SCHEMA: once_cell::sync::Lazy<
@@ -3723,41 +3317,12 @@ mod read_file_state_tests {
             Err(ToolError::Io("output parser unavailable".into()))
         }
 
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-
-        fn max_result_size_chars(&self) -> usize {
-            1024
-        }
-
-        fn is_concurrency_safe(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-
-        fn is_read_only(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-
         async fn check_permissions(
             &self,
             _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
 
         async fn description(
@@ -3851,27 +3416,9 @@ mod read_file_state_tests {
             let dir = tempfile::tempdir().unwrap();
             let module = dir.path().join("register.js");
             std::fs::write(&module, source).unwrap();
-            let host = hooks::mods::ModHost::start(None).await.unwrap();
-            host.load("mapping-test", dir.path(), &module, source_fixture!({}))
-                .await
-                .unwrap();
-            let mut registry = hooks::HookRegistry::new();
-            registry.set_mod_host(host);
-            let orch = orch_with_tools(
-                PathBuf::from("/tmp"),
-                vec![Arc::new(SchemaCallTrackerTool {
-                    called: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                    rejected_message_id: None,
-                    permission_checks: None,
-                })],
-            )
-            .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
-            let uses = vec![(
-                ToolUseId::new(),
-                "Schemic".to_string(),
-                source_fixture!({"path":"/x"}),
-                None,
-            )];
+            let registry = super::load_mod_registry("mapping-test", dir.path(), &module).await;
+            let orch = schema_orch(registry, Arc::new(std::sync::atomic::AtomicBool::new(false)));
+            let uses = schemic_uses();
             let dispatched = dispatch_tool_uses_tracked_deferred(&orch, &uses, None, None)
                 .await
                 .unwrap();
@@ -3903,27 +3450,12 @@ mod read_file_state_tests {
             }"#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("image-mapping", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
-        let orch = orch_with_tools(
-            PathBuf::from("/tmp"),
-            vec![Arc::new(SchemaCallTrackerTool {
-                called: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                rejected_message_id: None,
-                permission_checks: None,
-            })],
-        )
-        .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
-        let uses = vec![(
-            ToolUseId::new(),
-            "Schemic".to_string(),
-            source_fixture!({"path":"/x"}),
-            None,
-        )];
+        let registry = super::load_mod_registry("image-mapping", dir.path(), &module).await;
+        let orch = schema_orch(
+            registry,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        let uses = schemic_uses();
         let dispatched = dispatch_tool_uses_tracked_deferred(&orch, &uses, None, None)
             .await
             .unwrap();
@@ -3947,27 +3479,12 @@ mod read_file_state_tests {
             "export function register(on) { on('tool.call', () => ({ result: { mapped: 'interrupted', mappedError: true } })); }",
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("error-mapping", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
-        let orch = orch_with_tools(
-            PathBuf::from("/tmp"),
-            vec![Arc::new(SchemaCallTrackerTool {
-                called: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                rejected_message_id: None,
-                permission_checks: None,
-            })],
-        )
-        .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
-        let uses = vec![(
-            ToolUseId::new(),
-            "Schemic".to_string(),
-            source_fixture!({"path":"/x"}),
-            None,
-        )];
+        let registry = super::load_mod_registry("error-mapping", dir.path(), &module).await;
+        let orch = schema_orch(
+            registry,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        let uses = schemic_uses();
         let dispatched = dispatch_tool_uses_tracked_deferred(&orch, &uses, None, None)
             .await
             .unwrap();
@@ -4055,28 +3572,10 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("deny-after-next", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("deny-after-next", dir.path(), &module).await;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let orch = orch_with_tools(
-            PathBuf::from("/tmp"),
-            vec![Arc::new(SchemaCallTrackerTool {
-                called: called.clone(),
-                rejected_message_id: None,
-                permission_checks: None,
-            })],
-        )
-        .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
-        let uses = vec![(
-            ToolUseId::new(),
-            "Schemic".to_string(),
-            source_fixture!({ "path": "/x" }),
-            None,
-        )];
+        let orch = schema_orch(registry, called.clone());
+        let uses = schemic_uses();
         let results = dispatch_tool_uses(&orch, &uses).await.unwrap();
         let (content, is_error) = schema_gate_tool_result(&results[0]);
         assert_eq!(content, "<tool_use_error>hidden</tool_use_error>");
@@ -4109,27 +3608,12 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("retry", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
-        let orch = orch_with_tools(
-            PathBuf::from("/tmp"),
-            vec![Arc::new(SchemaCallTrackerTool {
-                called: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                rejected_message_id: None,
-                permission_checks: None,
-            })],
-        )
-        .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
-        let uses = vec![(
-            ToolUseId::new(),
-            "Schemic".to_string(),
-            source_fixture!({ "path": "/x" }),
-            None,
-        )];
+        let registry = super::load_mod_registry("retry", dir.path(), &module).await;
+        let orch = schema_orch(
+            registry,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        let uses = schemic_uses();
         let results = dispatch_tool_uses(&orch, &uses).await.unwrap();
         let (content, is_error) = schema_gate_tool_result(&results[0]);
         assert_eq!(content, "2");
@@ -4160,28 +3644,10 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("zero-ref", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("zero-ref", dir.path(), &module).await;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let orch = orch_with_tools(
-            PathBuf::from("/tmp"),
-            vec![Arc::new(SchemaCallTrackerTool {
-                called: called.clone(),
-                rejected_message_id: None,
-                permission_checks: None,
-            })],
-        )
-        .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
-        let uses = vec![(
-            ToolUseId::new(),
-            "Schemic".to_string(),
-            source_fixture!({ "path": "/x" }),
-            None,
-        )];
+        let orch = schema_orch(registry, called.clone());
+        let uses = schemic_uses();
 
         let results = dispatch_tool_uses(&orch, &uses).await.unwrap();
 
@@ -4212,12 +3678,7 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("short-circuit", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let mut registry = super::load_mod_registry("short-circuit", dir.path(), &module).await;
         registry.register(HookDefinition {
             id: HookId::new(),
             name: "managed-pre".into(),
@@ -4238,21 +3699,8 @@ mod read_file_state_tests {
             on_failure: None,
         });
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let orch = orch_with_tools(
-            PathBuf::from("/tmp"),
-            vec![Arc::new(SchemaCallTrackerTool {
-                called: called.clone(),
-                rejected_message_id: None,
-                permission_checks: None,
-            })],
-        )
-        .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
-        let uses = vec![(
-            ToolUseId::new(),
-            "Schemic".to_string(),
-            source_fixture!({ "path": "/x" }),
-            None,
-        )];
+        let orch = schema_orch(registry, called.clone());
+        let uses = schemic_uses();
         let results = dispatch_tool_uses(&orch, &uses).await.unwrap();
         let (_, is_error) = schema_gate_tool_result(&results[0]);
         assert!(!is_error);
@@ -4273,12 +3721,7 @@ mod read_file_state_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("read-cwd", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("read-cwd", dir.path(), &module).await;
         let orch = orch_with_tools(dir.path().to_path_buf(), Vec::new())
             .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
         let uses = vec![(
@@ -4593,14 +4036,9 @@ mod read_file_state_tests {
             ))],
         );
         let registry = Arc::new(registry);
-        let orch = ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
+        let orch = crate::test_session::with_tools(
             registry.clone(),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             dir.path().to_path_buf(),
         )
         .with_hook_registry(Arc::new(tokio::sync::RwLock::new(hooks)));
@@ -5029,14 +4467,11 @@ mod read_file_state_tests {
             name: "Read",
             cwd: cwd.clone(),
         }));
-        let orch = ConversationOrchestrator::new(
+        let orch = crate::test_session::new(
             OrchestratorConfig::default(),
             api.clone(),
             Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             cwd,
         );
 
@@ -5170,6 +4605,33 @@ mod read_file_state_tests {
         }
     }
 
+    async fn seed_compaction_history(orch: &ConversationOrchestrator) {
+        use lingxi_core::types::{ConversationMessage, MessageId};
+        let session = orch.session();
+        let mut s = session.lock().await;
+        for i in 0..20 {
+            if i % 2 == 0 {
+                s.history.push(ConversationMessage::user(
+                    MessageId::new(),
+                    format!(
+                        "turn-{i} padded body text to push the token estimate over the threshold"
+                    ),
+                ));
+            } else {
+                s.history.push(ConversationMessage::Assistant {
+                    id: MessageId::new(),
+                    content: vec![lingxi_core::types::ContentBlock::Text {
+                        text: format!("reply-{i}"),
+                        citations: None,
+                    }],
+                    stop_reason: Some("end_turn".into()),
+                    resumable: None,
+                    per_turn_effort: None,
+                });
+            }
+        }
+    }
+
     /// A compaction orchestrator with the stub summarizer wired, plus the
     /// cache-safe slot the forked summarizer reads its request params from.
     fn wired_compaction(
@@ -5208,7 +4670,7 @@ mod read_file_state_tests {
     #[tokio::test]
     async fn force_compact_restores_recent_files_and_rebuilds_read_state() {
         use lingxi_core::host::OrchestratorHandle;
-        use lingxi_core::types::{ConversationMessage, MessageId};
+        use lingxi_core::types::ConversationMessage;
 
         // Compaction with a tiny threshold so a small seeded history compacts.
         let dir = tempfile::tempdir().expect("tempdir");
@@ -5224,31 +4686,7 @@ mod read_file_state_tests {
         let orch = Arc::new(orch);
 
         // Seed enough history to trip the compactor.
-        {
-            let session = orch.session();
-            let mut s = session.lock().await;
-            for i in 0..20 {
-                if i % 2 == 0 {
-                    s.history.push(ConversationMessage::user(
-                        MessageId::new(),
-                        format!(
-                            "turn-{i} padded body text to push the token estimate over the threshold"
-                        ),
-                    ));
-                } else {
-                    s.history.push(ConversationMessage::Assistant {
-                        id: MessageId::new(),
-                        content: vec![lingxi_core::types::ContentBlock::Text {
-                            text: format!("reply-{i}"),
-                            citations: None,
-                        }],
-                        stop_reason: Some("end_turn".into()),
-                        resumable: None,
-                        per_turn_effort: None,
-                    });
-                }
-            }
-        }
+        seed_compaction_history(&orch).await;
 
         // Seed the read-file-state registry with two files at distinct mtimes.
         // P2-12: the restore RE-READS from disk (not the snapshot content), so
@@ -5380,7 +4818,7 @@ mod read_file_state_tests {
         // P1-06 the orchestrator held a THIRD, unshared map, so this restore was
         // always empty in production.
         use lingxi_core::host::OrchestratorHandle;
-        use lingxi_core::types::{ConversationMessage, MessageId};
+        use lingxi_core::types::ConversationMessage;
 
         // The composition-root-owned map (also handed to `BuiltinToolContext`).
         let dir = tempfile::tempdir().expect("tempdir");
@@ -5396,31 +4834,7 @@ mod read_file_state_tests {
         .with_read_state_map(shared.clone());
         let orch = Arc::new(orch);
 
-        {
-            let session = orch.session();
-            let mut s = session.lock().await;
-            for i in 0..20 {
-                if i % 2 == 0 {
-                    s.history.push(ConversationMessage::user(
-                        MessageId::new(),
-                        format!(
-                            "turn-{i} padded body text to push the token estimate over the threshold"
-                        ),
-                    ));
-                } else {
-                    s.history.push(ConversationMessage::Assistant {
-                        id: MessageId::new(),
-                        content: vec![lingxi_core::types::ContentBlock::Text {
-                            text: format!("reply-{i}"),
-                            citations: None,
-                        }],
-                        stop_reason: Some("end_turn".into()),
-                        resumable: None,
-                        per_turn_effort: None,
-                    });
-                }
-            }
-        }
+        seed_compaction_history(&orch).await;
 
         // A tool's `readFileState.set` goes through the SHARED handle (as the
         // real `FileReadTool` does via its `BuiltinToolContext.read_file_state`).
@@ -5550,14 +4964,11 @@ mod max_output_tokens_recovery_tests {
     /// `HistoryResponse`s in order. No tools registered (recovery never needs
     /// them).
     fn orch_with_responses(responses: Vec<HistoryResponse>) -> ConversationOrchestrator {
-        ConversationOrchestrator::new(
+        crate::test_session::new(
             OrchestratorConfig::default(),
             Arc::new(MockApiClient::new(responses)),
             Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         )
     }
@@ -5758,14 +5169,11 @@ mod max_output_tokens_recovery_tests {
             .with_recovery_budget(64_000),
         );
         api.set_native_request_route(Some(llm_runtime::ProtocolFamily::AnthropicMessages), true);
-        let orch = ConversationOrchestrator::new(
+        let orch = crate::test_session::new(
             OrchestratorConfig::default(),
             api.clone(),
             Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         )
         .with_native_policy_host_facts_provider(|| NativePolicyHostFacts {
@@ -5873,14 +5281,11 @@ mod max_output_tokens_recovery_tests {
             .with_recovery_budget(64_000),
         );
         api.set_native_request_route(Some(llm_runtime::ProtocolFamily::AnthropicMessages), true);
-        let orch = ConversationOrchestrator::new(
+        let orch = crate::test_session::new(
             OrchestratorConfig::default(),
             api.clone(),
             Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         )
         .with_native_policy_host_facts_provider(|| NativePolicyHostFacts::default());
@@ -5949,14 +5354,11 @@ mod max_output_tokens_recovery_tests {
             session_path.clone(),
             fs,
         ));
-        let orch = ConversationOrchestrator::new(
+        let orch = crate::test_session::new(
             OrchestratorConfig::default(),
             Arc::new(MockApiClient::new(vec![max_tokens_response()])),
             Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         )
         .with_jsonl_writer(writer);
@@ -6030,6 +5432,41 @@ mod max_output_tokens_recovery_tests {
         assert_eq!(nudges, 2);
     }
 
+    async fn assert_terminal_history(
+        orch: &ConversationOrchestrator,
+        len_before: usize,
+    ) -> Vec<ConversationMessage> {
+        let h = history(orch).await;
+        assert_eq!(
+            h.len(),
+            len_before + 5,
+            "three native context rows + response assistant + terminal API-error assistant"
+        );
+        let date = crate::prompt::env_meta::current_date_string();
+        assert_eq!(
+            orch.context_attachment_history(&h),
+            vec![
+                source_fixture!({"type":"total_tokens_reminder","text":"<total_tokens>15000000 tokens left</total_tokens>"}),
+                source_fixture!({"type":"session_context","context":{}}),
+                source_fixture!({"type":"date","date":date}),
+            ]
+        );
+        assert!(
+            matches!(&h[len_before + 1], ConversationMessage::System { subtype: Some(subtype), content, .. }
+            if subtype == "model_reminder_attachment" && content.string_units("").is_some_and(|units| units.is_empty()))
+        );
+        assert_eq!(
+            h[len_before].text_content(),
+            "<system-reminder>\n<total_tokens>15000000 tokens left</total_tokens>\n</system-reminder>"
+        );
+        assert_eq!(
+            h[len_before + 2].text_content(),
+            format!("<system-reminder>\nToday's date is {date}.\n</system-reminder>")
+        );
+        assert!(h[len_before].is_meta() && h[len_before + 2].is_meta());
+        h
+    }
+
     /// (Test plan 2) the 4th consecutive `max_tokens` (count already at the
     /// limit of 3) → Ended with stop_reason `max_tokens`, no further nudge.
     #[tokio::test]
@@ -6068,34 +5505,7 @@ mod max_output_tokens_recovery_tests {
             state.max_output_tokens_recovery_count,
             MAX_OUTPUT_TOKENS_RECOVERY_LIMIT
         );
-        let h = history(&orch).await;
-        assert_eq!(
-            h.len(),
-            len_before + 5,
-            "three native context rows + response assistant + terminal API-error assistant"
-        );
-        let date = crate::prompt::env_meta::current_date_string();
-        assert_eq!(
-            orch.context_attachment_history(&h),
-            vec![
-                source_fixture!({"type":"total_tokens_reminder","text":"<total_tokens>15000000 tokens left</total_tokens>"}),
-                source_fixture!({"type":"session_context","context":{}}),
-                source_fixture!({"type":"date","date":date}),
-            ]
-        );
-        assert!(
-            matches!(&h[len_before + 1], ConversationMessage::System { subtype: Some(subtype), content, .. }
-            if subtype == "model_reminder_attachment" && content.string_units("").is_some_and(|units| units.is_empty()))
-        );
-        assert_eq!(
-            h[len_before].text_content(),
-            "<system-reminder>\n<total_tokens>15000000 tokens left</total_tokens>\n</system-reminder>"
-        );
-        assert_eq!(
-            h[len_before + 2].text_content(),
-            format!("<system-reminder>\nToday's date is {date}.\n</system-reminder>")
-        );
-        assert!(h[len_before].is_meta() && h[len_before + 2].is_meta());
+        let h = assert_terminal_history(&orch, len_before).await;
         assert!(
             matches!(&h[len_before + 3], ConversationMessage::Assistant { stop_reason: Some(reason), .. } if reason == "max_tokens")
         );
@@ -6151,34 +5561,7 @@ mod max_output_tokens_recovery_tests {
             }
             TurnStepOutcome::Continue(_) => panic!("expected Ended, not a bare re-call"),
         }
-        let h = history(&orch).await;
-        assert_eq!(
-            h.len(),
-            len_before + 5,
-            "three native context rows + response assistant + terminal API-error assistant"
-        );
-        let date = crate::prompt::env_meta::current_date_string();
-        assert_eq!(
-            orch.context_attachment_history(&h),
-            vec![
-                source_fixture!({"type":"total_tokens_reminder","text":"<total_tokens>15000000 tokens left</total_tokens>"}),
-                source_fixture!({"type":"session_context","context":{}}),
-                source_fixture!({"type":"date","date":date}),
-            ]
-        );
-        assert!(
-            matches!(&h[len_before + 1], ConversationMessage::System { subtype: Some(subtype), content, .. }
-            if subtype == "model_reminder_attachment" && content.string_units("").is_some_and(|units| units.is_empty()))
-        );
-        assert_eq!(
-            h[len_before].text_content(),
-            "<system-reminder>\n<total_tokens>15000000 tokens left</total_tokens>\n</system-reminder>"
-        );
-        assert_eq!(
-            h[len_before + 2].text_content(),
-            format!("<system-reminder>\nToday's date is {date}.\n</system-reminder>")
-        );
-        assert!(h[len_before].is_meta() && h[len_before + 2].is_meta());
+        let h = assert_terminal_history(&orch, len_before).await;
         assert!(
             matches!(&h[len_before + 3], ConversationMessage::Assistant { stop_reason: Some(reason), .. } if reason == "model_context_window_exceeded")
         );
@@ -6233,34 +5616,7 @@ mod max_output_tokens_recovery_tests {
             }
             TurnStepOutcome::Continue(_) => panic!("expected Ended, not a bare re-call"),
         };
-        let h = history(&orch).await;
-        assert_eq!(
-            h.len(),
-            len_before + 5,
-            "three native context rows + response assistant + terminal API-error assistant"
-        );
-        let date = crate::prompt::env_meta::current_date_string();
-        assert_eq!(
-            orch.context_attachment_history(&h),
-            vec![
-                source_fixture!({"type":"total_tokens_reminder","text":"<total_tokens>15000000 tokens left</total_tokens>"}),
-                source_fixture!({"type":"session_context","context":{}}),
-                source_fixture!({"type":"date","date":date}),
-            ]
-        );
-        assert!(
-            matches!(&h[len_before + 1], ConversationMessage::System { subtype: Some(subtype), content, .. }
-            if subtype == "model_reminder_attachment" && content.string_units("").is_some_and(|units| units.is_empty()))
-        );
-        assert_eq!(
-            h[len_before].text_content(),
-            "<system-reminder>\n<total_tokens>15000000 tokens left</total_tokens>\n</system-reminder>"
-        );
-        assert_eq!(
-            h[len_before + 2].text_content(),
-            format!("<system-reminder>\nToday's date is {date}.\n</system-reminder>")
-        );
-        assert!(h[len_before].is_meta() && h[len_before + 2].is_meta());
+        let h = assert_terminal_history(&orch, len_before).await;
         assert!(
             matches!(&h[len_before + 3], ConversationMessage::Assistant { stop_reason: Some(reason), .. } if reason == "refusal")
         );
@@ -6371,14 +5727,11 @@ mod max_output_tokens_recovery_tests {
     async fn visible_output_continues_with_route_resolved_larger_budget() {
         let api =
             Arc::new(MockApiClient::new(vec![max_tokens_response()]).with_recovery_budget(16000));
-        let orch = ConversationOrchestrator::new(
+        let orch = crate::test_session::new(
             OrchestratorConfig::default(),
             api.clone(),
             Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         );
         let mut state = RecoveryState::default();
@@ -6462,10 +5815,7 @@ mod max_output_tokens_recovery_tests {
 #[cfg(test)]
 mod malformed_and_thinking_only_tests {
     use crate::conversation::ConversationOrchestrator;
-    use crate::test_support::{
-        mock_message_response, noop_hook_executor, MockApiClient, MockOutputStream,
-        NoOpPermissionGate, StaticMemoryProvider,
-    };
+    use crate::test_support::{mock_message_response, MockApiClient, MockOutputStream};
     use crate::turn_loop::{
         execute_one_turn_with_recovery_tracked, prior_assistant_used_structured_output,
         RecoveryState, TurnStepOutcome, MALFORMED_TOOL_USE_RETRY_FAILED,
@@ -6480,14 +5830,11 @@ mod malformed_and_thinking_only_tests {
     use tool_api::registry::ToolRegistry;
 
     fn orch_with_responses(responses: Vec<HistoryResponse>) -> ConversationOrchestrator {
-        ConversationOrchestrator::new(
+        crate::test_session::new(
             OrchestratorConfig::default(),
             Arc::new(MockApiClient::new(responses)),
             Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         )
     }
@@ -7080,8 +6427,7 @@ mod pre_tool_hook_tests {
     use tool_api::progress::ToolProgressSender;
     use tool_api::registry::ToolRegistry;
     use tool_api::tool_trait::{
-        DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
-        ValidationError,
+        DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ValidationError,
     };
 
     // ----- unused transport/runtime stubs for the builtin-only executor -----
@@ -7829,48 +7175,9 @@ mod pre_tool_hook_tests {
         fn name(&self) -> &str {
             "Echo"
         }
-        fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<
-                lingxi_core::types::utf16_json::Utf16JsonProjection,
-            > = once_cell::sync::Lazy::new(
-                || source_fixture!({ "type": "object", "properties": {} }),
-            );
-            &SCHEMA
-        }
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::schema!({"type": "object", "properties": {}});
+        crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
 
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        fn is_read_only(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        async fn validate_input(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
         async fn check_permissions(
             &self,
             _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
@@ -7879,14 +7186,7 @@ mod pre_tool_hook_tests {
             if let Some(counter) = &self.permission_checks {
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -7929,61 +7229,15 @@ mod pre_tool_hook_tests {
         fn name(&self) -> &str {
             "McpEndTurn"
         }
-        fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<
-                lingxi_core::types::utf16_json::Utf16JsonProjection,
-            > = once_cell::sync::Lazy::new(
-                || source_fixture!({ "type": "object", "properties": {} }),
-            );
-            &SCHEMA
-        }
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::schema!({"type": "object", "properties": {}});
+        crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
 
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        fn is_read_only(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        async fn validate_input(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
         async fn check_permissions(
             &self,
             _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -8026,61 +7280,19 @@ mod pre_tool_hook_tests {
         fn name(&self) -> &str {
             "RefreshMcpTools"
         }
-        fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<
-                lingxi_core::types::utf16_json::Utf16JsonProjection,
-            > = once_cell::sync::Lazy::new(
-                || source_fixture!({ "type": "object", "properties": {} }),
-            );
-            &SCHEMA
-        }
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::schema!({"type": "object", "properties": {}});
+        crate::test_tool::metadata!(
+            max_chars = 1024 * 1024,
+            concurrent = true,
+            read_only = false
+        );
 
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        fn is_read_only(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            false
-        }
-        async fn validate_input(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
         async fn check_permissions(
             &self,
             _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -8134,64 +7346,18 @@ mod pre_tool_hook_tests {
         fn name(&self) -> &str {
             &self.name
         }
-        fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<
-                lingxi_core::types::utf16_json::Utf16JsonProjection,
-            > = once_cell::sync::Lazy::new(
-                || source_fixture!({ "type": "object", "properties": {} }),
-            );
-            &SCHEMA
-        }
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::schema!({"type": "object", "properties": {}});
+        crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
 
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
         fn is_mcp(&self) -> bool {
             true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        fn is_read_only(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        async fn validate_input(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
         }
         async fn check_permissions(
             &self,
             _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -8238,61 +7404,15 @@ mod pre_tool_hook_tests {
         fn name(&self) -> &str {
             "Capture"
         }
-        fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<
-                lingxi_core::types::utf16_json::Utf16JsonProjection,
-            > = once_cell::sync::Lazy::new(
-                || source_fixture!({ "type": "object", "properties": {} }),
-            );
-            &SCHEMA
-        }
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::schema!({"type": "object", "properties": {}});
+        crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
 
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        fn is_read_only(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        async fn validate_input(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
         async fn check_permissions(
             &self,
             _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -8424,61 +7544,15 @@ mod pre_tool_hook_tests {
         fn name(&self) -> &str {
             "Inject"
         }
-        fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<
-                lingxi_core::types::utf16_json::Utf16JsonProjection,
-            > = once_cell::sync::Lazy::new(
-                || source_fixture!({ "type": "object", "properties": {} }),
-            );
-            &SCHEMA
-        }
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::schema!({"type": "object", "properties": {}});
+        crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
 
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        fn is_read_only(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        async fn validate_input(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
         async fn check_permissions(
             &self,
             _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -8538,6 +7612,13 @@ mod pre_tool_hook_tests {
             Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         )
+    }
+
+    async fn dispatch_echo(orch: &ConversationOrchestrator) -> Vec<ContentBlock> {
+        dispatch_tool_uses_tracked(orch, &uses(), None)
+            .await
+            .unwrap()
+            .0
     }
 
     fn uses() -> Vec<(
@@ -9417,12 +8498,7 @@ mod pre_tool_hook_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("rewrite-mcp", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut registry = hooks::HookRegistry::new();
-        registry.set_mod_host(host);
+        let registry = super::load_mod_registry("rewrite-mcp", dir.path(), &module).await;
         let orch = orch_with_mcp_end_turn(
             Arc::new(MockApiClient::new(vec![])),
             Arc::new(MockOutputStream::new()),
@@ -9638,9 +8714,7 @@ mod pre_tool_hook_tests {
             ..HookResponse::default()
         };
         let orch = orch_with(pre_hook_executor(resp), Arc::new(DenyAllGate), vec![]);
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
+        let results = dispatch_echo(&orch).await;
         let (content, is_error) = tool_result(&results[0]);
         assert!(!is_error, "hook allow skipped the prompt; tool ran");
         assert!(content.contains("ECHOED-OUTPUT"));
@@ -9668,12 +8742,7 @@ mod pre_tool_hook_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("veto-test", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut mod_registry = HookRegistry::new();
-        mod_registry.set_mod_host(host);
+        let mod_registry = super::load_mod_registry("veto-test", dir.path(), &module).await;
         let gate = Arc::new(PolicyPermissionGate::new(
             Arc::new(PermissionPolicy::from_rules(
                 permission::PermissionMode::Default,
@@ -9694,9 +8763,7 @@ mod pre_tool_hook_tests {
             vec![],
         )
         .with_hook_registry(Arc::new(tokio::sync::RwLock::new(mod_registry)));
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
+        let results = dispatch_echo(&orch).await;
         let (content, is_error) = tool_result(&results[0]);
         assert!(is_error, "{content}");
         assert_eq!(
@@ -9723,12 +8790,7 @@ mod pre_tool_hook_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("allow-after-hook", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut mod_registry = HookRegistry::new();
-        mod_registry.set_mod_host(host);
+        let mod_registry = super::load_mod_registry("allow-after-hook", dir.path(), &module).await;
         let gate = Arc::new(PolicyPermissionGate::new(
             Arc::new(PermissionPolicy::from_rules(
                 permission::PermissionMode::Default,
@@ -9749,9 +8811,7 @@ mod pre_tool_hook_tests {
             vec![],
         )
         .with_hook_registry(Arc::new(tokio::sync::RwLock::new(mod_registry)));
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
+        let results = dispatch_echo(&orch).await;
         let (content, is_error) = tool_result(&results[0]);
         assert!(!is_error, "{content}");
         assert!(content.contains("ECHOED-OUTPUT"), "{content}");
@@ -9775,12 +8835,7 @@ mod pre_tool_hook_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("pre-rule-first", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut mod_registry = HookRegistry::new();
-        mod_registry.set_mod_host(host);
+        let mod_registry = super::load_mod_registry("pre-rule-first", dir.path(), &module).await;
         let permission_checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut tools = ToolRegistry::new();
         tools.register_builtin(Arc::new(EchoTool {
@@ -9811,9 +8866,7 @@ mod pre_tool_hook_tests {
             PathBuf::from("/tmp"),
         )
         .with_hook_registry(Arc::new(tokio::sync::RwLock::new(mod_registry)));
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
+        let results = dispatch_echo(&orch).await;
         let (content, is_error) = tool_result(&results[0]);
         assert!(is_error, "{content}");
         assert_eq!(
@@ -9837,12 +8890,7 @@ mod pre_tool_hook_tests {
         "#,
         )
         .unwrap();
-        let host = hooks::mods::ModHost::start(None).await.unwrap();
-        host.load("ask-after-hook", dir.path(), &module, source_fixture!({}))
-            .await
-            .unwrap();
-        let mut mod_registry = HookRegistry::new();
-        mod_registry.set_mod_host(host);
+        let mod_registry = super::load_mod_registry("ask-after-hook", dir.path(), &module).await;
         let transport = Arc::new(RecordingTransportGate {
             saw_ctx: std::sync::Mutex::new(None),
             calls: std::sync::atomic::AtomicUsize::new(0),
@@ -9894,9 +8942,7 @@ mod pre_tool_hook_tests {
             ..HookResponse::default()
         };
         let orch = orch_with(pre_hook_executor(resp), Arc::new(DenyRuleGate), vec![]);
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
+        let results = dispatch_echo(&orch).await;
         let (content, is_error) = tool_result(&results[0]);
         assert!(is_error, "a deny rule must override a hook 'allow'");
         // The deny reason reaches the model VERBATIM (no "Permission denied: "
@@ -9920,9 +8966,7 @@ mod pre_tool_hook_tests {
             Arc::new(crate::test_support::NoOpPermissionGate),
             vec![],
         );
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
+        let results = dispatch_echo(&orch).await;
         let (content, is_error) = tool_result(&results[0]);
         assert!(is_error);
         assert!(content.contains("PreToolUse:Echo hook error: nope"));
@@ -9937,9 +8981,7 @@ mod pre_tool_hook_tests {
             Arc::new(DenyAllGate),
             vec![],
         );
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
+        let results = dispatch_echo(&orch).await;
         let (content, is_error) = tool_result(&results[0]);
         assert!(
             is_error,
@@ -9989,61 +9031,15 @@ mod pre_tool_hook_tests {
         fn name(&self) -> &str {
             "AlwaysFail"
         }
-        fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<
-                lingxi_core::types::utf16_json::Utf16JsonProjection,
-            > = once_cell::sync::Lazy::new(
-                || source_fixture!({ "type": "object", "properties": {} }),
-            );
-            &SCHEMA
-        }
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::schema!({"type": "object", "properties": {}});
+        crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
 
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        fn is_read_only(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        async fn validate_input(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
         async fn check_permissions(
             &self,
             _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -10140,41 +9136,9 @@ mod pre_tool_hook_tests {
         fn name(&self) -> &str {
             "ValidatingFail"
         }
-        fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<
-                lingxi_core::types::utf16_json::Utf16JsonProjection,
-            > = once_cell::sync::Lazy::new(
-                || source_fixture!({ "type": "object", "properties": {} }),
-            );
-            &SCHEMA
-        }
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::schema!({"type": "object", "properties": {}});
+        crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
 
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        fn is_read_only(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
         async fn validate_input(
             &self,
             _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
@@ -10187,14 +9151,7 @@ mod pre_tool_hook_tests {
             _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -10358,9 +9315,7 @@ mod pre_tool_hook_tests {
             let orch = orch_with(pre_hook_executor(resp), Arc::new(DenyAllGate), vec![]);
             for planning in [false, true] {
                 orch.session.lock().await.plan_mode = planning;
-                let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-                    .await
-                    .unwrap();
+                let results = dispatch_echo(&orch).await;
                 let (content, is_error) = tool_result(&results[0]);
                 assert_eq!(is_error, !approved, "planning={planning}: {content}");
                 assert!(content.contains(if approved {
@@ -10434,9 +9389,7 @@ mod pre_tool_hook_tests {
         );
         orch.session.lock().await.plan_mode = true;
 
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
+        let results = dispatch_echo(&orch).await;
         let (content, is_error) = tool_result(&results[0]);
         assert!(
             !is_error,
@@ -10467,9 +9420,7 @@ mod pre_tool_hook_tests {
             Arc::new(AskGate),
             vec![],
         );
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
+        let results = dispatch_echo(&orch).await;
         let (content, is_error) = tool_result(&results[0]);
         assert!(
             !is_error,
@@ -10491,9 +9442,7 @@ mod pre_tool_hook_tests {
             Arc::new(AskGate),
             vec![],
         );
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
+        let results = dispatch_echo(&orch).await;
         let (content, is_error) = tool_result(&results[0]);
         assert!(is_error);
         assert!(
@@ -10849,9 +9798,7 @@ mod pre_tool_hook_tests {
             Arc::new(AllowAllGate),
             vec![],
         );
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
+        let results = dispatch_echo(&orch).await;
         assert_eq!(
             results.len(),
             1,
@@ -10868,9 +9815,7 @@ mod pre_tool_hook_tests {
             Arc::new(AskGate),
             vec![],
         );
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
+        let results = dispatch_echo(&orch).await;
         let (content, is_error) = tool_result(&results[0]);
         assert!(is_error);
         assert!(
@@ -10893,9 +9838,7 @@ mod pre_tool_hook_tests {
             Arc::new(SourcedDenyGate(PermissionDecisionSource::Rule)),
             vec![],
         );
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
+        let results = dispatch_echo(&orch).await;
         assert!(
             tool_result(&results[0]).1,
             "rule deny still denies the tool"
@@ -10939,46 +9882,12 @@ mod pre_tool_hook_tests {
             self.name
         }
 
-        fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<
-                lingxi_core::types::utf16_json::Utf16JsonProjection,
-            > = once_cell::sync::Lazy::new(|| source_fixture!({"type":"object"}));
-            &SCHEMA
-        }
+        crate::test_tool::schema!({"type": "object"});
 
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
-
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
+        crate::test_tool::metadata!(max_chars = 1024, concurrent = false, read_only = false);
 
         fn is_mcp(&self) -> bool {
             true
-        }
-
-        fn is_concurrency_safe(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            false
-        }
-
-        fn is_read_only(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            false
-        }
-
-        fn max_result_size_chars(&self) -> usize {
-            1024
         }
 
         async fn check_permissions(
@@ -11151,11 +10060,7 @@ mod pre_tool_hook_tests {
         let gate: Arc<dyn PermissionGate> = if raw_noop_permission_gate {
             Arc::new(crate::test_support::NoOpPermissionGate)
         } else {
-            let roots = permission::FsRoots {
-                cwd: cwd.clone(),
-                home: Some(cwd.clone()),
-                lingxi_home: cwd.join(".lingxi"),
-            };
+            let roots = super::test_roots(&cwd);
             let policy = Arc::new(
                 permission::PermissionPolicy::from_rules(
                     permission::PermissionMode::Default,
@@ -11220,51 +10125,9 @@ mod pre_tool_hook_tests {
             "CapturedPreflight"
         }
 
-        fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<
-                lingxi_core::types::utf16_json::Utf16JsonProjection,
-            > = once_cell::sync::Lazy::new(|| source_fixture!({"type":"object"}));
-            &SCHEMA
-        }
+        crate::test_tool::schema!({"type": "object"});
 
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
-
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-
-        fn is_concurrency_safe(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-
-        fn is_read_only(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-
-        async fn validate_input(
-            &self,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
+        crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
 
         async fn check_permissions(
             &self,
@@ -11276,14 +10139,7 @@ mod pre_tool_hook_tests {
             let resume = self.continue_check.notified();
             self.check_started.notify_one();
             resume.await;
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "barrier probe".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("barrier probe")
         }
 
         async fn description(
@@ -11326,11 +10182,7 @@ mod pre_tool_hook_tests {
 
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().to_path_buf();
-        let roots = permission::FsRoots {
-            cwd: cwd.clone(),
-            home: Some(cwd.clone()),
-            lingxi_home: cwd.join(".lingxi"),
-        };
+        let roots = super::test_roots(&cwd);
         let policy = Arc::new(
             PermissionPolicy::from_rules(PermissionMode::Default, Vec::new()).with_roots(roots),
         );
@@ -11417,11 +10269,7 @@ mod pre_tool_hook_tests {
 
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().to_path_buf();
-        let roots = permission::FsRoots {
-            cwd: cwd.clone(),
-            home: Some(cwd.clone()),
-            lingxi_home: cwd.join(".lingxi"),
-        };
+        let roots = super::test_roots(&cwd);
         let policy = Arc::new(
             PermissionPolicy::from_rules(
                 PermissionMode::Default,
@@ -11446,9 +10294,7 @@ mod pre_tool_hook_tests {
             gate,
             vec![],
         );
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
+        let results = dispatch_echo(&orch).await;
         let (content, is_error) = tool_result(&results[0]);
         assert!(
             is_error,
@@ -11715,10 +10561,7 @@ mod pre_tool_hook_tests {
 #[cfg(test)]
 mod pre_cancel_tests {
     use crate::conversation::ConversationOrchestrator;
-    use crate::test_support::{
-        mock_message_response, noop_hook_executor, MockApiClient, MockOutputStream,
-        NoOpPermissionGate, StaticMemoryProvider,
-    };
+    use crate::test_support::{mock_message_response, MockApiClient, MockOutputStream};
     use crate::turn_loop::{dispatch_tool_uses_tracked, CANCEL_MESSAGE};
     use crate::OrchestratorConfig;
     use async_trait::async_trait;
@@ -11731,7 +10574,6 @@ mod pre_cancel_tests {
     use tool_api::registry::ToolRegistry;
     use tool_api::tool_trait::{
         DescriptionOptions, InterruptBehavior, PromptOptions, Tool, ToolCallResult, ToolError,
-        ToolStaticContext, ValidationError,
     };
 
     /// A tool that always succeeds — if the pre-cancel guard lets it run, the
@@ -11742,58 +10584,15 @@ mod pre_cancel_tests {
         fn name(&self) -> &str {
             "NeverRun"
         }
-        fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<
-                lingxi_core::types::utf16_json::Utf16JsonProjection,
-            > = once_cell::sync::Lazy::new(
-                || source_fixture!({ "type": "object", "properties": {} }),
-            );
-            &SCHEMA
-        }
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::schema!({"type": "object", "properties": {}});
+        crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
 
-        fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(
-            &self,
-            _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        fn is_read_only(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-            true
-        }
-        async fn validate_input(
-            &self,
-            _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
         async fn check_permissions(
             &self,
             _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
             _: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -11832,64 +10631,21 @@ mod pre_cancel_tests {
         fn name(&self) -> &str {
             "NonCooperativeCancel"
         }
-        fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<
-                lingxi_core::types::utf16_json::Utf16JsonProjection,
-            > = once_cell::sync::Lazy::new(
-                || source_fixture!({ "type": "object", "properties": {} }),
-            );
-            &SCHEMA
-        }
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::schema!({"type": "object", "properties": {}});
+        crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
 
-        fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(
-            &self,
-            _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        fn is_read_only(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-            true
-        }
         fn interrupt_behavior(
             &self,
             _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         ) -> InterruptBehavior {
             InterruptBehavior::Cancel
         }
-        async fn validate_input(
-            &self,
-            _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
         async fn check_permissions(
             &self,
             _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
             _: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -11929,38 +10685,13 @@ mod pre_cancel_tests {
         fn name(&self) -> &str {
             "BlockingMutation"
         }
-        fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<
-                lingxi_core::types::utf16_json::Utf16JsonProjection,
-            > = once_cell::sync::Lazy::new(
-                || source_fixture!({ "type": "object", "properties": {} }),
-            );
-            &SCHEMA
-        }
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::schema!({"type": "object", "properties": {}});
+        crate::test_tool::metadata!(
+            max_chars = 1024 * 1024,
+            concurrent = true,
+            read_only = false
+        );
 
-        fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(
-            &self,
-            _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-        fn is_read_only(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-            false
-        }
         fn interrupt_behavior(
             &self,
             input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
@@ -11977,26 +10708,12 @@ mod pre_cancel_tests {
                 InterruptBehavior::Cancel
             }
         }
-        async fn validate_input(
-            &self,
-            _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
         async fn check_permissions(
             &self,
             _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
             _: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -12036,14 +10753,9 @@ mod pre_cancel_tests {
     fn orch_with_never_run() -> ConversationOrchestrator {
         let mut registry = ToolRegistry::new();
         registry.register_builtin(Arc::new(NeverShouldRunTool) as Arc<dyn Tool>);
-        ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
+        crate::test_session::with_tools(
             Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         )
     }
@@ -12106,14 +10818,9 @@ mod pre_cancel_tests {
             started: started.clone(),
         }) as Arc<dyn Tool>);
         let output = MockOutputStream::new();
-        let orch = ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
+        let orch = crate::test_session::with_tools(
             Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(output.clone()),
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         );
         let cancel = CancellationToken::new();
@@ -12172,14 +10879,11 @@ mod pre_cancel_tests {
         registry.register_builtin(Arc::new(NonCooperativeCancelTool {
             started: started.clone(),
         }) as Arc<dyn Tool>);
-        let orch = ConversationOrchestrator::new(
+        let orch = crate::test_session::new(
             OrchestratorConfig::default(),
             Arc::new(MockApiClient::new(vec![response])),
             Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         );
         let cancel = CancellationToken::new();
@@ -12223,14 +10927,9 @@ mod pre_cancel_tests {
             release: release.clone(),
         }) as Arc<dyn Tool>);
         let output = MockOutputStream::new();
-        let orch = Arc::new(ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
+        let orch = Arc::new(crate::test_session::with_tools(
             Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(output.clone()),
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         ));
 
@@ -12323,14 +11022,9 @@ mod pre_cancel_tests {
     fn orphaned_with_tool(tool: Arc<dyn Tool>) -> (Arc<ConversationOrchestrator>, ToolUseId) {
         let mut registry = ToolRegistry::new();
         registry.register_builtin(tool);
-        let orch = Arc::new(ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
+        let orch = Arc::new(crate::test_session::with_tools(
             Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         ));
         let id = ToolUseId::new();
@@ -12473,12 +11167,8 @@ mod recovery_state_reset_tests {
 #[cfg(test)]
 mod memdir_index_cap_tests {
     use crate::conversation::ConversationOrchestrator;
-    use crate::test_support::{
-        noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate,
-        StaticMemoryProvider,
-    };
+    use crate::test_support::MockOutputStream;
     use crate::turn_loop::dispatch_tool_uses_tracked;
-    use crate::OrchestratorConfig;
     use async_trait::async_trait;
     use lingxi_core::types::{ContentBlock, ToolUseId};
     use sidequery::{SideQueryClient, SideQueryError, SideQueryRequest, SideQueryResponse};
@@ -12489,8 +11179,7 @@ mod memdir_index_cap_tests {
     use tool_api::progress::ToolProgressSender;
     use tool_api::registry::ToolRegistry;
     use tool_api::tool_trait::{
-        DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
-        ValidationError,
+        DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError,
     };
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -12579,55 +11268,18 @@ mod memdir_index_cap_tests {
             &SCHEMA
         }
 
-        fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-            tool_api::tool_trait::ToolInputRepairMetadata::Known {
-                schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-                schema_provenance:
-                    tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
-
-        fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-            true
-        }
-
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-
-        fn is_concurrency_safe(
-            &self,
-            _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> bool {
-            true
-        }
-
-        fn is_read_only(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-            false
-        }
-
-        async fn validate_input(
-            &self,
-            _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
+        crate::test_tool::metadata!(
+            max_chars = 1024 * 1024,
+            concurrent = true,
+            read_only = false
+        );
 
         async fn check_permissions(
             &self,
             _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
             _: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
 
         async fn description(
@@ -12721,18 +11373,9 @@ mod memdir_index_cap_tests {
                 workspace: cwd.clone(),
             }) as Arc<dyn Tool>);
         }
-        ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
-            Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
-            cwd,
-        )
-        .with_memory_prefetch(prefetch)
-        .with_analytics_bus(bus)
+        crate::test_session::with_tools(Arc::new(registry), Arc::new(MockOutputStream::new()), cwd)
+            .with_memory_prefetch(prefetch)
+            .with_analytics_bus(bus)
     }
 
     fn tool_result_text(block: &ContentBlock) -> &str {
@@ -12921,25 +11564,16 @@ mod memdir_index_cap_tests {
 #[cfg(test)]
 mod compaction_failure_hint_tests {
     use crate::conversation::ConversationOrchestrator;
-    use crate::test_support::{
-        noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate,
-        StaticMemoryProvider,
-    };
+    use crate::test_support::MockOutputStream;
     use crate::turn_loop::surface_prompt_too_long;
-    use crate::OrchestratorConfig;
     use std::path::PathBuf;
     use std::sync::Arc;
     use tool_api::registry::ToolRegistry;
 
     fn orch_with_output(output: Arc<MockOutputStream>) -> ConversationOrchestrator {
-        ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
+        crate::test_session::with_tools(
             Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             output,
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         )
     }

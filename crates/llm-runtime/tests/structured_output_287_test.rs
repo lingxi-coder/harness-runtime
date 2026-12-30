@@ -1,119 +1,45 @@
 //! This binary owns its environment, including the native typed boolean gate.
 #[path = "common/json_payload.rs"]
 mod json_payload_test;
+#[path = "common/structured_output.rs"]
+mod structured_output;
 use async_trait::async_trait;
 use futures::StreamExt;
 use json_payload_test::value as json_payload_value;
 use llm_runtime::model::{thinking::ThinkingConfig, user_agent::UserAgentEnv};
 use llm_runtime::{
-    ApiService, AuthStrategy, Capabilities, ClientConfig, CredentialConfig, LlmRequest,
-    ModelProfile, ModelRuntime, PricingConfig, ProtocolFamily, ProviderId, ProviderProfile,
+    ApiService, AuthStrategy, ClientConfig, CredentialConfig, ModelRuntime, ProtocolFamily,
     SubscriberState, Transport,
 };
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
+use structured_output::{
+    policy_request_with_budget, profile, schema_request, Capture, Environment,
+};
 
-struct Environment(Vec<(&'static str, Option<std::ffi::OsString>)>);
-impl Environment {
-    fn own() -> Self {
-        let vars = [
-            "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
-            "CLAUDE_CODE_EXTRA_BODY",
-            "LINGXI_EFFORT_LEVEL",
-            branding::MODEL_CAPABILITIES_ENV,
-            branding::DISABLE_FAST_MODE_ENV,
-            branding::DISABLE_STRUCTURED_OUTPUTS_ENV,
-            "DISABLE_INTERLEAVED_THINKING",
-            "CLAUDE_CODE_FORCE_MID_CONVERSATION_SYSTEM",
-            "CLAUDE_CODE_ALWAYS_ENABLE_EFFORT",
-        ];
-        let result = Self(
-            vars.iter()
-                .map(|&name| (name, std::env::var_os(name)))
-                .collect(),
-        );
-        for name in vars {
-            std::env::remove_var(name);
-        }
-        result
-    }
-}
-impl Drop for Environment {
-    fn drop(&mut self) {
-        for (name, value) in self.0.drain(..) {
-            match value {
-                Some(value) => std::env::set_var(name, value),
-                None => std::env::remove_var(name),
-            }
-        }
-    }
+fn capture_service(client: Arc<ModelRuntime>, capture: Arc<dyn Transport>) -> ApiService {
+    ApiService::new_with_routing(
+        client,
+        capture,
+        SubscriberState::default(),
+        UserAgentEnv::default(),
+        "test",
+        None,
+        None,
+        None,
+        Default::default(),
+        Some(0),
+        None,
+    )
 }
 
-fn profile(protocol: ProtocolFamily, structured_output: bool) -> ProviderProfile {
-    let (name, provider_id, base_url) = match protocol {
-        ProtocolFamily::AnthropicMessages => (
-            "anthropic",
-            ProviderId::AnthropicFirstParty,
-            "https://api.anthropic.com",
-        ),
-        ProtocolFamily::BedrockClaude => (
-            "bedrock",
-            ProviderId::BedrockClaude,
-            "https://bedrock-runtime.us-east-1.amazonaws.com",
-        ),
-        ProtocolFamily::VertexClaude => (
-            "vertex",
-            ProviderId::VertexClaude,
-            "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1",
-        ),
-        ProtocolFamily::FoundryClaude => (
-            "foundry",
-            ProviderId::FoundryClaude,
-            "https://fixture.services.ai.azure.com/anthropic",
-        ),
-        ProtocolFamily::OpenAiChat => ("openai", ProviderId::OpenAI, "https://api.openai.com/v1"),
-        ProtocolFamily::OpenAiResponses => {
-            ("responses", ProviderId::OpenAI, "https://api.openai.com/v1")
-        }
-        ProtocolFamily::GeminiGenerateContent => (
-            "gemini",
-            ProviderId::Gemini,
-            "https://generativelanguage.googleapis.com/v1beta",
-        ),
-        _ => panic!("unexpected test route"),
-    };
-    ProviderProfile {
-        wire_profile: None,
-        regions: llm_runtime::Region::all(),
-        provider_id,
-        profile_name: name.into(),
-        base_url: base_url.into(),
-        protocol,
-        auth: AuthStrategy::None,
-        credential: CredentialConfig::None,
-        models: vec![ModelProfile {
-            display_model: "claude-sonnet-4-6".into(),
-            request_model: "claude-sonnet-4-6".into(),
-            billing_model: "claude-sonnet-4-6".into(),
-            aliases: vec![],
-            description: None,
-            metadata: Default::default(),
-            capabilities: Capabilities {
-                streaming: true,
-                tools: true,
-                structured_output,
-                ..Default::default()
-            },
-        }],
-        pricing: PricingConfig::default(),
-        signing: None,
-        azure: None,
-        supports_websockets: false,
-        supports_websocket_compression: false,
-        websocket_connect_timeout_ms: None,
-        vision_delegate: None,
-        connection: Default::default(),
-    }
+fn fast_capture_service(client: Arc<ModelRuntime>, capture: Arc<dyn Transport>) -> ApiService {
+    capture_service(client, capture).with_fast_policy_source(Arc::new(|| {
+        Ok(llm_runtime::model::fast_admission::Policy {
+            cached_org_enabled: true,
+            ..Default::default()
+        })
+    }))
 }
 
 fn current_eligibility_probe(probe: &Value) -> bool {
@@ -125,25 +51,6 @@ fn current_eligibility_probe(probe: &Value) -> bool {
         && probe["expected"].get("main").is_some()
 }
 
-fn schema_request() -> LlmRequest {
-    let mut request = policy_request_with_budget("claude-sonnet-4-6", "Return the result");
-    request.input.output_format = lingxi_llm_client::protocol::OutputFormat::JsonSchema {
-        name: "response".into(),
-        schema: lingxi_llm_client::protocol::JsonPayload::from_generated_value(&json!({"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false})).unwrap(),
-        strict: true,
-    };
-    request
-}
-
-/// Policy fixtures may select names outside the SDK's default-budget catalog.
-/// Keep those cases focused on policy by supplying a budget explicitly; tests
-/// of the default-budget contract use `LlmRequest` directly.
-fn policy_request_with_budget(model: &str, prompt: &str) -> LlmRequest {
-    let mut request = LlmRequest::new(model).with_user_text(prompt);
-    request.input.max_tokens = Some(4096);
-    request
-}
-
 fn assert_fixture_http_400(error: llm_runtime::LlmError, context: &str) {
     assert!(
         matches!(
@@ -153,25 +60,6 @@ fn assert_fixture_http_400(error: llm_runtime::LlmError, context: &str) {
         ),
         "{context}: expected the capture transport's HTTP 400, got {error:?}"
     );
-}
-
-#[derive(Default)]
-struct Capture(Mutex<Vec<lingxi_llm_client::HttpRequest>>);
-#[async_trait]
-impl Transport for Capture {
-    async fn send(
-        &self,
-        request: lingxi_llm_client::HttpRequest,
-    ) -> Result<lingxi_llm_client::StreamResponse, lingxi_llm_client::protocol::LlmError> {
-        self.0.lock().unwrap().push(request);
-        Ok(lingxi_llm_client::StreamResponse {
-            status: 400,
-            headers: vec![],
-            body: Box::pin(futures::stream::once(async {
-                Ok(bytes::Bytes::from_static(br#"{"type":"error","error":{"type":"invalid_request_error","message":"fixture rejection"}}"#))
-            })),
-        })
-    }
 }
 
 fn assert_capture_http_400(
@@ -417,26 +305,8 @@ async fn native_kill_switch_applies_per_attempt_before_validation_and_preserves_
     assert_eq!(fallback_wire["response_format"]["type"], "json_schema");
 
     let capture = Arc::new(Capture::default());
-    let service = ApiService::new_with_routing(
-        client,
-        capture.clone(),
-        SubscriberState::default(),
-        UserAgentEnv::default(),
-        "test",
-        None,
-        None,
-        None,
-        Default::default(),
-        Some(0),
-        None,
-    )
-    .with_fast_policy_source(Arc::new(|| {
-        Ok(llm_runtime::model::fast_admission::Policy {
-            cached_org_enabled: true,
-            ..Default::default()
-        })
-    }))
-    .with_thinking(ThinkingConfig::Disabled);
+    let service =
+        fast_capture_service(client, capture.clone()).with_thinking(ThinkingConfig::Disabled);
     // All public side-query paths reach the SDK transport without a schema.
     let error = service
         .execute_side_query_request(primary.clone())
@@ -516,26 +386,8 @@ async fn native_kill_switch_applies_per_attempt_before_validation_and_preserves_
         })
         .unwrap(),
     );
-    let schema_service = ApiService::new_with_routing(
-        schema_client,
-        capture.clone(),
-        SubscriberState::default(),
-        UserAgentEnv::default(),
-        "test",
-        None,
-        None,
-        None,
-        Default::default(),
-        Some(0),
-        None,
-    )
-    .with_fast_policy_source(Arc::new(|| {
-        Ok(llm_runtime::model::fast_admission::Policy {
-            cached_org_enabled: true,
-            ..Default::default()
-        })
-    }))
-    .with_thinking(ThinkingConfig::Disabled);
+    let schema_service = fast_capture_service(schema_client, capture.clone())
+        .with_thinking(ThinkingConfig::Disabled);
     for kind in [
         lingxi_llm_client::providers::anthropic::request_policy::AnthropicRequestKind::Main,
         lingxi_llm_client::providers::anthropic::request_policy::AnthropicRequestKind::SideQuery,
@@ -633,26 +485,8 @@ async fn native_kill_switch_applies_per_attempt_before_validation_and_preserves_
             .unwrap(),
         );
         let capture = Arc::new(Capture::default());
-        let service = ApiService::new_with_routing(
-            client.clone(),
-            capture.clone(),
-            SubscriberState::default(),
-            UserAgentEnv::default(),
-            "test",
-            None,
-            None,
-            None,
-            Default::default(),
-            Some(0),
-            None,
-        )
-        .with_fast_policy_source(Arc::new(|| {
-            Ok(llm_runtime::model::fast_admission::Policy {
-                cached_org_enabled: true,
-                ..Default::default()
-            })
-        }))
-        .with_thinking(ThinkingConfig::Disabled);
+        let service = fast_capture_service(client.clone(), capture.clone())
+            .with_thinking(ThinkingConfig::Disabled);
         std::env::set_var(
             "CLAUDE_CODE_EXTRA_BODY",
             "\u{FEFF}{\"anthropic_beta\":[\"AFK-MODE\",\"custom\"],\"metadata\":{\"user_id\":\"{\\\"tk\\\":\\\"secret\\\",\\\"id\\\":\\\"new\\\"}\"}}",
@@ -713,26 +547,8 @@ async fn native_kill_switch_applies_per_attempt_before_validation_and_preserves_
             .unwrap(),
         );
         let capture = Arc::new(Capture::default());
-        let service = ApiService::new_with_routing(
-            client,
-            capture.clone(),
-            SubscriberState::default(),
-            UserAgentEnv::default(),
-            "test",
-            None,
-            None,
-            None,
-            Default::default(),
-            Some(0),
-            None,
-        )
-        .with_fast_policy_source(Arc::new(|| {
-            Ok(llm_runtime::model::fast_admission::Policy {
-                cached_org_enabled: true,
-                ..Default::default()
-            })
-        }))
-        .with_thinking(ThinkingConfig::Disabled);
+        let service =
+            fast_capture_service(client, capture.clone()).with_thinking(ThinkingConfig::Disabled);
         for betas in [
             json!(["AFK-MODE", "custom"]),
             Value::Null,
@@ -799,26 +615,8 @@ async fn native_kill_switch_applies_per_attempt_before_validation_and_preserves_
             .unwrap(),
         );
         let capture = Arc::new(Capture::default());
-        let service = ApiService::new_with_routing(
-            client,
-            capture.clone(),
-            SubscriberState::default(),
-            UserAgentEnv::default(),
-            "test",
-            None,
-            None,
-            None,
-            Default::default(),
-            Some(0),
-            None,
-        )
-        .with_fast_policy_source(Arc::new(|| {
-            Ok(llm_runtime::model::fast_admission::Policy {
-                cached_org_enabled: true,
-                ..Default::default()
-            })
-        }))
-        .with_thinking(ThinkingConfig::Disabled);
+        let service =
+            fast_capture_service(client, capture.clone()).with_thinking(ThinkingConfig::Disabled);
         std::env::set_var("CLAUDE_CODE_EXTRA_BODY", json!({"output_format":{"type":"json_schema","schema":{"type":"object"}},"output_config":{"effort":"low"}}).to_string());
         let error = service
             .execute_non_stream_request(
@@ -880,26 +678,8 @@ async fn native_kill_switch_applies_per_attempt_before_validation_and_preserves_
             .unwrap(),
         );
         let capture = Arc::new(Capture::default());
-        let service = ApiService::new_with_routing(
-            client.clone(),
-            capture.clone(),
-            SubscriberState::default(),
-            UserAgentEnv::default(),
-            "test",
-            None,
-            None,
-            None,
-            Default::default(),
-            Some(0),
-            None,
-        )
-        .with_fast_policy_source(Arc::new(|| {
-            Ok(llm_runtime::model::fast_admission::Policy {
-                cached_org_enabled: true,
-                ..Default::default()
-            })
-        }))
-        .with_thinking(ThinkingConfig::Disabled);
+        let service = fast_capture_service(client.clone(), capture.clone())
+            .with_thinking(ThinkingConfig::Disabled);
         std::env::set_var("CLAUDE_CODE_EXTRA_BODY", json!({"numbers":{"large":1e21,"small":1e-7,"zero":-0.0,"integer":u64::MAX,"2":1.0,"0":-0.0,"01":2.0}}).to_string());
         let request = policy_request_with_budget("claude-sonnet-4-6", "hi");
         let prepared = client.prepare(&request).await.unwrap();
@@ -959,26 +739,8 @@ async fn native_kill_switch_applies_per_attempt_before_validation_and_preserves_
             .unwrap(),
         );
         let capture = Arc::new(Capture::default());
-        let service = ApiService::new_with_routing(
-            client,
-            capture.clone(),
-            SubscriberState::default(),
-            UserAgentEnv::default(),
-            "test",
-            None,
-            None,
-            None,
-            Default::default(),
-            Some(0),
-            None,
-        )
-        .with_fast_policy_source(Arc::new(|| {
-            Ok(llm_runtime::model::fast_admission::Policy {
-                cached_org_enabled: true,
-                ..Default::default()
-            })
-        }))
-        .with_thinking(ThinkingConfig::Disabled);
+        let service =
+            fast_capture_service(client, capture.clone()).with_thinking(ThinkingConfig::Disabled);
         std::env::set_var("CLAUDE_CODE_EXTRA_BODY", json!({"metadata":{"user_id":r#"{"tk":"secret","id":"\ud800","\udc00":"value"}"#},"extension":true}).to_string());
         let mut request = policy_request_with_budget("claude-sonnet-4-6", "hi");
         request.input.metadata = lingxi_llm_client::protocol::JsonPayload::from_generated_value(
@@ -1054,26 +816,8 @@ async fn native_kill_switch_applies_per_attempt_before_validation_and_preserves_
             .unwrap(),
         );
         let capture = Arc::new(Capture::default());
-        let service = ApiService::new_with_routing(
-            client,
-            capture.clone(),
-            SubscriberState::default(),
-            UserAgentEnv::default(),
-            "test",
-            None,
-            None,
-            None,
-            Default::default(),
-            Some(0),
-            None,
-        )
-        .with_fast_policy_source(Arc::new(|| {
-            Ok(llm_runtime::model::fast_admission::Policy {
-                cached_org_enabled: true,
-                ..Default::default()
-            })
-        }))
-        .with_thinking(ThinkingConfig::Disabled);
+        let service =
+            fast_capture_service(client, capture.clone()).with_thinking(ThinkingConfig::Disabled);
         std::env::set_var(
             "CLAUDE_CODE_EXTRA_BODY",
             r#"{"stream":false,"extension":true}"#,
@@ -1138,27 +882,9 @@ async fn native_kill_switch_applies_per_attempt_before_validation_and_preserves_
                         .unwrap(),
                     );
                     let capture = Arc::new(Capture::default());
-                    let service = ApiService::new_with_routing(
-                        client,
-                        capture.clone(),
-                        SubscriberState::default(),
-                        UserAgentEnv::default(),
-                        "test",
-                        None,
-                        None,
-                        None,
-                        Default::default(),
-                        Some(0),
-                        None,
-                    )
-                    .with_fast_policy_source(Arc::new(|| {
-                        Ok(llm_runtime::model::fast_admission::Policy {
-                            cached_org_enabled: true,
-                            ..Default::default()
-                        })
-                    }))
-                    .with_thinking(ThinkingConfig::Disabled)
-                    .with_interactive_session(false);
+                    let service = fast_capture_service(client, capture.clone())
+                        .with_thinking(ThinkingConfig::Disabled)
+                        .with_interactive_session(false);
                     if explicit {
                         std::env::set_var(
                             "CLAUDE_CODE_EXTRA_BODY",
@@ -1384,27 +1110,9 @@ async fn native_kill_switch_applies_per_attempt_before_validation_and_preserves_
             .unwrap(),
         );
         let capture = Arc::new(Capture::default());
-        let service = ApiService::new_with_routing(
-            client,
-            capture.clone(),
-            SubscriberState::default(),
-            UserAgentEnv::default(),
-            "test",
-            None,
-            None,
-            None,
-            Default::default(),
-            Some(0),
-            None,
-        )
-        .with_fast_policy_source(Arc::new(|| {
-            Ok(llm_runtime::model::fast_admission::Policy {
-                cached_org_enabled: true,
-                ..Default::default()
-            })
-        }))
-        .with_thinking(ThinkingConfig::Disabled)
-        .with_interactive_session(false);
+        let service = fast_capture_service(client, capture.clone())
+            .with_thinking(ThinkingConfig::Disabled)
+            .with_interactive_session(false);
         let mut attempt = policy_request_with_budget(model, "hi");
         if let Some(level) = primary {
             attempt.set_effort(Some(json!(level))).unwrap();
@@ -1469,26 +1177,8 @@ async fn native_kill_switch_applies_per_attempt_before_validation_and_preserves_
         .with_credential_provider(credentials.clone()),
     );
     let capture = Arc::new(Capture::default());
-    let service = ApiService::new_with_routing(
-        client,
-        capture.clone(),
-        SubscriberState::default(),
-        UserAgentEnv::default(),
-        "test",
-        None,
-        None,
-        None,
-        Default::default(),
-        Some(0),
-        None,
-    )
-    .with_fast_policy_source(Arc::new(|| {
-        Ok(llm_runtime::model::fast_admission::Policy {
-            cached_org_enabled: true,
-            ..Default::default()
-        })
-    }))
-    .with_thinking(ThinkingConfig::Disabled);
+    let service =
+        fast_capture_service(client, capture.clone()).with_thinking(ThinkingConfig::Disabled);
     for index in 0..2 {
         let snapshot = service
             .effort_command_snapshot("claude-sonnet-4-6", None)
@@ -1563,57 +1253,45 @@ async fn native_kill_switch_applies_per_attempt_before_validation_and_preserves_
     let capture = Arc::new(Capture::default());
     let admitted = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let sample_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let service = ApiService::new_with_routing(
-        client,
-        capture.clone(),
-        SubscriberState::default(),
-        UserAgentEnv::default(),
-        "test",
-        None,
-        None,
-        None,
-        Default::default(),
-        Some(0),
-        None,
-    )
-    .with_effort_settings_source({
-        let path = user_path.clone();
-        let project_dir = settings_dir.path().to_path_buf();
-        let admitted = admitted.clone();
-        let sample_count = sample_count.clone();
-        Arc::new(move || {
-            sample_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if !admitted.load(std::sync::atomic::Ordering::SeqCst) {
-                return Ok(Vec::new());
-            }
-            lingxi_core::settings::Settings::load_with_layers_from_user_path(
-                lingxi_core::settings::LoadInputs {
-                    env: &Default::default(),
-                    project_dir: &project_dir,
-                    defaults: Default::default(),
-                },
-                lingxi_core::settings::FileLayerScope {
-                    include_user: true,
-                    include_project: false,
-                    include_local: false,
-                },
-                lingxi_core::settings::SupplementalLayers {
-                    cli_layer: Some(&flag),
-                    managed_layers: &[],
-                },
-                Some(&path),
-            )
-            .map(|settings| settings.effort_layers)
+    let service = capture_service(client, capture.clone())
+        .with_effort_settings_source({
+            let path = user_path.clone();
+            let project_dir = settings_dir.path().to_path_buf();
+            let admitted = admitted.clone();
+            let sample_count = sample_count.clone();
+            Arc::new(move || {
+                sample_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if !admitted.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Ok(Vec::new());
+                }
+                lingxi_core::settings::Settings::load_with_layers_from_user_path(
+                    lingxi_core::settings::LoadInputs {
+                        env: &Default::default(),
+                        project_dir: &project_dir,
+                        defaults: Default::default(),
+                    },
+                    lingxi_core::settings::FileLayerScope {
+                        include_user: true,
+                        include_project: false,
+                        include_local: false,
+                    },
+                    lingxi_core::settings::SupplementalLayers {
+                        cli_layer: Some(&flag),
+                        managed_layers: &[],
+                    },
+                    Some(&path),
+                )
+                .map(|settings| settings.effort_layers)
+            })
         })
-    })
-    .unwrap()
-    .with_fast_policy_source(Arc::new(|| {
-        Ok(llm_runtime::model::fast_admission::Policy {
-            cached_org_enabled: true,
-            ..Default::default()
-        })
-    }))
-    .with_thinking(ThinkingConfig::Disabled);
+        .unwrap()
+        .with_fast_policy_source(Arc::new(|| {
+            Ok(llm_runtime::model::fast_admission::Policy {
+                cached_org_enabled: true,
+                ..Default::default()
+            })
+        }))
+        .with_thinking(ThinkingConfig::Disabled);
     for (document, env, expected, allow, stream) in [
         (
             r#"{"maxEffortLevel":"low"}"#,
@@ -1736,26 +1414,14 @@ async fn native_kill_switch_applies_per_attempt_before_validation_and_preserves_
         let settings: lingxi_core::settings::SettingsJson =
             serde_json::from_value(json!({"modelSettings":{underlying:{"maxEffortLevel":"low"}}}))
                 .unwrap();
-        let service = ApiService::new_with_routing(
-            client,
-            capture.clone(),
-            SubscriberState::default(),
-            UserAgentEnv::default(),
-            "test",
-            None,
-            None,
-            None,
-            Default::default(),
-            Some(0),
-            None,
-        )
-        .with_effort_settings_source(Arc::new(move || {
-            Ok(vec![lingxi_core::host::effort::EffortSettingsLayer::new(
-                lingxi_core::settings::tracer::Source::Managed,
-                &settings,
-            )])
-        }))
-        .unwrap();
+        let service = capture_service(client, capture.clone())
+            .with_effort_settings_source(Arc::new(move || {
+                Ok(vec![lingxi_core::host::effort::EffortSettingsLayer::new(
+                    lingxi_core::settings::tracer::Source::Managed,
+                    &settings,
+                )])
+            }))
+            .unwrap();
         let error = service
             .execute_non_stream_request(
                 policy_request_with_budget("production-deployment", "underlying identity"),
@@ -1804,49 +1470,37 @@ async fn native_kill_switch_applies_per_attempt_before_validation_and_preserves_
             .unwrap(),
         );
         let capture = Arc::new(Capture::default());
-        let service = ApiService::new_with_routing(
-            client,
-            capture.clone(),
-            SubscriberState::default(),
-            UserAgentEnv::default(),
-            "test",
-            None,
-            None,
-            None,
-            Default::default(),
-            Some(0),
-            None,
-        )
-        .with_effort_table_options(options)
-        .with_effort_settings_source({
-            let path = user_path.clone();
-            let directory = settings_dir.path().to_path_buf();
-            Arc::new(move || {
-                lingxi_core::settings::Settings::load_with_layers_from_user_path(
-                    lingxi_core::settings::LoadInputs {
-                        env: &Default::default(),
-                        project_dir: &directory,
-                        defaults: Default::default(),
-                    },
-                    lingxi_core::settings::FileLayerScope {
-                        include_user: true,
-                        include_project: false,
-                        include_local: false,
-                    },
-                    Default::default(),
-                    Some(&path),
-                )
-                .map(|settings| settings.effort_layers)
+        let service = capture_service(client, capture.clone())
+            .with_effort_table_options(options)
+            .with_effort_settings_source({
+                let path = user_path.clone();
+                let directory = settings_dir.path().to_path_buf();
+                Arc::new(move || {
+                    lingxi_core::settings::Settings::load_with_layers_from_user_path(
+                        lingxi_core::settings::LoadInputs {
+                            env: &Default::default(),
+                            project_dir: &directory,
+                            defaults: Default::default(),
+                        },
+                        lingxi_core::settings::FileLayerScope {
+                            include_user: true,
+                            include_project: false,
+                            include_local: false,
+                        },
+                        Default::default(),
+                        Some(&path),
+                    )
+                    .map(|settings| settings.effort_layers)
+                })
             })
-        })
-        .unwrap()
-        .with_fast_policy_source(Arc::new(|| {
-            Ok(llm_runtime::model::fast_admission::Policy {
-                cached_org_enabled: true,
-                ..Default::default()
-            })
-        }))
-        .with_thinking(ThinkingConfig::Disabled);
+            .unwrap()
+            .with_fast_policy_source(Arc::new(|| {
+                Ok(llm_runtime::model::fast_admission::Policy {
+                    cached_org_enabled: true,
+                    ..Default::default()
+                })
+            }))
+            .with_thinking(ThinkingConfig::Disabled);
         (service, capture)
     };
     let (inherit_service, inherit_capture) = make_settings_service(TableOptions::from_global(
@@ -2018,26 +1672,8 @@ async fn native_kill_switch_applies_per_attempt_before_validation_and_preserves_
         .unwrap(),
     );
     let capture = Arc::new(FallbackCapture::default());
-    let service = ApiService::new_with_routing(
-        client,
-        capture.clone(),
-        SubscriberState::default(),
-        UserAgentEnv::default(),
-        "test",
-        None,
-        None,
-        None,
-        Default::default(),
-        Some(0),
-        None,
-    )
-    .with_fast_policy_source(Arc::new(|| {
-        Ok(llm_runtime::model::fast_admission::Policy {
-            cached_org_enabled: true,
-            ..Default::default()
-        })
-    }))
-    .with_thinking(ThinkingConfig::Disabled);
+    let service =
+        fast_capture_service(client, capture.clone()).with_thinking(ThinkingConfig::Disabled);
     service
         .execute_non_stream_request(
             request,
@@ -2257,19 +1893,7 @@ async fn catalog_effort_facts_reach_controls_and_transport() {
             assert!(listing[0].reasoning.levels.iter().any(|id| id == "xhigh"));
         }
         let capture = Arc::new(Capture::default());
-        let service = ApiService::new_with_routing(
-            client,
-            capture.clone(),
-            SubscriberState::default(),
-            UserAgentEnv::default(),
-            "test",
-            None,
-            None,
-            None,
-            Default::default(),
-            Some(0),
-            None,
-        );
+        let service = capture_service(client, capture.clone());
         service.set_session_effort(SessionEffort::Default);
         let mut request = policy_request_with_budget(model, "observed effort facts");
         if let Some(level) = primary {
@@ -2329,26 +1953,8 @@ async fn current_fast_catalog_reaches_transport() {
                 .unwrap(),
             );
             let capture = Arc::new(Capture::default());
-            let service = ApiService::new_with_routing(
-                client,
-                capture.clone(),
-                SubscriberState::default(),
-                UserAgentEnv::default(),
-                "test",
-                None,
-                None,
-                None,
-                Default::default(),
-                Some(0),
-                None,
-            )
-            .with_fast_policy_source(Arc::new(|| {
-                Ok(llm_runtime::model::fast_admission::Policy {
-                    cached_org_enabled: true,
-                    ..Default::default()
-                })
-            }))
-            .with_thinking(ThinkingConfig::Disabled);
+            let service = fast_capture_service(client, capture.clone())
+                .with_thinking(ThinkingConfig::Disabled);
             for stream in [false, true] {
                 let mut request = policy_request_with_budget(model, "fast fixture");
                 request.set_speed(Some("fast".into())).unwrap();
@@ -2435,26 +2041,8 @@ async fn current_fast_environment_reaches_transport() {
                 .unwrap(),
             );
             let capture = Arc::new(Capture::default());
-            let service = ApiService::new_with_routing(
-                client,
-                capture.clone(),
-                SubscriberState::default(),
-                UserAgentEnv::default(),
-                "test",
-                None,
-                None,
-                None,
-                Default::default(),
-                Some(0),
-                None,
-            )
-            .with_fast_policy_source(Arc::new(|| {
-                Ok(llm_runtime::model::fast_admission::Policy {
-                    cached_org_enabled: true,
-                    ..Default::default()
-                })
-            }))
-            .with_thinking(ThinkingConfig::Disabled);
+            let service = fast_capture_service(client, capture.clone())
+                .with_thinking(ThinkingConfig::Disabled);
             (service, capture)
         });
         for (name, field) in [

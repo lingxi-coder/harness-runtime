@@ -637,6 +637,58 @@ async fn drive_browser_with_issuer(auth_url: &str, issuer: Option<&str>) {
     panic!("callback listener never bound on port {port}");
 }
 
+fn oauth_deps(
+    http: Arc<dyn HttpTransport>,
+    clock: Arc<dyn Clock>,
+    storage: Arc<dyn SecureStorage>,
+    on_authorization_url: OnAuthorizationUrl,
+    xaa_config: Option<Arc<dyn XaaConfigProvider>>,
+) -> OAuthDeps {
+    OAuthDeps {
+        http,
+        clock,
+        storage,
+        on_authorization_url,
+        xaa_config,
+    }
+}
+
+fn xaa_oauth() -> McpOAuthConfigDto {
+    McpOAuthConfigDto {
+        client_id: Some("as-client".into()),
+        callback_port: None,
+        auth_server_metadata_url: None,
+        scopes: None,
+        xaa: Some(true),
+    }
+}
+
+fn oauth_deps(
+    http: Arc<dyn HttpTransport>,
+    clock: Arc<dyn Clock>,
+    storage: Arc<dyn SecureStorage>,
+    on_authorization_url: OnAuthorizationUrl,
+    xaa_config: Option<Arc<dyn XaaConfigProvider>>,
+) -> OAuthDeps {
+    OAuthDeps {
+        http,
+        clock,
+        storage,
+        on_authorization_url,
+        xaa_config,
+    }
+}
+
+fn xaa_oauth() -> McpOAuthConfigDto {
+    McpOAuthConfigDto {
+        client_id: Some("as-client".into()),
+        callback_port: None,
+        auth_server_metadata_url: None,
+        scopes: None,
+        xaa: Some(true),
+    }
+}
+
 /// `on_authorization_url` hook that pushes the surfaced URL onto a channel so
 /// the test can drive the fake browser.
 fn url_capture() -> (
@@ -664,13 +716,13 @@ async fn full_flow_attaches_bearer_and_persists_tokens() {
     let (on_url, mut url_rx) = url_capture();
 
     let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: mock_as.clone() as Arc<dyn HttpTransport>,
-            clock: clock.clone() as Arc<dyn Clock>,
-            storage: storage.clone() as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(oauth_deps(
+            mock_as.clone(),
+            clock.clone(),
+            storage.clone(),
+            on_url,
+            None,
+        ));
 
     // No client_id configured → DCR is exercised.
     let config = http_cfg("remote", Some(oauth_block(None)));
@@ -749,13 +801,13 @@ async fn standard_oauth_carries_validated_resource_and_checks_metadata_issuer() 
         "resource-issuer",
         Some(oauth_block(Some("configured-client"))),
     );
-    let registry = McpRegistry::new(transport as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-        http: as_http.clone() as Arc<dyn HttpTransport>,
-        clock: clock as Arc<dyn Clock>,
-        storage: storage as Arc<dyn SecureStorage>,
-        on_authorization_url: on_url,
-        xaa_config: None,
-    });
+    let registry = McpRegistry::new(transport as Arc<dyn McpTransport>).with_oauth(oauth_deps(
+        as_http.clone(),
+        clock,
+        storage,
+        on_url,
+        None,
+    ));
 
     let browser = tokio::spawn(async move {
         let url = url_rx.recv().await.expect("authorize URL surfaced");
@@ -807,13 +859,13 @@ async fn configured_auth_metadata_still_carries_the_validated_prm_resource() {
     oauth_config.auth_server_metadata_url =
         Some("https://as.example.com/.well-known/oauth-authorization-server".into());
     let config = http_cfg("configured-prm-resource", Some(oauth_config));
-    let registry = McpRegistry::new(transport as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-        http: as_http.clone() as Arc<dyn HttpTransport>,
-        clock: clock as Arc<dyn Clock>,
-        storage: storage as Arc<dyn SecureStorage>,
-        on_authorization_url: on_url,
-        xaa_config: None,
-    });
+    let registry = McpRegistry::new(transport as Arc<dyn McpTransport>).with_oauth(oauth_deps(
+        as_http.clone(),
+        clock,
+        storage,
+        on_url,
+        None,
+    ));
 
     let browser = tokio::spawn(async move {
         let url = url_rx.recv().await.expect("authorize URL surfaced");
@@ -867,13 +919,13 @@ async fn standard_oauth_issuer_mismatch_stops_before_code_grant() {
     let clock = TestClock::new(1_000);
     let (on_url, mut url_rx) = url_capture();
     let config = http_cfg("wrong-issuer", Some(oauth_block(Some("configured-client"))));
-    let registry = McpRegistry::new(transport as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-        http: as_http.clone() as Arc<dyn HttpTransport>,
-        clock: clock as Arc<dyn Clock>,
-        storage: storage as Arc<dyn SecureStorage>,
-        on_authorization_url: on_url,
-        xaa_config: None,
-    });
+    let registry = McpRegistry::new(transport as Arc<dyn McpTransport>).with_oauth(oauth_deps(
+        as_http.clone(),
+        clock,
+        storage,
+        on_url,
+        None,
+    ));
 
     let browser = tokio::spawn(async move {
         let url = url_rx.recv().await.expect("authorize URL surfaced");
@@ -908,14 +960,9 @@ async fn standard_oauth_refreshes_at_300_seconds_retries_transient_errors_and_ke
     );
     let key = oauth::server_key(&config.name, &config.spec);
     seed_standard_oauth_token(&storage, &key, Some(1_300.0)).await;
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: as_http.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage.clone() as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(
+        oauth_deps(as_http.clone(), clock, storage.clone(), on_url, None),
+    );
 
     registry
         .connect(config)
@@ -964,14 +1011,9 @@ async fn standard_oauth_does_not_retry_invalid_grant_and_does_not_refresh_at_301
     );
     let key = oauth::server_key(&config.name, &config.spec);
     seed_standard_oauth_token(&storage, &key, Some(1_300.0)).await;
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: as_http.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage.clone() as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(
+        oauth_deps(as_http.clone(), clock, storage.clone(), on_url, None),
+    );
     registry
         .connect(config)
         .await
@@ -997,14 +1039,8 @@ async fn standard_oauth_does_not_retry_invalid_grant_and_does_not_refresh_at_301
     let config = http_cfg("refresh-301", Some(oauth_block(Some("configured-client"))));
     let key = oauth::server_key(&config.name, &config.spec);
     seed_standard_oauth_token(&storage, &key, Some(1_301.0)).await;
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: as_http.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>)
+        .with_oauth(oauth_deps(as_http.clone(), clock, storage, on_url, None));
     registry
         .connect(config)
         .await
@@ -1029,14 +1065,8 @@ async fn standard_oauth_does_not_retry_invalid_grant_and_does_not_refresh_at_301
     );
     let key = oauth::server_key(&config.name, &config.spec);
     seed_standard_oauth_token(&storage, &key, None).await;
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: as_http.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>)
+        .with_oauth(oauth_deps(as_http.clone(), clock, storage, on_url, None));
     registry
         .connect(config)
         .await
@@ -1068,13 +1098,13 @@ async fn terminal_refresh_rejections_clear_the_source_scope_and_are_not_replayed
         let first_transport = RecordingTransport::new(0);
         let (on_url, _url_rx) = url_capture();
         let first_registry = McpRegistry::new(first_transport.clone() as Arc<dyn McpTransport>)
-            .with_oauth(OAuthDeps {
-                http: as_http.clone() as Arc<dyn HttpTransport>,
-                clock: TestClock::new(1_000) as Arc<dyn Clock>,
-                storage: storage.clone() as Arc<dyn SecureStorage>,
-                on_authorization_url: on_url,
-                xaa_config: None,
-            });
+            .with_oauth(oauth_deps(
+                as_http.clone(),
+                TestClock::new(1_000),
+                storage.clone(),
+                on_url,
+                None,
+            ));
         first_registry
             .connect(config.clone())
             .await
@@ -1103,13 +1133,13 @@ async fn terminal_refresh_rejections_clear_the_source_scope_and_are_not_replayed
         let second_transport = RecordingTransport::new(0);
         let (on_url, mut url_rx) = url_capture();
         let second_registry = McpRegistry::new(second_transport.clone() as Arc<dyn McpTransport>)
-            .with_oauth(OAuthDeps {
-                http: as_http.clone() as Arc<dyn HttpTransport>,
-                clock: TestClock::new(1_000) as Arc<dyn Clock>,
-                storage: storage.clone() as Arc<dyn SecureStorage>,
-                on_authorization_url: on_url,
-                xaa_config: None,
-            });
+            .with_oauth(oauth_deps(
+                as_http.clone(),
+                TestClock::new(1_000),
+                storage.clone(),
+                on_url,
+                None,
+            ));
         let browser = tokio::spawn(async move {
             let url = url_rx
                 .recv()
@@ -1169,14 +1199,9 @@ async fn standard_refresh_adopts_a_fresh_concurrent_credential_winner() {
     seed_standard_oauth_token(&storage, &key, Some(1_300.0)).await;
     let as_http = StandardOAuthAs::new(200, r#"{"error":"invalid_grant"}"#)
         .with_concurrent_winner(&storage, &key);
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: as_http.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage.clone() as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(
+        oauth_deps(as_http.clone(), clock, storage.clone(), on_url, None),
+    );
 
     registry
         .connect(config)
@@ -1224,13 +1249,13 @@ async fn standard_refresh_adopts_a_fresh_concurrent_credential_winner() {
             },
         );
     let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: changed_client_id as Arc<dyn HttpTransport>,
-            clock: TestClock::new(1_000) as Arc<dyn Clock>,
-            storage: storage.clone() as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(oauth_deps(
+            changed_client_id,
+            TestClock::new(1_000),
+            storage.clone(),
+            on_url,
+            None,
+        ));
 
     registry
         .connect(config)
@@ -1264,14 +1289,8 @@ async fn standard_refresh_composes_inner_fetch_retry_with_three_outer_attempts()
     );
     let key = oauth::server_key(&config.name, &config.spec);
     seed_standard_oauth_token(&storage, &key, Some(1_300.0)).await;
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: as_http.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>)
+        .with_oauth(oauth_deps(as_http.clone(), clock, storage, on_url, None));
 
     registry
         .connect(config)
@@ -1297,14 +1316,8 @@ async fn static_token_server_spec_is_unchanged() {
     let clock = TestClock::new(0);
     let (on_url, _rx) = url_capture();
 
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: mock_as as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>)
+        .with_oauth(oauth_deps(mock_as, clock, storage, on_url, None));
 
     let mut headers = lingxi_core::host::McpHeaders::new();
     headers.insert("X-Static".to_string(), "preset".to_string());
@@ -1388,13 +1401,13 @@ async fn oauth_uses_authored_scalar_credential_name_with_a_private_catalog_handl
     let transport = RecordingTransport::new(0);
     let (on_url, _url_rx) = url_capture();
     let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: mock_as.clone() as Arc<dyn HttpTransport>,
-            clock: TestClock::new(1_000) as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(oauth_deps(
+            mock_as.clone(),
+            TestClock::new(1_000),
+            storage,
+            on_url,
+            None,
+        ));
 
     registry.connect(config.clone()).await.expect("connect ok");
     assert_eq!(
@@ -1476,13 +1489,13 @@ async fn oauth_keeps_simultaneous_raw_and_encoded_scalar_credentials_in_distinct
     let transport = RecordingTransport::new(0);
     let (on_url, _url_rx) = url_capture();
     let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: mock_as.clone() as Arc<dyn HttpTransport>,
-            clock: TestClock::new(1_000) as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(oauth_deps(
+            mock_as.clone(),
+            TestClock::new(1_000),
+            storage,
+            on_url,
+            None,
+        ));
 
     registry.connect(raw.clone()).await.expect("raw connect");
     assert_eq!(
@@ -1542,28 +1555,11 @@ async fn expired_token_triggers_refresh_and_attaches_new_bearer() {
         client_secret: None,
         step_up_scope: None,
     };
-    let bytes = serde_json::to_vec(&stored).unwrap();
-    let data = SecureStorageData::new(
-        bytes,
-        SecureStorageMetadata {
-            created_at: SystemTime::UNIX_EPOCH,
-            last_accessed: None,
-            kind: SecretKindDto("mcp_oauth_tokens".into()),
-        },
-    );
-    storage
-        .store(oauth::MCP_OAUTH_SERVICE, &key, data)
-        .await
-        .unwrap();
+    store_oauth_test_tokens(&storage, &key, &stored).await;
 
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: mock_as.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage.clone() as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(
+        oauth_deps(mock_as.clone(), clock, storage.clone(), on_url, None),
+    );
 
     registry.connect(config.clone()).await.expect("connect ok");
 
@@ -1620,28 +1616,10 @@ async fn connect_401_triggers_refresh_and_retry() {
         client_secret: None,
         step_up_scope: None,
     };
-    let bytes = serde_json::to_vec(&stored).unwrap();
-    let data = SecureStorageData::new(
-        bytes,
-        SecureStorageMetadata {
-            created_at: SystemTime::UNIX_EPOCH,
-            last_accessed: None,
-            kind: SecretKindDto("mcp_oauth_tokens".into()),
-        },
-    );
-    storage
-        .store(oauth::MCP_OAUTH_SERVICE, &key, data)
-        .await
-        .unwrap();
+    store_oauth_test_tokens(&storage, &key, &stored).await;
 
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: mock_as.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>)
+        .with_oauth(oauth_deps(mock_as.clone(), clock, storage, on_url, None));
 
     registry
         .connect(config)
@@ -1758,28 +1736,10 @@ async fn connect_401_challenge_resource_metadata_url_drives_prm_fetch() {
         client_secret: None,
         step_up_scope: None,
     };
-    let bytes = serde_json::to_vec(&stored).unwrap();
-    let data = SecureStorageData::new(
-        bytes,
-        SecureStorageMetadata {
-            created_at: SystemTime::UNIX_EPOCH,
-            last_accessed: None,
-            kind: SecretKindDto("mcp_oauth_tokens".into()),
-        },
-    );
-    storage
-        .store(oauth::MCP_OAUTH_SERVICE, &key, data)
-        .await
-        .unwrap();
+    store_oauth_test_tokens(&storage, &key, &stored).await;
 
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: mock_as.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>)
+        .with_oauth(oauth_deps(mock_as.clone(), clock, storage, on_url, None));
 
     registry
         .connect(config)
@@ -1825,19 +1785,7 @@ async fn seed_unexpired_oauth_token(storage: &Arc<MemStorage>, key: &str) {
         client_secret: None,
         step_up_scope: None,
     };
-    let bytes = serde_json::to_vec(&stored).unwrap();
-    let data = SecureStorageData::new(
-        bytes,
-        SecureStorageMetadata {
-            created_at: SystemTime::UNIX_EPOCH,
-            last_accessed: None,
-            kind: SecretKindDto("mcp_oauth_tokens".into()),
-        },
-    );
-    storage
-        .store(oauth::MCP_OAUTH_SERVICE, key, data)
-        .await
-        .unwrap();
+    store_oauth_test_tokens(storage, key, &stored).await;
 }
 
 async fn seed_standard_oauth_token(
@@ -1919,14 +1867,8 @@ async fn static_authorization_header_survives_oauth_bearer() {
     let key = oauth::server_key("static-with-oauth", &config.spec);
     seed_unexpired_oauth_token(&storage, &key).await;
 
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: mock_as.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>)
+        .with_oauth(oauth_deps(mock_as.clone(), clock, storage, on_url, None));
 
     registry.connect(config).await.expect("connect ok");
 
@@ -2036,14 +1978,8 @@ async fn headers_helper_minted_authorization_survives_oauth_bearer() {
     let key = oauth::server_key("helper-with-oauth", &post_helper_spec);
     seed_unexpired_oauth_token(&storage, &key).await;
 
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: mock_as.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>)
+        .with_oauth(oauth_deps(mock_as.clone(), clock, storage, on_url, None));
 
     registry.connect(config).await.expect("connect ok");
 
@@ -2150,14 +2086,8 @@ async fn headers_helper_minting_other_header_does_not_suppress_oauth() {
     let key = oauth::server_key("helper-other-header", &post_helper_spec);
     seed_unexpired_oauth_token(&storage, &key).await;
 
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: mock_as.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>)
+        .with_oauth(oauth_deps(mock_as.clone(), clock, storage, on_url, None));
 
     registry.connect(config).await.expect("connect ok");
 
@@ -2204,28 +2134,11 @@ async fn disconnect_revokes_tokens_and_clears_local() {
         client_secret: None,
         step_up_scope: None,
     };
-    let bytes = serde_json::to_vec(&stored).unwrap();
-    let data = SecureStorageData::new(
-        bytes,
-        SecureStorageMetadata {
-            created_at: SystemTime::UNIX_EPOCH,
-            last_accessed: None,
-            kind: SecretKindDto("mcp_oauth_tokens".into()),
-        },
-    );
-    storage
-        .store(oauth::MCP_OAUTH_SERVICE, &key, data)
-        .await
-        .unwrap();
+    store_oauth_test_tokens(&storage, &key, &stored).await;
 
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: mock_as.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage.clone() as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(
+        oauth_deps(mock_as.clone(), clock, storage.clone(), on_url, None),
+    );
 
     registry.connect(config.clone()).await.expect("connect ok");
     registry.disconnect("revoker").await.expect("disconnect ok");
@@ -2311,31 +2224,11 @@ async fn disconnect_without_revocation_endpoint_still_clears() {
         client_secret: None,
         step_up_scope: None,
     };
-    let bytes = serde_json::to_vec(&stored).unwrap();
-    storage
-        .store(
-            oauth::MCP_OAUTH_SERVICE,
-            &key,
-            SecureStorageData::new(
-                bytes,
-                SecureStorageMetadata {
-                    created_at: SystemTime::UNIX_EPOCH,
-                    last_accessed: None,
-                    kind: SecretKindDto("mcp_oauth_tokens".into()),
-                },
-            ),
-        )
-        .await
-        .unwrap();
+    store_oauth_test_tokens(&storage, &key, &stored).await;
 
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: http.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage.clone() as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(
+        oauth_deps(http.clone(), clock, storage.clone(), on_url, None),
+    );
 
     registry.connect(config).await.expect("connect ok");
     registry.disconnect("norev").await.expect("disconnect ok");
@@ -2389,31 +2282,11 @@ async fn connect_403_insufficient_scope_triggers_step_up_reauth() {
         client_secret: None,
         step_up_scope: None,
     };
-    let bytes = serde_json::to_vec(&stored).unwrap();
-    storage
-        .store(
-            oauth::MCP_OAUTH_SERVICE,
-            &key,
-            SecureStorageData::new(
-                bytes,
-                SecureStorageMetadata {
-                    created_at: SystemTime::UNIX_EPOCH,
-                    last_accessed: None,
-                    kind: SecretKindDto("mcp_oauth_tokens".into()),
-                },
-            ),
-        )
-        .await
-        .unwrap();
+    store_oauth_test_tokens(&storage, &key, &stored).await;
 
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: mock_as.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage.clone() as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(
+        oauth_deps(mock_as.clone(), clock, storage.clone(), on_url, None),
+    );
 
     // Drive the fake browser once the (step-up) authorize URL is surfaced, and
     // capture that URL so we can assert it carries the elevated scope.
@@ -2561,23 +2434,11 @@ async fn xaa_flagged_server_without_enable_flag_hard_fails() {
     let clock = TestClock::new(1_000);
     let (on_url, _rx) = url_capture();
 
-    let oauth = McpOAuthConfigDto {
-        client_id: Some("as-client".into()),
-        callback_port: None,
-        auth_server_metadata_url: None,
-        scopes: None,
-        xaa: Some(true),
-    };
+    let oauth = xaa_oauth();
     let config = http_cfg("xaa-srv", Some(oauth));
 
-    let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: mock_as as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: None,
-        });
+    let registry = McpRegistry::new(transport.clone() as Arc<dyn McpTransport>)
+        .with_oauth(oauth_deps(mock_as, clock, storage, on_url, None));
 
     let err = registry
         .connect(config)
@@ -2662,24 +2523,18 @@ async fn xaa_enabled_drives_exchange_and_attaches_bearer() {
     let clock = TestClock::new(1_000);
     let (on_url, _rx) = url_capture();
 
-    let oauth = McpOAuthConfigDto {
-        client_id: Some("as-client".into()),
-        callback_port: None,
-        auth_server_metadata_url: None,
-        scopes: None,
-        xaa: Some(true),
-    };
+    let oauth = xaa_oauth();
     let config = http_cfg("xaa-live", Some(oauth));
     let key = oauth::server_key("xaa-live", &config.spec);
 
     let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: Arc::new(XaaHttp) as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage.clone() as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: Some(Arc::new(XaaTestProvider)),
-        });
+        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(oauth_deps(
+            Arc::new(XaaHttp),
+            clock,
+            storage.clone(),
+            on_url,
+            Some(Arc::new(XaaTestProvider)),
+        ));
 
     registry.connect(config).await.expect("xaa connect ok");
     std::env::remove_var("LINGXI_ENABLE_XAA");
@@ -2740,13 +2595,7 @@ async fn xaa_no_refresh_token_far_from_expiry_reuses_cache_without_exchange() {
     let clock = TestClock::new(1_000);
     let (on_url, _rx) = url_capture();
 
-    let oauth = McpOAuthConfigDto {
-        client_id: Some("as-client".into()),
-        callback_port: None,
-        auth_server_metadata_url: None,
-        scopes: None,
-        xaa: Some(true),
-    };
+    let oauth = xaa_oauth();
     let config = http_cfg("xaa-farexp", Some(oauth));
     let key = oauth::server_key("xaa-farexp", &config.spec);
 
@@ -2758,31 +2607,16 @@ async fn xaa_no_refresh_token_far_from_expiry_reuses_cache_without_exchange() {
         client_secret: Some("as-secret".into()),
         step_up_scope: None,
     };
-    let bytes = serde_json::to_vec(&stored).unwrap();
-    storage
-        .store(
-            oauth::MCP_OAUTH_SERVICE,
-            &key,
-            SecureStorageData::new(
-                bytes,
-                SecureStorageMetadata {
-                    created_at: SystemTime::UNIX_EPOCH,
-                    last_accessed: None,
-                    kind: SecretKindDto("mcp_oauth_tokens".into()),
-                },
-            ),
-        )
-        .await
-        .unwrap();
+    store_oauth_test_tokens(&storage, &key, &stored).await;
 
     let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: Arc::new(PanicOnRequest) as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: Some(Arc::new(XaaTestProvider)),
-        });
+        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(oauth_deps(
+            Arc::new(PanicOnRequest),
+            clock,
+            storage,
+            on_url,
+            Some(Arc::new(XaaTestProvider)),
+        ));
 
     registry
         .connect(config)
@@ -2814,13 +2648,7 @@ async fn xaa_no_refresh_token_near_expiry_triggers_silent_exchange() {
     let clock = TestClock::new(1_000);
     let (on_url, _rx) = url_capture();
 
-    let oauth = McpOAuthConfigDto {
-        client_id: Some("as-client".into()),
-        callback_port: None,
-        auth_server_metadata_url: None,
-        scopes: None,
-        xaa: Some(true),
-    };
+    let oauth = xaa_oauth();
     let config = http_cfg("xaa-nearexp", Some(oauth));
     let key = oauth::server_key("xaa-nearexp", &config.spec);
 
@@ -2832,31 +2660,16 @@ async fn xaa_no_refresh_token_near_expiry_triggers_silent_exchange() {
         client_secret: Some("as-secret".into()),
         step_up_scope: None,
     };
-    let bytes = serde_json::to_vec(&stored).unwrap();
-    storage
-        .store(
-            oauth::MCP_OAUTH_SERVICE,
-            &key,
-            SecureStorageData::new(
-                bytes,
-                SecureStorageMetadata {
-                    created_at: SystemTime::UNIX_EPOCH,
-                    last_accessed: None,
-                    kind: SecretKindDto("mcp_oauth_tokens".into()),
-                },
-            ),
-        )
-        .await
-        .unwrap();
+    store_oauth_test_tokens(&storage, &key, &stored).await;
 
     let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: Arc::new(XaaHttp) as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: Some(Arc::new(XaaTestProvider)),
-        });
+        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(oauth_deps(
+            Arc::new(XaaHttp),
+            clock,
+            storage,
+            on_url,
+            Some(Arc::new(XaaTestProvider)),
+        ));
 
     registry
         .connect(config)
@@ -2969,13 +2782,7 @@ async fn xaa_stored_refresh_token_uses_ordinary_refresh_not_full_exchange() {
     let (on_url, _rx) = url_capture();
     let http = XaaRefreshOnlyAs::new();
 
-    let oauth = McpOAuthConfigDto {
-        client_id: Some("as-client".into()),
-        callback_port: None,
-        auth_server_metadata_url: None,
-        scopes: None,
-        xaa: Some(true),
-    };
+    let oauth = xaa_oauth();
     let config = http_cfg("xaa-refresh", Some(oauth));
     let key = oauth::server_key("xaa-refresh", &config.spec);
 
@@ -2987,31 +2794,16 @@ async fn xaa_stored_refresh_token_uses_ordinary_refresh_not_full_exchange() {
         client_secret: Some("as-secret".into()),
         step_up_scope: None,
     };
-    let bytes = serde_json::to_vec(&stored).unwrap();
-    storage
-        .store(
-            oauth::MCP_OAUTH_SERVICE,
-            &key,
-            SecureStorageData::new(
-                bytes,
-                SecureStorageMetadata {
-                    created_at: SystemTime::UNIX_EPOCH,
-                    last_accessed: None,
-                    kind: SecretKindDto("mcp_oauth_tokens".into()),
-                },
-            ),
-        )
-        .await
-        .unwrap();
+    store_oauth_test_tokens(&storage, &key, &stored).await;
 
     let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: http.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage.clone() as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: Some(Arc::new(XaaTestProvider)),
-        });
+        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(oauth_deps(
+            http.clone(),
+            clock,
+            storage.clone(),
+            on_url,
+            Some(Arc::new(XaaTestProvider)),
+        ));
 
     registry
         .connect(config)
@@ -3065,13 +2857,7 @@ async fn xaa_401_reauth_never_falls_to_interactive_consent() {
     let clock = TestClock::new(1_000);
     let (on_url, mut url_rx) = url_capture();
 
-    let oauth = McpOAuthConfigDto {
-        client_id: Some("as-client".into()),
-        callback_port: None,
-        auth_server_metadata_url: None,
-        scopes: None,
-        xaa: Some(true),
-    };
+    let oauth = xaa_oauth();
     let config = http_cfg("xaa-401", Some(oauth));
     let key = oauth::server_key("xaa-401", &config.spec);
 
@@ -3086,31 +2872,16 @@ async fn xaa_401_reauth_never_falls_to_interactive_consent() {
         client_secret: Some("as-secret".into()),
         step_up_scope: None,
     };
-    let bytes = serde_json::to_vec(&stored).unwrap();
-    storage
-        .store(
-            oauth::MCP_OAUTH_SERVICE,
-            &key,
-            SecureStorageData::new(
-                bytes,
-                SecureStorageMetadata {
-                    created_at: SystemTime::UNIX_EPOCH,
-                    last_accessed: None,
-                    kind: SecretKindDto("mcp_oauth_tokens".into()),
-                },
-            ),
-        )
-        .await
-        .unwrap();
+    store_oauth_test_tokens(&storage, &key, &stored).await;
 
     let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: Arc::new(XaaHttp) as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: Some(Arc::new(XaaTestProvider)),
-        });
+        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(oauth_deps(
+            Arc::new(XaaHttp),
+            clock,
+            storage,
+            on_url,
+            Some(Arc::new(XaaTestProvider)),
+        ));
 
     let outcome = tokio::time::timeout(Duration::from_secs(2), registry.connect(config)).await;
     std::env::remove_var("LINGXI_ENABLE_XAA");
@@ -3159,13 +2930,7 @@ async fn xaa_403_step_up_never_falls_to_interactive_consent() {
     let clock = TestClock::new(1_000);
     let (on_url, mut url_rx) = url_capture();
 
-    let oauth = McpOAuthConfigDto {
-        client_id: Some("as-client".into()),
-        callback_port: None,
-        auth_server_metadata_url: None,
-        scopes: None,
-        xaa: Some(true),
-    };
+    let oauth = xaa_oauth();
     let config = http_cfg("xaa-403", Some(oauth));
     let key = oauth::server_key("xaa-403", &config.spec);
 
@@ -3177,31 +2942,16 @@ async fn xaa_403_step_up_never_falls_to_interactive_consent() {
         client_secret: Some("as-secret".into()),
         step_up_scope: None,
     };
-    let bytes = serde_json::to_vec(&stored).unwrap();
-    storage
-        .store(
-            oauth::MCP_OAUTH_SERVICE,
-            &key,
-            SecureStorageData::new(
-                bytes,
-                SecureStorageMetadata {
-                    created_at: SystemTime::UNIX_EPOCH,
-                    last_accessed: None,
-                    kind: SecretKindDto("mcp_oauth_tokens".into()),
-                },
-            ),
-        )
-        .await
-        .unwrap();
+    store_oauth_test_tokens(&storage, &key, &stored).await;
 
     let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: Arc::new(XaaHttp) as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: Some(Arc::new(XaaTestProvider)),
-        });
+        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(oauth_deps(
+            Arc::new(XaaHttp),
+            clock,
+            storage,
+            on_url,
+            Some(Arc::new(XaaTestProvider)),
+        ));
 
     let outcome = tokio::time::timeout(Duration::from_secs(2), registry.connect(config)).await;
     std::env::remove_var("LINGXI_ENABLE_XAA");
@@ -3245,13 +2995,7 @@ async fn xaa_stored_refresh_token_inside_300s_window_refreshes_proactively() {
     let (on_url, _rx) = url_capture();
     let http = XaaRefreshOnlyAs::new();
 
-    let oauth = McpOAuthConfigDto {
-        client_id: Some("as-client".into()),
-        callback_port: None,
-        auth_server_metadata_url: None,
-        scopes: None,
-        xaa: Some(true),
-    };
+    let oauth = xaa_oauth();
     let config = http_cfg("xaa-proactive", Some(oauth));
     let key = oauth::server_key("xaa-proactive", &config.spec);
 
@@ -3265,31 +3009,16 @@ async fn xaa_stored_refresh_token_inside_300s_window_refreshes_proactively() {
         client_secret: Some("as-secret".into()),
         step_up_scope: None,
     };
-    let bytes = serde_json::to_vec(&stored).unwrap();
-    storage
-        .store(
-            oauth::MCP_OAUTH_SERVICE,
-            &key,
-            SecureStorageData::new(
-                bytes,
-                SecureStorageMetadata {
-                    created_at: SystemTime::UNIX_EPOCH,
-                    last_accessed: None,
-                    kind: SecretKindDto("mcp_oauth_tokens".into()),
-                },
-            ),
-        )
-        .await
-        .unwrap();
+    store_oauth_test_tokens(&storage, &key, &stored).await;
 
     let registry =
-        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(OAuthDeps {
-            http: http.clone() as Arc<dyn HttpTransport>,
-            clock: clock as Arc<dyn Clock>,
-            storage: storage as Arc<dyn SecureStorage>,
-            on_authorization_url: on_url,
-            xaa_config: Some(Arc::new(XaaTestProvider)),
-        });
+        McpRegistry::new(transport.clone() as Arc<dyn McpTransport>).with_oauth(oauth_deps(
+            http.clone(),
+            clock,
+            storage,
+            on_url,
+            Some(Arc::new(XaaTestProvider)),
+        ));
 
     registry.connect(config).await.expect("xaa connect ok");
     std::env::remove_var("LINGXI_ENABLE_XAA");

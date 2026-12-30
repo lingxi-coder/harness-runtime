@@ -17,10 +17,7 @@ use lingxi_core::types::{HookId, ImageSource, SessionId};
 use std::sync::atomic::AtomicUsize;
 use tool_api::progress::ToolProgressSender;
 use tool_api::registry::ToolRegistry;
-use tool_api::tool_trait::{
-    DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolInputRepairMetadata,
-    ToolInputRepairSchema, ToolInputSchemaProvenance, ValidationError,
-};
+use tool_api::tool_trait::{DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError};
 
 struct DeferredCounter(Arc<AtomicUsize>);
 
@@ -33,45 +30,13 @@ impl Tool for DeferredCounter {
         static SCHEMA: std::sync::OnceLock<Utf16JsonProjection> = std::sync::OnceLock::new();
         SCHEMA.get_or_init(|| Utf16JsonProjection::parse(r#"{"type":"object"}"#).unwrap())
     }
-    fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-        ToolInputRepairMetadata::Known {
-            schema: ToolInputRepairSchema::Advertised,
-            schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-    fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(&self, _: &Utf16JsonProjection) -> bool {
-        true
-    }
-    fn is_read_only(&self, _: &Utf16JsonProjection) -> bool {
-        false
-    }
-    async fn validate_input(
-        &self,
-        _: &Utf16JsonProjection,
-        _: &ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
+    crate::test_tool::metadata!(max_chars = 1024, concurrent = true, read_only = false);
     async fn check_permissions(
         &self,
         _: &Utf16JsonProjection,
         _: &ToolUseContext,
     ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other {
-                reason: "test".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: permission::result::PermissionMetadata::default(),
-        }
+        crate::test_tool::allow("test")
     }
     async fn description(&self, _: &Utf16JsonProjection, _: &DescriptionOptions) -> String {
         "count executions".into()
@@ -618,16 +583,9 @@ async fn public_ask_denial_image_siblings_match_batched_hot_cold_and_next_reques
 }
 
 fn empty_orchestrator() -> Arc<ConversationOrchestrator> {
-    ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::path::PathBuf::from("/tmp"),
-    ))
+    ConversationOrchestrator::into_shared(crate::test_session::empty(std::path::PathBuf::from(
+        "/tmp",
+    )))
 }
 
 fn completed_dispatch_fixture(

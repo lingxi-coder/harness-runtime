@@ -1,117 +1,18 @@
+use super::reminder_fixture::{named_tool, registry_with, reminder_orchestrator};
 use super::*;
-use crate::test_support::{
-    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
-};
 use crate::OrchestratorConfig;
 use agent::{AgentDefinition, AgentModel, AgentPermissionMode, AgentSource, AgentToolPolicy};
 use std::sync::Arc;
-use tool_api::context::ToolUseContext;
-use tool_api::progress::ToolProgressSender;
 use tool_api::registry::ToolRegistry;
-use tool_api::tool_trait::{
-    DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
-    ValidationError,
-};
 
 /// Listing tests mutate process-global subscription/steer signals; serialize the
 /// gate-sensitive tests (every one removes/sets the var under this lock).
 static AGENT_LIST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Minimal tool whose only meaningful behavior is its name — used to put an
-/// `Agent`-named tool (or not) into the registry for the gate test.
-struct NamedTool(&'static str);
-#[async_trait]
-impl Tool for NamedTool {
-    fn name(&self) -> &str {
-        self.0
-    }
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<lingxi_core::types::utf16_json::Utf16JsonProjection> =
-            once_cell::sync::Lazy::new(|| {
-                tool_api::tool_trait::generated_builtin_result(
-                    &serde_json::json!({ "type": "object", "properties": {} }),
-                )
-            });
-        &SCHEMA
-    }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) -> bool {
-        true
-    }
-    fn is_read_only(&self, _input: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    async fn validate_input(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
-    async fn check_permissions(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &ToolUseContext,
-    ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other { reason: "t".into() },
-            updated_input: None,
-            update_destination: None,
-            metadata: permission::result::PermissionMetadata::default(),
-        }
-    }
-    async fn description(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _opts: &DescriptionOptions,
-    ) -> String {
-        String::new()
-    }
-    async fn prompt(
-        &self,
-        _opts: &PromptOptions,
-    ) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
-        String::new().into()
-    }
-    async fn call(
-        &self,
-        _input: lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: ToolUseContext,
-        _tx: ToolProgressSender,
-    ) -> Result<ToolCallResult, ToolError> {
-        Ok(ToolCallResult {
-            data: tool_api::tool_trait::generated_builtin_result(&serde_json::json!({})),
-
-            model_content: None,
-            new_messages: vec![],
-            context_modifier: None,
-            is_error: false,
-            mcp_meta: None,
-            subagent_hooks_fired: false,
-        })
-    }
-}
-
 #[test]
 fn wait_for_mcp_servers_is_visible_only_without_tool_search() {
-    let wait: Arc<dyn Tool> = Arc::new(NamedTool("WaitForMcpServers"));
-    let search: Arc<dyn Tool> = Arc::new(NamedTool("ToolSearch"));
+    let wait = named_tool("WaitForMcpServers");
+    let search = named_tool("ToolSearch");
 
     let mut direct_tools = vec![Arc::clone(&wait)];
     ConversationOrchestrator::apply_wait_for_mcp_servers_gate(&mut direct_tools);
@@ -171,27 +72,12 @@ fn orch_with(
     tools: ToolRegistry,
     catalog: Option<Arc<tokio::sync::RwLock<Vec<AgentDefinition>>>>,
 ) -> ConversationOrchestrator {
-    let api = Arc::new(MockApiClient::new(vec![]));
-    let mut orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        api,
-        Arc::new(tools),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::env::temp_dir(),
-    );
+    let mut orch =
+        reminder_orchestrator(OrchestratorConfig::default(), tools, std::env::temp_dir());
     if let Some(c) = catalog {
         orch = orch.with_agent_catalog(c);
     }
     orch
-}
-
-fn reg_with_agent_tool() -> ToolRegistry {
-    let mut reg = ToolRegistry::new();
-    reg.register_builtin(Arc::new(NamedTool("Agent")));
-    reg
 }
 
 #[tokio::test]
@@ -209,7 +95,7 @@ async fn removed_inline_catalog_override_does_not_suppress_reminder() {
             use_exact_tools: false,
         },
     )]));
-    let orch = orch_with(reg_with_agent_tool(), Some(catalog));
+    let orch = orch_with(registry_with(&["Agent"]), Some(catalog));
     let got = orch.agent_listing_reminder_message().await;
     std::env::remove_var("LINGXI_AGENT_LIST_IN_MESSAGES");
     assert!(
@@ -229,7 +115,7 @@ async fn gate_on_no_catalog_still_announces_builtins() {
     let _g = AGENT_LIST_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let orch = orch_with(reg_with_agent_tool(), None);
+    let orch = orch_with(registry_with(&["Agent"]), None);
     let got = orch.agent_listing_reminder_message().await;
     let text = got
         .expect("built-ins must be announced even with no disk catalog")
@@ -274,7 +160,7 @@ async fn gate_on_turn0_full_listing_with_initial_header() {
         "a project agent",
         AgentToolPolicy::Explicit(vec!["Read".into()]),
     )]));
-    let orch = orch_with(reg_with_agent_tool(), Some(catalog));
+    let orch = orch_with(registry_with(&["Agent"]), Some(catalog));
 
     let msg = orch.agent_listing_reminder_message().await;
     let text = msg.expect("turn-0 reminder present").text_content();
@@ -309,7 +195,7 @@ async fn gate_on_later_turn_no_new_types_is_none() {
             use_exact_tools: false,
         },
     )]));
-    let orch = orch_with(reg_with_agent_tool(), Some(catalog));
+    let orch = orch_with(registry_with(&["Agent"]), Some(catalog));
 
     // Turn 0 emits the full listing.
     let t0 = orch.agent_listing_reminder_message().await;
@@ -331,7 +217,7 @@ async fn gate_on_newly_added_type_emits_delta_with_new_header_only() {
             use_exact_tools: false,
         },
     )]));
-    let orch = orch_with(reg_with_agent_tool(), Some(catalog.clone()));
+    let orch = orch_with(registry_with(&["Agent"]), Some(catalog.clone()));
 
     // Turn 0: full listing (contains alpha-agent + built-ins).
     let t0 = orch
@@ -391,7 +277,7 @@ async fn gate_on_initial_listing_carries_the_concurrency_note() {
             use_exact_tools: false,
         },
     )]));
-    let orch = orch_with(reg_with_agent_tool(), Some(catalog.clone()));
+    let orch = orch_with(registry_with(&["Agent"]), Some(catalog.clone()));
 
     let t0 = orch
         .agent_listing_reminder_message()
@@ -447,7 +333,7 @@ async fn gate_on_removed_type_emits_the_removal_branch_and_the_ambient_trailer()
         )
     });
     let catalog = Arc::new(tokio::sync::RwLock::new(Vec::from(agents)));
-    let orch = orch_with(reg_with_agent_tool(), Some(catalog.clone()));
+    let orch = orch_with(registry_with(&["Agent"]), Some(catalog.clone()));
 
     let t0 = orch
         .agent_listing_reminder_message()
@@ -553,7 +439,7 @@ async fn agent_offer_withheld_agent_is_absent_from_model_reminder() {
             },
         ),
     ]));
-    let orch = orch_with(reg_with_agent_tool(), Some(catalog))
+    let orch = orch_with(registry_with(&["Agent"]), Some(catalog))
         .with_hook_registry(Arc::new(tokio::sync::RwLock::new(hook_registry)));
 
     let reminder = orch

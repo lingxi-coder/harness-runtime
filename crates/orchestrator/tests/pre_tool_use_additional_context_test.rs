@@ -9,144 +9,44 @@
 //! reaches the model — neither folded into the tool_result nor surfaced as a
 //! model-facing message.
 
+#[path = "common/hook_action.rs"]
+mod hook_action;
+use hook_action::HookAction;
+#[path = "common/hook_turn.rs"]
+mod hook_turn;
+use hook_turn::{orch_with, two_turn_api};
+#[path = "common/builtin_hook.rs"]
+mod builtin_hook;
+use builtin_hook::builtin_hook;
+#[path = "common/unused_host.rs"]
+mod unused_host;
+use unused_host::{UnusedHttp, UnusedRuntime};
+
 use async_trait::async_trait;
-use hooks::definition::{HookDefinition, HookExecutor as DefHookExecutor, HookSource};
 use hooks::events::{HookEvent, HookEventType};
 use hooks::executor::BuiltinHookHandler;
 use hooks::registry::{HookContext, HookRegistry};
 use hooks::response::{HookOutcome, HookResponse, HookResult};
 use hooks::HookExecutorImpl;
-use lingxi_core::host::{HttpError, HttpTransport, RuntimeError, RuntimeSpawner};
-use lingxi_core::types::{
-    ContentBlock, ConversationMessage, HookId, HttpRequest, HttpResponse, ToolUseId,
-};
-use llm_runtime::ContentBlock as LlmContentBlock;
-use orchestrator::test_support::{
-    mock_message_response, MockApiClient, MockOutputStream, NoOpPermissionGate,
-    StaticMemoryProvider,
-};
-use orchestrator::{ConversationOrchestrator, ConversationOutcome, OrchestratorConfig};
-use permission::result::PermissionMetadata;
-use permission::{PermissionDecisionReason, PermissionResult};
+use lingxi_core::types::{ContentBlock, ConversationMessage, ToolUseId};
+use orchestrator::ConversationOutcome;
 use serde_json::json;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::RwLock;
-use tool_api::progress::ToolProgressSender;
 use tool_api::registry::ToolRegistry;
-use tool_api::tool_trait::{
-    DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
-    ValidationError,
-};
-
-struct UnusedHttp;
-#[async_trait]
-impl HttpTransport for UnusedHttp {
-    async fn request(&self, _req: HttpRequest) -> Result<HttpResponse, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-    async fn stream_sse(
-        &self,
-        _req: HttpRequest,
-    ) -> Result<lingxi_core::host::http::SseStream, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-}
-struct UnusedRuntime;
-#[async_trait]
-impl RuntimeSpawner for UnusedRuntime {
-    async fn spawn(
-        &self,
-        _name: &str,
-        _task: Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-    ) -> Result<lingxi_core::host::BackgroundTaskHandle, RuntimeError> {
-        Err(RuntimeError::Internal("unused".into()))
-    }
-    async fn sleep(&self, _d: Duration) {}
-    async fn cancel(
-        &self,
-        _h: &lingxi_core::host::BackgroundTaskHandle,
-    ) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-}
+use tool_api::tool_trait::{ToolCallResult, ToolError};
 
 struct EchoTool;
-#[async_trait]
-impl Tool for EchoTool {
+impl HookAction for EchoTool {
+    const DESCRIPTION: &'static str = "echo";
+    const READ_ONLY: bool = true;
     fn name(&self) -> &str {
         "Echo"
     }
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<serde_json::Value> =
-            once_cell::sync::Lazy::new(|| json!({"type": "object"}));
-        static SCHEMA_SOURCE: once_cell::sync::Lazy<
-            lingxi_core::types::utf16_json::Utf16JsonProjection,
-        > = once_cell::sync::Lazy::new(|| tool_api::tool_trait::generated_builtin_schema(&SCHEMA));
-        &SCHEMA_SOURCE
-    }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) -> bool {
-        true
-    }
-    fn is_read_only(&self, _input: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    async fn validate_input(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &tool_api::context::ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
-    async fn check_permissions(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &tool_api::context::ToolUseContext,
-    ) -> PermissionResult {
-        PermissionResult::Allow {
-            reason: PermissionDecisionReason::Other {
-                reason: "test".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: PermissionMetadata::default(),
-        }
-    }
-    async fn description(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _opts: &DescriptionOptions,
-    ) -> String {
-        "echo".into()
-    }
-    async fn prompt(
-        &self,
-        _opts: &PromptOptions,
-    ) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
-        String::new().into()
-    }
-    async fn call(
+
+    fn run(
         &self,
         _input: lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: tool_api::context::ToolUseContext,
-        _tx: ToolProgressSender,
     ) -> Result<ToolCallResult, ToolError> {
         Ok(ToolCallResult {
             data: tool_api::tool_trait::generated_builtin_result(
@@ -186,28 +86,6 @@ impl BuiltinHookHandler for AddContextHook {
     }
 }
 
-fn builtin_hook(handler_id: &str, event_type: HookEventType) -> HookDefinition {
-    HookDefinition {
-        id: HookId::new(),
-        name: handler_id.into(),
-        events: vec![event_type],
-        if_condition: None,
-        executor: DefHookExecutor::Builtin {
-            handler_id: handler_id.into(),
-        },
-        source: HookSource::Settings(lingxi_core::types::SettingsScope::User),
-        blocking: true,
-        timeout: None,
-        priority: 0,
-        once: false,
-        status_message: None,
-        async_rewake: false,
-        async_timeout: None,
-        rewake_message: None,
-        on_failure: None,
-    }
-}
-
 async fn exec_with(
     handler: Arc<dyn BuiltinHookHandler>,
     handler_id: &str,
@@ -237,40 +115,11 @@ fn has_exact_visible_text(block: &ContentBlock, expected: &str) -> bool {
 #[tokio::test]
 async fn pre_tool_use_additional_context_is_a_separate_system_reminder_message() {
     let tool_use_id = ToolUseId::new();
-    let api = Arc::new(MockApiClient::new(vec![
-        mock_message_response(
-            vec![LlmContentBlock::ToolCall {
-                id: tool_use_id.to_string(),
-                name: "Echo".into(),
-                input: llm_runtime::services::sdk::protocol::JsonPayload::from_generated_value(
-                    &json!({}),
-                )
-                .expect("generated tool input fixture"),
-            }],
-            Some("tool_use"),
-        ),
-        mock_message_response(
-            vec![LlmContentBlock::Text {
-                text: "done".into(),
-                cache_control: None,
-                citations: None,
-            }],
-            Some("end_turn"),
-        ),
-    ]));
+    let api = two_turn_api(tool_use_id, "Echo", json!({}));
     let hooks = exec_with(Arc::new(AddContextHook), "add-context").await;
     let mut tools = ToolRegistry::new();
-    tools.register_builtin(Arc::new(EchoTool));
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        api.clone(),
-        Arc::new(tools),
-        hooks,
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::env::temp_dir(),
-    );
+    tools.register_builtin(EchoTool.registered());
+    let orch = orch_with(api.clone(), hooks, tools);
 
     let outcome = orch.run_turn("use echo").await.expect("turn ok");
     assert!(matches!(outcome, ConversationOutcome::EndTurn { .. }));

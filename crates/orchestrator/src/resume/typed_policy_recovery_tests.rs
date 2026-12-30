@@ -15,10 +15,7 @@ use platform_posix::fs::PosixFileSystem;
 use serde_json::{json, Value};
 use session::jsonl::{reader::JsonlReader, writer::JsonlWriter};
 use std::sync::Arc;
-use tool_api::tool_trait::{
-    generated_builtin_schema, DescriptionOptions, PromptOptions, Tool, ToolInputRepairMetadata,
-    ToolInputRepairSchema, ToolInputSchemaProvenance, ToolStaticContext,
-};
+use tool_api::tool_trait::{generated_builtin_schema, DescriptionOptions, PromptOptions, Tool};
 use tool_api::{ToolCallResult, ToolError};
 
 const MODEL: &str = "claude-opus-4-7";
@@ -31,25 +28,7 @@ impl Tool for BashFixture {
     fn input_schema(&self) -> &Source {
         &self.0
     }
-    fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-        ToolInputRepairMetadata::Known {
-            schema: ToolInputRepairSchema::Advertised,
-            schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-    fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(&self, _: &Source) -> bool {
-        false
-    }
-    fn is_read_only(&self, _: &Source) -> bool {
-        false
-    }
+    crate::test_tool::metadata!(max_chars = 1024, concurrent = false, read_only = false);
     async fn check_permissions(
         &self,
         _: &Source,

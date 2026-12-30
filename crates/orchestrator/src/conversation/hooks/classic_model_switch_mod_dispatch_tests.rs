@@ -202,6 +202,21 @@ async fn make_orchestrator(
     (orchestrator, output, directory)
 }
 
+async fn run_pre_switch(
+    orchestrator: &ConversationOrchestrator,
+) -> hooks::response::AggregateHookResult {
+    orchestrator
+        .run_pre_model_switch_hooks(
+            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
+            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
+            None,
+            "claude-opus-4-7",
+            None,
+            "command",
+        )
+        .await
+}
+
 fn model_source_with_surrogate() -> lingxi_core::types::utf16_json::Utf16JsonProjection {
     let units = "raw-model-"
         .encode_utf16()
@@ -301,16 +316,7 @@ async fn managed_model_switch_block_prevents_classic_mod_dispatch() {
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
     let logs = output
         .snapshot()
         .await
@@ -360,16 +366,7 @@ async fn managed_prevent_continuation_prevents_classic_mod_dispatch() {
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
     let logs = output
         .snapshot()
         .await
@@ -495,16 +492,7 @@ async fn managed_ask_cannot_be_downgraded_by_core_allow() {
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
 
     assert_eq!(aggregate.decision, Some(HookDecision::Ask));
     assert_eq!(
@@ -543,16 +531,7 @@ async fn higher_permission_winner_does_not_borrow_lower_decision_reason() {
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
 
     let output = aggregate.model_switch_output.as_ref().unwrap();
     assert_eq!(
@@ -592,16 +571,7 @@ async fn same_permission_winner_falls_back_to_other_partition_reason() {
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
 
     assert_eq!(
         aggregate
@@ -642,16 +612,7 @@ async fn classic_mod_decision_allow_overrides_explicit_permission_decision() {
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
 
     assert_eq!(aggregate.decision, Some(HookDecision::Approve));
     let output = aggregate.model_switch_output.as_ref().unwrap();
@@ -688,16 +649,7 @@ async fn classic_mod_generic_deny_proceeds_without_ask_or_skip_confirm() {
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
 
     assert_eq!(aggregate.decision, None);
     assert!(aggregate.reason.is_none());
@@ -723,16 +675,7 @@ async fn mod_prevent_continuation_does_not_mask_generic_allow_behavior() {
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
 
     assert!(aggregate.prevent_continuation);
     assert_eq!(aggregate.decision, Some(HookDecision::Approve));
@@ -753,16 +696,7 @@ async fn mod_prevent_continuation_does_not_mask_generic_deny_behavior() {
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
 
     assert!(aggregate.prevent_continuation);
     assert_eq!(aggregate.decision, None);
@@ -783,16 +717,7 @@ async fn explicit_mod_permission_deny_still_blocks_alongside_generic_allow() {
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
 
     assert_eq!(aggregate.decision, Some(HookDecision::Block));
     assert_eq!(
@@ -826,16 +751,7 @@ async fn classic_mod_generic_deny_overrides_explicit_permission_allow_without_bl
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
 
     assert_eq!(aggregate.decision, None);
     let output = aggregate.model_switch_output.as_ref().unwrap();
@@ -932,16 +848,7 @@ async fn next_returns_core_only_then_final_result_concatenates_managed_context_o
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
 
     assert_eq!(
         aggregate
@@ -968,16 +875,7 @@ async fn next_result_omits_empty_additional_context_property() {
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
 
     assert_eq!(
         aggregate
@@ -1016,16 +914,7 @@ async fn direct_mod_appends_to_managed_context_and_cannot_replace_managed_stop_r
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
 
     assert_eq!(
         aggregate
@@ -1067,16 +956,7 @@ async fn multiple_next_calls_keep_last_core_yields_and_append_returned_branch_co
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
 
     assert_eq!(seen.lock().unwrap().as_slice(), ["first", "second"]);
     // Native b9n overwrites its single `core` slot for each `next()` call;
@@ -1117,16 +997,7 @@ async fn mod_can_rewrite_unmanaged_core_stop_reason() {
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
 
     assert_eq!(
         aggregate
@@ -1162,16 +1033,7 @@ async fn mod_can_remove_unmanaged_core_stop_reason() {
     )
     .await;
 
-    let aggregate = orchestrator
-        .run_pre_model_switch_hooks(
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-sonnet-4-6"),
-            &lingxi_core::types::utf16_json::Utf16JsonProjection::from("claude-opus-4-7"),
-            None,
-            "claude-opus-4-7",
-            None,
-            "command",
-        )
-        .await;
+    let aggregate = run_pre_switch(&orchestrator).await;
 
     assert!(aggregate
         .model_switch_output

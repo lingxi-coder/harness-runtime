@@ -1,5 +1,9 @@
 //! Streaming conversation state persists across successive turns.
 
+#[path = "common/always_ok.rs"]
+mod always_ok;
+use always_ok::AlwaysOkTool;
+
 use async_trait::async_trait;
 use lingxi_core::host::OutputEvent;
 use lingxi_core::types::ToolUseId;
@@ -21,95 +25,6 @@ use tool_api::tool_trait::{
     DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
     ValidationError,
 };
-
-struct AlwaysOkTool;
-
-#[async_trait]
-impl Tool for AlwaysOkTool {
-    fn name(&self) -> &str {
-        "AlwaysOk"
-    }
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<serde_json::Value> =
-            once_cell::sync::Lazy::new(|| json!({"type": "object"}));
-        static SCHEMA_SOURCE: once_cell::sync::Lazy<
-            lingxi_core::types::utf16_json::Utf16JsonProjection,
-        > = once_cell::sync::Lazy::new(|| tool_api::tool_trait::generated_builtin_schema(&SCHEMA));
-        &SCHEMA_SOURCE
-    }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) -> bool {
-        true
-    }
-    fn is_read_only(&self, _input: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    async fn validate_input(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &tool_api::context::ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
-    async fn check_permissions(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &tool_api::context::ToolUseContext,
-    ) -> PermissionResult {
-        PermissionResult::Allow {
-            reason: PermissionDecisionReason::Other {
-                reason: "test".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: PermissionMetadata::default(),
-        }
-    }
-    async fn description(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _opts: &DescriptionOptions,
-    ) -> String {
-        "AlwaysOk".into()
-    }
-    async fn prompt(
-        &self,
-        _opts: &PromptOptions,
-    ) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
-        String::new().into()
-    }
-    async fn call(
-        &self,
-        _input: lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: tool_api::context::ToolUseContext,
-        _tx: ToolProgressSender,
-    ) -> Result<ToolCallResult, ToolError> {
-        Ok(ToolCallResult {
-            data: tool_api::tool_trait::generated_builtin_result(&json!({"ok": true})),
-            model_content: None,
-            new_messages: vec![],
-            context_modifier: None,
-            is_error: false,
-            subagent_hooks_fired: false,
-            mcp_meta: None,
-        })
-    }
-}
 
 struct McpEndTurnTool;
 
@@ -209,7 +124,10 @@ impl Tool for McpEndTurnTool {
 
 fn registry_with_always_ok() -> Arc<ToolRegistry> {
     let mut r = ToolRegistry::new();
-    r.register_builtin(Arc::new(AlwaysOkTool));
+    r.register_builtin(Arc::new(AlwaysOkTool {
+        description: "AlwaysOk",
+        data: json!({"ok": true}),
+    }));
     Arc::new(r)
 }
 

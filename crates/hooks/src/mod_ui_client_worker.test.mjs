@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
@@ -12,23 +11,10 @@ import { fileURLToPath } from 'node:url';
 import { Script } from 'node:vm';
 import { ClientSurfaceManager } from './mod_ui_client_worker.mjs';
 import { decodeModsIpcFrame, encodeModsIpcFrame } from './mods_ipc_codec.mjs';
+import { closeModsWorker, loadPrepared, startModsWorker } from './test_mods_worker.mjs';
 
 const SURFACE_RUNTIME_SOURCE = readFileSync(new URL('./mod_ui_client_helpers.mjs', import.meta.url), 'utf8');
 const HOOKS_TYPES_SOURCE = readFileSync(new URL('./mod_ui_hooks_types.mjs', import.meta.url), 'utf8');
-
-async function loadPrepared(request, id, message) {
-  const prepared = await request(id, {
-    kind: 'prepare', root: message.root, module: message.module,
-    sourceGraph: {
-      entry: message.module,
-      compilerVersion: 'worker-test sourceGraph (plain JavaScript passthrough)',
-      files: [{ file: message.module, source: await readFile(message.module, 'utf8') }],
-      links: [],
-    },
-  });
-  assert.equal(prepared.kind, 'prepared', JSON.stringify(prepared));
-  return request(id, { ...message, kind: 'load', preparedToken: prepared.token });
-}
 
 function mountOptions({
   runtimeId = 'drawing-1',
@@ -772,9 +758,7 @@ test('mods worker accepts ui.client.operation and returns tree plus asynchronous
   assert.equal(frames.filter(frame => frame.runtimeId === 'worker-failed-render'
     && frame.action === 'fault').length, 1,
   'the failed generation publishes its fault only once');
-  worker.stdin.end();
-  const [exitCode] = await once(worker, 'exit');
-  assert.equal(exitCode, 0);
+  await closeModsWorker(worker);
 });
 
 test('prepared desktop ui.resolve constructors render a validated tree and route parent press handles', async t => {
@@ -846,46 +830,14 @@ test('prepared desktop ui.resolve constructors render a validated tree and route
   `);
   t.after(() => rm(root, { recursive: true, force: true }));
 
-  const workerPath = fileURLToPath(new URL('./mods_worker.mjs', import.meta.url));
-  const worker = spawn(process.execPath, ['--experimental-vm-modules', workerPath], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  t.after(() => { if (!worker.killed) worker.kill(); });
-
-  const pending = new Map();
   const clientCoreEvents = [];
-  const lines = createInterface({ input: worker.stdout, crlfDelay: Infinity });
-  lines.on('line', line => {
-    const frame = decodeModsIpcFrame(line);
-    if (frame.kind === 'api.callers') {
-      worker.stdin.write(`${encodeModsIpcFrame({ id: frame.id, kind: 'api.callers.result', callId: frame.callId })}\n`);
-      return;
-    }
-    if (frame.kind === 'next') {
+  const { worker, request } = startModsWorker(t, {
+    next(frame) {
       clientCoreEvents.push(frame.input);
       const result = { handled: true, element: frame.input.element };
       if (Object.hasOwn(frame.input, 'value')) result.value = frame.input.value;
-      worker.stdin.write(`${encodeModsIpcFrame({
-        id: frame.id, kind: 'next.result', callId: frame.callId, result,
-      })}\n`);
-      return;
-    }
-    if (frame.id !== 0 && frame.kind !== 'progress') {
-      pending.get(frame.id)?.(frame);
-      pending.delete(frame.id);
-    }
-  });
-  worker.once('exit', () => {
-    for (const resolve of pending.values()) resolve({ kind: 'worker.exit' });
-    pending.clear();
-  });
-  const request = (id, message) => new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(`worker request ${id} timed out`));
-    }, 3_000);
-    pending.set(id, frame => { clearTimeout(timeout); resolve(frame); });
-    worker.stdin.write(`${encodeModsIpcFrame({ id, ...message })}\n`);
+      return result;
+    },
   });
 
   const loaded = await loadPrepared(request, 1, {
@@ -1214,9 +1166,7 @@ test('prepared desktop ui.resolve constructors render a validated tree and route
   assert.deepEqual(hiddenWithoutReveal.result, {
     type: 'engine', ref: 'desktop:Pane:hidden-invalid',
   }, 'a hidden keyed Box with hover descendants must reveal on hover');
-  worker.stdin.end();
-  const [exitCode] = await once(worker, 'exit');
-  assert.equal(exitCode, 0);
+  await closeModsWorker(worker);
 });
 
 test('Client render ownership permits downstream prop edits but rejects key/module replacement', async t => {
@@ -1243,36 +1193,7 @@ test('Client render ownership permits downstream prop edits but rejects key/modu
   `);
   t.after(() => rm(root, { recursive: true, force: true }));
 
-  const workerPath = fileURLToPath(new URL('./mods_worker.mjs', import.meta.url));
-  const worker = spawn(process.execPath, ['--experimental-vm-modules', workerPath], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  t.after(() => { if (!worker.killed) worker.kill(); });
-  const pending = new Map();
-  const lines = createInterface({ input: worker.stdout, crlfDelay: Infinity });
-  lines.on('line', line => {
-    const frame = decodeModsIpcFrame(line);
-    if (frame.kind === 'api.callers') {
-      worker.stdin.write(`${encodeModsIpcFrame({ id: frame.id, kind: 'api.callers.result', callId: frame.callId })}\n`);
-      return;
-    }
-    if (frame.id !== 0 && frame.kind !== 'progress') {
-      pending.get(frame.id)?.(frame);
-      pending.delete(frame.id);
-    }
-  });
-  worker.once('exit', () => {
-    for (const resolve of pending.values()) resolve({ kind: 'worker.exit' });
-    pending.clear();
-  });
-  const request = (id, message) => new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(`worker request ${id} timed out`));
-    }, 3_000);
-    pending.set(id, frame => { clearTimeout(timeout); resolve(frame); });
-    worker.stdin.write(`${encodeModsIpcFrame({ id, ...message })}\n`);
-  });
+  const { worker, request } = startModsWorker(t);
 
   for (const [id, plugin, modulePath, tier] of [
     [1, 'parent-plugin', parentPath, 'user'],
@@ -1300,9 +1221,7 @@ test('Client render ownership permits downstream prop edits but rejects key/modu
     'an upstream hook cannot change a downstream Client module identity');
   assert.deepEqual(replaced.result.props.props, { title: 'child' },
     'the rejected replacement falls back to the accepted downstream node');
-  worker.stdin.end();
-  const [exitCode] = await once(worker, 'exit');
-  assert.equal(exitCode, 0);
+  await closeModsWorker(worker);
 });
 
 test('scoped hover ownership stamps current Box/Text and preserves foreign group only through next', async t => {
@@ -1335,36 +1254,7 @@ test('scoped hover ownership stamps current Box/Text and preserves foreign group
   `);
   t.after(() => rm(root, { recursive: true, force: true }));
 
-  const workerPath = fileURLToPath(new URL('./mods_worker.mjs', import.meta.url));
-  const worker = spawn(process.execPath, ['--experimental-vm-modules', workerPath], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  t.after(() => { if (!worker.killed) worker.kill(); });
-  const pending = new Map();
-  const lines = createInterface({ input: worker.stdout, crlfDelay: Infinity });
-  lines.on('line', line => {
-    const frame = decodeModsIpcFrame(line);
-    if (frame.kind === 'api.callers') {
-      worker.stdin.write(`${encodeModsIpcFrame({ id: frame.id, kind: 'api.callers.result', callId: frame.callId })}\n`);
-      return;
-    }
-    if (frame.id !== 0 && frame.kind !== 'progress') {
-      pending.get(frame.id)?.(frame);
-      pending.delete(frame.id);
-    }
-  });
-  worker.once('exit', () => {
-    for (const resolve of pending.values()) resolve({ kind: 'worker.exit' });
-    pending.clear();
-  });
-  const request = (id, message) => new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(`worker request ${id} timed out`));
-    }, 3_000);
-    pending.set(id, frame => { clearTimeout(timeout); resolve(frame); });
-    worker.stdin.write(`${encodeModsIpcFrame({ id, ...message })}\n`);
-  });
+  const { worker, request } = startModsWorker(t);
 
   assert.equal((await loadPrepared(request, 1, {
     plugin: 'parent-plugin', storageId: 'parent-plugin@user', tier: 'prepend',
@@ -1394,44 +1284,13 @@ test('scoped hover ownership stamps current Box/Text and preserves foreign group
     group: { plugin: 'child-plugin' }, children: ['child'],
   }, 'foreign owner without a downstream next capability falls through to the child result');
 
-  worker.stdin.end();
-  const [exitCode] = await once(worker, 'exit');
-  assert.equal(exitCode, 0);
+  await closeModsWorker(worker);
 });
 
 test('prepare consumes an immutable compiled hook graph without reading JSX paths or fabricating aliases', async t => {
   const root = '/plugins/prepared-hook';
   const modulePath = `${root}/hooks.tsx`;
-  const workerPath = fileURLToPath(new URL('./mods_worker.mjs', import.meta.url));
-  const worker = spawn(process.execPath, ['--experimental-vm-modules', workerPath], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  t.after(() => { if (!worker.killed) worker.kill(); });
-  const pending = new Map();
-  const lines = createInterface({ input: worker.stdout, crlfDelay: Infinity });
-  lines.on('line', line => {
-    const frame = decodeModsIpcFrame(line);
-    if (frame.kind === 'api.callers') {
-      worker.stdin.write(`${encodeModsIpcFrame({ id: frame.id, kind: 'api.callers.result', callId: frame.callId })}\n`);
-      return;
-    }
-    if (frame.id !== 0 && frame.kind !== 'progress') {
-      pending.get(frame.id)?.(frame);
-      pending.delete(frame.id);
-    }
-  });
-  worker.once('exit', () => {
-    for (const resolve of pending.values()) resolve({ kind: 'worker.exit' });
-    pending.clear();
-  });
-  const request = (id, message) => new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(`worker request ${id} timed out`));
-    }, 3_000);
-    pending.set(id, frame => { clearTimeout(timeout); resolve(frame); });
-    worker.stdin.write(`${encodeModsIpcFrame({ id, ...message })}\n`);
-  });
+  const { worker, request } = startModsWorker(t);
 
   const graph = {
     entry: modulePath,
@@ -1492,9 +1351,7 @@ test('prepare consumes an immutable compiled hook graph without reading JSX path
   });
   assert.equal(missingToken.kind, 'error');
   assert.match(missingToken.message, /requires a prepared sourceGraph token/);
-  worker.stdin.end();
-  const [exitCode] = await once(worker, 'exit');
-  assert.equal(exitCode, 0);
+  await closeModsWorker(worker);
 });
 
 test('ui.listener queries registrations without running hooks and pluginScope filters the dispatch chain', async t => {
@@ -1615,7 +1472,5 @@ test('ui.listener queries registrations without running hooks and pluginScope fi
       });
     }
   }
-  worker.stdin.end();
-  const [exitCode] = await once(worker, 'exit');
-  assert.equal(exitCode, 0);
+  await closeModsWorker(worker);
 });

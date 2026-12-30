@@ -1,7 +1,5 @@
 use super::*;
-use crate::test_support::{
-    noop_hook_executor, MockApiClient, NoOpPermissionGate, StaticMemoryProvider,
-};
+use crate::test_support::MockApiClient;
 use async_trait::async_trait;
 use lingxi_core::host::filesystem::{FileContent, FileEvent, FlockGuard};
 use lingxi_core::host::{CostSnapshot, FileSystem, FsError, OrchestratorHandle, OutputStream};
@@ -171,14 +169,9 @@ async fn goal_enospc_notification_reenters_after_transition_and_retains_recovera
     let writer = Arc::new(session::jsonl::JsonlWriter::new(path.clone(), fs.clone()));
     let output = Arc::new(ReentrantStorageOutput::default());
     let orch = ConversationOrchestrator::into_shared(
-        ConversationOrchestrator::new(
-            crate::OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
+        crate::test_session::with_tools(
             Arc::new(tool_api::ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             output.clone(),
-            Arc::new(StaticMemoryProvider::empty()),
             root.path().to_path_buf(),
         )
         .with_session_id(id)
@@ -234,14 +227,9 @@ async fn goal_enospc_notification_reenters_after_transition_and_retains_recovera
 async fn nested_storage_notification_scope_reuses_outer_owner_and_drops_stale_session_notice() {
     let root = tempfile::tempdir().unwrap();
     let output = Arc::new(ReentrantStorageOutput::default());
-    let orch = ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
-        crate::OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
+    let orch = ConversationOrchestrator::into_shared(crate::test_session::with_tools(
         Arc::new(tool_api::ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         output.clone(),
-        Arc::new(StaticMemoryProvider::empty()),
         root.path().to_path_buf(),
     ));
     *output.owner.lock().unwrap() = Some(Arc::downgrade(&orch));
@@ -280,14 +268,9 @@ async fn recovered_session_drops_held_enospc_notification_before_first_callback(
     let writer = Arc::new(session::jsonl::JsonlWriter::new(path, fs.clone()));
     let output = Arc::new(ReentrantStorageOutput::default());
     let orch = ConversationOrchestrator::into_shared(
-        ConversationOrchestrator::new(
-            crate::OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
+        crate::test_session::with_tools(
             Arc::new(tool_api::ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             output.clone(),
-            Arc::new(StaticMemoryProvider::empty()),
             root.path().to_path_buf(),
         )
         .with_session_id(id)
@@ -340,14 +323,11 @@ async fn human_batched_admission_recovers_retained_storage_before_accepting_inpu
             ),
         ]));
         let orch = ConversationOrchestrator::into_shared(
-            ConversationOrchestrator::new(
+            crate::test_session::new(
                 crate::OrchestratorConfig::default(),
                 api.clone(),
                 Arc::new(tool_api::ToolRegistry::new()),
-                noop_hook_executor(),
-                Arc::new(NoOpPermissionGate),
                 output.clone(),
-                Arc::new(StaticMemoryProvider::empty()),
                 root.path().to_path_buf(),
             )
             .with_session_id(id)
@@ -448,14 +428,9 @@ async fn goal_set_retries_cost_capture_after_usage_provider_switches_session() {
     let root = tempfile::tempdir().unwrap();
     let usage = Arc::new(SwitchingUsageProvider::default());
     let orch = ConversationOrchestrator::into_shared(
-        ConversationOrchestrator::new(
-            crate::OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
+        crate::test_session::with_tools(
             Arc::new(tool_api::ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(crate::test_support::MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             root.path().to_path_buf(),
         )
         .with_loop_usage(usage.clone()),
@@ -499,14 +474,9 @@ async fn ordinary_and_hook_appends_release_storage_locks_before_reentrant_pause_
         let writer = Arc::new(session::jsonl::JsonlWriter::new(path.clone(), fs.clone()));
         let output = Arc::new(ReentrantStorageOutput::default());
         let orch = ConversationOrchestrator::into_shared(
-            ConversationOrchestrator::new(
-                crate::OrchestratorConfig::default(),
-                Arc::new(MockApiClient::new(vec![])),
+            crate::test_session::with_tools(
                 Arc::new(tool_api::ToolRegistry::new()),
-                noop_hook_executor(),
-                Arc::new(NoOpPermissionGate),
                 output.clone(),
-                Arc::new(StaticMemoryProvider::empty()),
                 root.path().to_path_buf(),
             )
             .with_session_id(id)

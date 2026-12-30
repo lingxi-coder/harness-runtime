@@ -11,40 +11,63 @@ use llm_runtime::{
     ReasoningConfig,
 };
 
+fn route_model(display: &str, wire: &str) -> ModelProfile {
+    ModelProfile {
+        display_model: display.into(),
+        request_model: wire.into(),
+        billing_model: wire.into(),
+        aliases: vec![],
+        description: None,
+        metadata: Default::default(),
+        capabilities: Capabilities {
+            streaming: true,
+            tools: true,
+            ..Default::default()
+        },
+    }
+}
+
+fn route_profile(
+    provider_id: ProviderId,
+    profile_name: &str,
+    base_url: &str,
+    protocol: ProtocolFamily,
+    models: Vec<ModelProfile>,
+) -> ProviderProfile {
+    ProviderProfile {
+        provider_id,
+        profile_name: profile_name.into(),
+        base_url: base_url.into(),
+        protocol,
+        models,
+        wire_profile: None,
+        regions: lingxi_llm_client::protocol::Region::all(),
+        auth: AuthStrategy::Bearer,
+        credential: CredentialConfig::None,
+        pricing: PricingConfig::default(),
+        signing: None,
+        azure: None,
+        supports_websockets: false,
+        supports_websocket_compression: false,
+        websocket_connect_timeout_ms: None,
+        vision_delegate: None,
+        connection: Default::default(),
+    }
+}
+
 #[tokio::test]
 async fn client_builds_routes_from_config_and_lists_models() {
     let config = ClientConfig {
-        providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::OpenAI,
-            profile_name: "openai".to_string(),
-            base_url: "https://api.openai.com/v1".to_string(),
-            protocol: ProtocolFamily::OpenAiChat,
-            auth: AuthStrategy::Bearer,
-            credential: CredentialConfig::None,
-            models: vec![ModelProfile {
-                display_model: "GPT-4o".to_string(),
-                request_model: "gpt-4o".to_string(),
-                billing_model: "gpt-4o".to_string(),
+        providers: vec![route_profile(
+            ProviderId::OpenAI,
+            "openai",
+            "https://api.openai.com/v1",
+            ProtocolFamily::OpenAiChat,
+            vec![ModelProfile {
                 aliases: vec!["fast".to_string()],
-                description: None,
-                metadata: Default::default(),
-                capabilities: Capabilities {
-                    streaming: true,
-                    tools: true,
-                    ..Default::default()
-                },
+                ..route_model("GPT-4o", "gpt-4o")
             }],
-            pricing: PricingConfig::default(),
-            signing: None,
-            azure: None,
-            supports_websockets: false,
-            supports_websocket_compression: false,
-            websocket_connect_timeout_ms: None,
-            vision_delegate: None,
-            connection: Default::default(),
-        }],
+        )],
     };
 
     let client = ModelRuntime::from_config(config).unwrap();
@@ -55,37 +78,16 @@ async fn client_builds_routes_from_config_and_lists_models() {
 #[tokio::test]
 async fn prepare_returns_route_identity_and_encodes_resolved_request_model() {
     let config = ClientConfig {
-        providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::OpenAI,
-            profile_name: "openai".to_string(),
-            base_url: "https://api.openai.com/v1".to_string(),
-            protocol: ProtocolFamily::OpenAiChat,
-            auth: AuthStrategy::Bearer,
-            credential: CredentialConfig::None,
-            models: vec![ModelProfile {
-                display_model: "GPT-4o".to_string(),
-                request_model: "gpt-4o".to_string(),
-                billing_model: "gpt-4o".to_string(),
+        providers: vec![route_profile(
+            ProviderId::OpenAI,
+            "openai",
+            "https://api.openai.com/v1",
+            ProtocolFamily::OpenAiChat,
+            vec![ModelProfile {
                 aliases: vec!["fast".to_string()],
-                description: None,
-                metadata: Default::default(),
-                capabilities: Capabilities {
-                    streaming: true,
-                    tools: true,
-                    ..Default::default()
-                },
+                ..route_model("GPT-4o", "gpt-4o")
             }],
-            pricing: PricingConfig::default(),
-            signing: None,
-            azure: None,
-            supports_websockets: false,
-            supports_websocket_compression: false,
-            websocket_connect_timeout_ms: None,
-            vision_delegate: None,
-            connection: Default::default(),
-        }],
+        )],
     };
 
     let client = ModelRuntime::from_config(config).unwrap();
@@ -105,40 +107,23 @@ async fn prepare_returns_route_identity_and_encodes_resolved_request_model() {
 #[tokio::test]
 async fn provider_qualified_ui_ref_is_normalized_before_openai_compatible_encoding() {
     let client = ModelRuntime::from_config(ClientConfig {
-        providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::OpenAICompatible {
+        providers: vec![route_profile(
+            ProviderId::OpenAICompatible {
                 name: "deepseek".to_string(),
             },
-            profile_name: "deepseek".to_string(),
-            base_url: "https://api.deepseek.com".to_string(),
-            protocol: ProtocolFamily::OpenAiChat,
-            auth: AuthStrategy::Bearer,
-            credential: CredentialConfig::None,
-            models: vec![ModelProfile {
-                display_model: "deepseek-flash".to_string(),
-                request_model: "deepseek-flash".to_string(),
-                billing_model: "deepseek-flash".to_string(),
-                aliases: vec![],
-                description: None,
-                metadata: Default::default(),
+            "deepseek",
+            "https://api.deepseek.com",
+            ProtocolFamily::OpenAiChat,
+            vec![ModelProfile {
                 capabilities: Capabilities {
                     streaming: true,
                     tools: true,
                     reasoning: true,
                     ..Default::default()
                 },
+                ..route_model("deepseek-flash", "deepseek-flash")
             }],
-            pricing: PricingConfig::default(),
-            signing: None,
-            azure: None,
-            supports_websockets: false,
-            supports_websocket_compression: false,
-            websocket_connect_timeout_ms: None,
-            vision_delegate: None,
-            connection: Default::default(),
-        }],
+        )],
     })
     .unwrap();
 
@@ -163,39 +148,15 @@ async fn provider_qualified_ui_ref_is_normalized_before_openai_compatible_encodi
 #[tokio::test]
 async fn slash_bearing_openrouter_wire_model_is_not_mistaken_for_a_ui_ref() {
     let client = ModelRuntime::from_config(ClientConfig {
-        providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::OpenAICompatible {
+        providers: vec![route_profile(
+            ProviderId::OpenAICompatible {
                 name: "openrouter".to_string(),
             },
-            profile_name: "openrouter".to_string(),
-            base_url: "https://openrouter.ai/api/v1".to_string(),
-            protocol: ProtocolFamily::OpenAiChat,
-            auth: AuthStrategy::Bearer,
-            credential: CredentialConfig::None,
-            models: vec![ModelProfile {
-                display_model: "openrouter/auto".to_string(),
-                request_model: "openrouter/auto".to_string(),
-                billing_model: "openrouter/auto".to_string(),
-                aliases: vec![],
-                description: None,
-                metadata: Default::default(),
-                capabilities: Capabilities {
-                    streaming: true,
-                    tools: true,
-                    ..Default::default()
-                },
-            }],
-            pricing: PricingConfig::default(),
-            signing: None,
-            azure: None,
-            supports_websockets: false,
-            supports_websocket_compression: false,
-            websocket_connect_timeout_ms: None,
-            vision_delegate: None,
-            connection: Default::default(),
-        }],
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            ProtocolFamily::OpenAiChat,
+            vec![route_model("openrouter/auto", "openrouter/auto")],
+        )],
     })
     .unwrap();
 
@@ -211,36 +172,22 @@ async fn slash_bearing_openrouter_wire_model_is_not_mistaken_for_a_ui_ref() {
 
 fn anthropic_fast_profile(profile_name: &str, base_url: &str) -> ProviderProfile {
     ProviderProfile {
-        wire_profile: None,
-        regions: lingxi_llm_client::protocol::Region::all(),
-        provider_id: ProviderId::AnthropicFirstParty,
-        profile_name: profile_name.to_string(),
-        base_url: base_url.to_string(),
-        protocol: ProtocolFamily::AnthropicMessages,
         auth: AuthStrategy::ApiKey,
-        credential: CredentialConfig::None,
-        models: vec![ModelProfile {
-            display_model: "claude-opus-5".to_string(),
-            request_model: "claude-opus-5".to_string(),
-            billing_model: "claude-opus-5".to_string(),
-            aliases: vec![],
-            description: None,
-            metadata: Default::default(),
-            capabilities: Capabilities {
-                streaming: true,
-                tools: true,
-                reasoning: true,
-                ..Default::default()
-            },
-        }],
-        pricing: PricingConfig::default(),
-        signing: None,
-        azure: None,
-        supports_websockets: false,
-        supports_websocket_compression: false,
-        websocket_connect_timeout_ms: None,
-        vision_delegate: None,
-        connection: Default::default(),
+        ..route_profile(
+            ProviderId::AnthropicFirstParty,
+            profile_name,
+            base_url,
+            ProtocolFamily::AnthropicMessages,
+            vec![ModelProfile {
+                capabilities: Capabilities {
+                    streaming: true,
+                    tools: true,
+                    reasoning: true,
+                    ..Default::default()
+                },
+                ..route_model("claude-opus-5", "claude-opus-5")
+            }],
+        )
     }
 }
 
@@ -302,45 +249,21 @@ async fn github_copilot_gpt5_and_codex_route_to_responses_endpoint() {
     // override must send those models to `…/responses` (same host) while older
     // models keep `/chat/completions`. Regression for the live-QA
     // "model gpt-5.5 is not accessible via the /chat/completions endpoint".
-    let model = |display: &str, id: &str| ModelProfile {
-        display_model: display.to_string(),
-        request_model: id.to_string(),
-        billing_model: id.to_string(),
-        aliases: vec![],
-        description: None,
-        metadata: Default::default(),
-        capabilities: Capabilities {
-            streaming: true,
-            tools: true,
-            ..Default::default()
-        },
-    };
+    let model = route_model;
     let config = ClientConfig {
-        providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::OpenAICompatible {
+        providers: vec![route_profile(
+            ProviderId::OpenAICompatible {
                 name: "github-copilot".to_string(),
             },
-            profile_name: "github-copilot".to_string(),
-            base_url: "https://api.githubcopilot.com".to_string(),
-            protocol: ProtocolFamily::OpenAiChat,
-            auth: AuthStrategy::Bearer,
-            credential: CredentialConfig::None,
-            models: vec![
+            "github-copilot",
+            "https://api.githubcopilot.com",
+            ProtocolFamily::OpenAiChat,
+            vec![
                 model("GPT-5.5", "gpt-5.5"),
                 model("GPT-5 Codex", "gpt-5-codex"),
                 model("GPT-4o", "gpt-4o"),
             ],
-            pricing: PricingConfig::default(),
-            signing: None,
-            azure: None,
-            supports_websockets: false,
-            supports_websocket_compression: false,
-            websocket_connect_timeout_ms: None,
-            vision_delegate: None,
-            connection: Default::default(),
-        }],
+        )],
     };
     let client = ModelRuntime::from_config(config).unwrap();
 
@@ -374,39 +297,15 @@ async fn non_copilot_openai_chat_provider_is_never_overridden() {
     // The override is scoped to the `github-copilot` profile: a GPT-5 id served
     // by some other OpenAiChat gateway (e.g. openrouter) keeps /chat/completions.
     let config = ClientConfig {
-        providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::OpenAICompatible {
+        providers: vec![route_profile(
+            ProviderId::OpenAICompatible {
                 name: "openrouter".to_string(),
             },
-            profile_name: "openrouter".to_string(),
-            base_url: "https://openrouter.ai/api/v1".to_string(),
-            protocol: ProtocolFamily::OpenAiChat,
-            auth: AuthStrategy::Bearer,
-            credential: CredentialConfig::None,
-            models: vec![ModelProfile {
-                display_model: "GPT-5.5".to_string(),
-                request_model: "gpt-5.5".to_string(),
-                billing_model: "gpt-5.5".to_string(),
-                aliases: vec![],
-                description: None,
-                metadata: Default::default(),
-                capabilities: Capabilities {
-                    streaming: true,
-                    tools: true,
-                    ..Default::default()
-                },
-            }],
-            pricing: PricingConfig::default(),
-            signing: None,
-            azure: None,
-            supports_websockets: false,
-            supports_websocket_compression: false,
-            websocket_connect_timeout_ms: None,
-            vision_delegate: None,
-            connection: Default::default(),
-        }],
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            ProtocolFamily::OpenAiChat,
+            vec![route_model("GPT-5.5", "gpt-5.5")],
+        )],
     };
     let client = ModelRuntime::from_config(config).unwrap();
     let prepared = client.prepare(&LlmRequest::new("gpt-5.5")).await.unwrap();
@@ -425,40 +324,23 @@ async fn reasoning_is_dropped_for_a_non_reasoning_model_not_hard_failed() {
     // "unsupported capability: reasoning". Reasoning is a best-effort enhancement:
     // it must silently DROP for such a model, not break the turn.
     let config = ClientConfig {
-        providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::OpenAICompatible {
+        providers: vec![route_profile(
+            ProviderId::OpenAICompatible {
                 name: "openrouter".to_string(),
             },
-            profile_name: "openrouter".to_string(),
-            base_url: "https://openrouter.ai/api/v1".to_string(),
-            protocol: ProtocolFamily::OpenAiChat,
-            auth: AuthStrategy::Bearer,
-            credential: CredentialConfig::None,
-            models: vec![ModelProfile {
-                display_model: "Qwen3 Coder (free)".to_string(),
-                request_model: "qwen/qwen3-coder:free".to_string(),
-                billing_model: "qwen/qwen3-coder:free".to_string(),
-                aliases: vec![],
-                description: None,
-                metadata: Default::default(),
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            ProtocolFamily::OpenAiChat,
+            vec![ModelProfile {
                 capabilities: Capabilities {
                     streaming: true,
                     tools: true,
                     reasoning: false,
                     ..Default::default()
                 },
+                ..route_model("Qwen3 Coder (free)", "qwen/qwen3-coder:free")
             }],
-            pricing: PricingConfig::default(),
-            signing: None,
-            azure: None,
-            supports_websockets: false,
-            supports_websocket_compression: false,
-            websocket_connect_timeout_ms: None,
-            vision_delegate: None,
-            connection: Default::default(),
-        }],
+        )],
     };
     let client = ModelRuntime::from_config(config).unwrap();
     let mut req = LlmRequest::new("qwen/qwen3-coder:free");
@@ -533,40 +415,23 @@ async fn vision_image_blocks_are_not_silently_dropped_for_non_vision_model() {
     // Regression guard: image-bearing requests without a vision delegate must
     // now fail explicitly instead of silently deleting media from the wire.
     let config = ClientConfig {
-        providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::OpenAICompatible {
+        providers: vec![route_profile(
+            ProviderId::OpenAICompatible {
                 name: "openrouter".to_string(),
             },
-            profile_name: "openrouter".to_string(),
-            base_url: "https://openrouter.ai/api/v1".to_string(),
-            protocol: ProtocolFamily::OpenAiChat,
-            auth: AuthStrategy::Bearer,
-            credential: CredentialConfig::None,
-            models: vec![ModelProfile {
-                display_model: "Qwen3 Coder (free)".to_string(),
-                request_model: "qwen/qwen3-coder:free".to_string(),
-                billing_model: "qwen/qwen3-coder:free".to_string(),
-                aliases: vec![],
-                description: None,
-                metadata: Default::default(),
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            ProtocolFamily::OpenAiChat,
+            vec![ModelProfile {
                 capabilities: Capabilities {
                     streaming: true,
                     tools: true,
                     vision: false,
                     ..Default::default()
                 },
+                ..route_model("Qwen3 Coder (free)", "qwen/qwen3-coder:free")
             }],
-            pricing: PricingConfig::default(),
-            signing: None,
-            azure: None,
-            supports_websockets: false,
-            supports_websocket_compression: false,
-            websocket_connect_timeout_ms: None,
-            vision_delegate: None,
-            connection: Default::default(),
-        }],
+        )],
     };
     let client = ModelRuntime::from_config(config).unwrap();
 
@@ -656,68 +521,23 @@ async fn vision_image_blocks_are_not_silently_dropped_for_non_vision_model() {
 fn duplicate_profile_names_are_rejected_during_client_construction() {
     let config = ClientConfig {
         providers: vec![
-            ProviderProfile {
-                wire_profile: None,
-                regions: lingxi_llm_client::protocol::Region::all(),
-                provider_id: ProviderId::OpenAI,
-                profile_name: "shared".to_string(),
-                base_url: "https://api.openai.com/v1".to_string(),
-                protocol: ProtocolFamily::OpenAiChat,
-                auth: AuthStrategy::Bearer,
-                credential: CredentialConfig::None,
-                models: vec![ModelProfile {
-                    display_model: "GPT-4o".to_string(),
-                    request_model: "gpt-4o".to_string(),
-                    billing_model: "gpt-4o".to_string(),
+            route_profile(
+                ProviderId::OpenAI,
+                "shared",
+                "https://api.openai.com/v1",
+                ProtocolFamily::OpenAiChat,
+                vec![ModelProfile {
                     aliases: vec!["fast".to_string()],
-                    description: None,
-                    metadata: Default::default(),
-                    capabilities: Capabilities {
-                        streaming: true,
-                        tools: true,
-                        ..Default::default()
-                    },
+                    ..route_model("GPT-4o", "gpt-4o")
                 }],
-                pricing: PricingConfig::default(),
-                signing: None,
-                azure: None,
-                supports_websockets: false,
-                supports_websocket_compression: false,
-                websocket_connect_timeout_ms: None,
-                vision_delegate: None,
-                connection: Default::default(),
-            },
-            ProviderProfile {
-                wire_profile: None,
-                regions: lingxi_llm_client::protocol::Region::all(),
-                provider_id: ProviderId::AnthropicFirstParty,
-                profile_name: "shared".to_string(),
-                base_url: "https://api.anthropic.com".to_string(),
-                protocol: ProtocolFamily::AnthropicMessages,
-                auth: AuthStrategy::Bearer,
-                credential: CredentialConfig::None,
-                models: vec![ModelProfile {
-                    display_model: "Claude".to_string(),
-                    request_model: "claude-sonnet-4-20250514".to_string(),
-                    billing_model: "claude-sonnet-4-20250514".to_string(),
-                    aliases: vec![],
-                    description: None,
-                    metadata: Default::default(),
-                    capabilities: Capabilities {
-                        streaming: true,
-                        tools: true,
-                        ..Default::default()
-                    },
-                }],
-                pricing: PricingConfig::default(),
-                signing: None,
-                azure: None,
-                supports_websockets: false,
-                supports_websocket_compression: false,
-                websocket_connect_timeout_ms: None,
-                vision_delegate: None,
-                connection: Default::default(),
-            },
+            ),
+            route_profile(
+                ProviderId::AnthropicFirstParty,
+                "shared",
+                "https://api.anthropic.com",
+                ProtocolFamily::AnthropicMessages,
+                vec![route_model("Claude", "claude-sonnet-4-20250514")],
+            ),
         ],
     };
 
@@ -730,37 +550,13 @@ fn duplicate_profile_names_are_rejected_during_client_construction() {
 #[tokio::test]
 async fn openai_responses_profile_prepares_post_to_responses_endpoint() {
     let config = ClientConfig {
-        providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::OpenAI,
-            profile_name: "openai-responses".to_string(),
-            base_url: "https://api.openai.com/v1".to_string(),
-            protocol: ProtocolFamily::OpenAiResponses,
-            auth: AuthStrategy::Bearer,
-            credential: CredentialConfig::None,
-            models: vec![ModelProfile {
-                display_model: "gpt-4o".to_string(),
-                request_model: "gpt-4o".to_string(),
-                billing_model: "gpt-4o".to_string(),
-                aliases: vec![],
-                description: None,
-                metadata: Default::default(),
-                capabilities: Capabilities {
-                    streaming: true,
-                    tools: true,
-                    ..Default::default()
-                },
-            }],
-            pricing: PricingConfig::default(),
-            signing: None,
-            azure: None,
-            supports_websockets: false,
-            supports_websocket_compression: false,
-            websocket_connect_timeout_ms: None,
-            vision_delegate: None,
-            connection: Default::default(),
-        }],
+        providers: vec![route_profile(
+            ProviderId::OpenAI,
+            "openai-responses",
+            "https://api.openai.com/v1",
+            ProtocolFamily::OpenAiResponses,
+            vec![route_model("gpt-4o", "gpt-4o")],
+        )],
     };
 
     // The old build_codec arm returned LlmError::InvalidRequest ("no codec
@@ -793,35 +589,15 @@ async fn openai_responses_profile_prepares_post_to_responses_endpoint() {
 async fn openai_responses_websocket_capability_selects_stream_transport_only_for_streaming() {
     let config = ClientConfig {
         providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::OpenAI,
-            profile_name: "openai-responses".to_string(),
-            base_url: "https://api.openai.com/v1".to_string(),
-            protocol: ProtocolFamily::OpenAiResponses,
-            auth: AuthStrategy::Bearer,
-            credential: CredentialConfig::None,
-            models: vec![ModelProfile {
-                display_model: "gpt-5".to_string(),
-                request_model: "gpt-5".to_string(),
-                billing_model: "gpt-5".to_string(),
-                aliases: vec![],
-                description: None,
-                metadata: Default::default(),
-                capabilities: Capabilities {
-                    streaming: true,
-                    tools: true,
-                    ..Default::default()
-                },
-            }],
-            pricing: PricingConfig::default(),
-            signing: None,
-            azure: None,
             supports_websockets: true,
-            supports_websocket_compression: false,
             websocket_connect_timeout_ms: Some(1234),
-            vision_delegate: None,
-            connection: Default::default(),
+            ..route_profile(
+                ProviderId::OpenAI,
+                "openai-responses",
+                "https://api.openai.com/v1",
+                ProtocolFamily::OpenAiResponses,
+                vec![route_model("gpt-5", "gpt-5")],
+            )
         }],
     };
     let client = ModelRuntime::from_config(config).unwrap();
@@ -850,35 +626,14 @@ async fn openai_responses_websocket_capability_selects_stream_transport_only_for
 fn websocket_capability_is_rejected_for_non_responses_protocols() {
     let config = ClientConfig {
         providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::OpenAI,
-            profile_name: "openai-chat".to_string(),
-            base_url: "https://api.openai.com/v1".to_string(),
-            protocol: ProtocolFamily::OpenAiChat,
-            auth: AuthStrategy::Bearer,
-            credential: CredentialConfig::None,
-            models: vec![ModelProfile {
-                display_model: "gpt-4o".to_string(),
-                request_model: "gpt-4o".to_string(),
-                billing_model: "gpt-4o".to_string(),
-                aliases: vec![],
-                description: None,
-                metadata: Default::default(),
-                capabilities: Capabilities {
-                    streaming: true,
-                    tools: true,
-                    ..Default::default()
-                },
-            }],
-            pricing: PricingConfig::default(),
-            signing: None,
-            azure: None,
             supports_websockets: true,
-            supports_websocket_compression: false,
-            websocket_connect_timeout_ms: None,
-            vision_delegate: None,
-            connection: Default::default(),
+            ..route_profile(
+                ProviderId::OpenAI,
+                "openai-chat",
+                "https://api.openai.com/v1",
+                ProtocolFamily::OpenAiChat,
+                vec![route_model("gpt-4o", "gpt-4o")],
+            )
         }],
     };
 
@@ -892,38 +647,22 @@ fn websocket_capability_is_rejected_for_non_responses_protocols() {
 #[tokio::test]
 async fn response_format_is_rejected_when_selected_model_lacks_structured_output() {
     let config = ClientConfig {
-        providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::OpenAI,
-            profile_name: "openai".to_string(),
-            base_url: "https://api.openai.com/v1".to_string(),
-            protocol: ProtocolFamily::OpenAiChat,
-            auth: AuthStrategy::Bearer,
-            credential: CredentialConfig::None,
-            models: vec![ModelProfile {
-                display_model: "GPT-4o".to_string(),
-                request_model: "gpt-4o".to_string(),
-                billing_model: "gpt-4o".to_string(),
+        providers: vec![route_profile(
+            ProviderId::OpenAI,
+            "openai",
+            "https://api.openai.com/v1",
+            ProtocolFamily::OpenAiChat,
+            vec![ModelProfile {
                 aliases: vec!["fast".to_string()],
-                description: None,
-                metadata: Default::default(),
                 capabilities: Capabilities {
                     streaming: true,
                     tools: true,
                     structured_output: false,
                     ..Default::default()
                 },
+                ..route_model("GPT-4o", "gpt-4o")
             }],
-            pricing: PricingConfig::default(),
-            signing: None,
-            azure: None,
-            supports_websockets: false,
-            supports_websocket_compression: false,
-            websocket_connect_timeout_ms: None,
-            vision_delegate: None,
-            connection: Default::default(),
-        }],
+        )],
     };
 
     let client = ModelRuntime::from_config(config).unwrap();

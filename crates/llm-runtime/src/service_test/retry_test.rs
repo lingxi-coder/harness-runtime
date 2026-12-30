@@ -1,5 +1,11 @@
 use super::*;
 
+fn configured_fallback_request() -> crate::MessagesCreateRequest {
+    let mut request = empty_request("claude-opus-4-6");
+    request.opts.fallback = crate::FallbackPolicy::Configured;
+    request
+}
+
 #[tokio::test]
 async fn successful_response_over_limit_is_terminal_with_retries_available() {
     let limit_error = LlmError::ResponseBodyLimitExceeded {
@@ -68,22 +74,7 @@ async fn per_model_fallback_wins_over_global() {
     // Global fallback also points somewhere — per-model must win.
     adapter.fallback_models = vec!["claude-sonnet-4-20250514".to_string()];
 
-    let result = adapter
-        .messages_create({
-            let mut request = crate::MessagesCreateRequest::new(
-                "claude-opus-4-6",
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-            );
-            request.opts.fallback = match None {
-                Some(models) => crate::FallbackPolicy::from_models_csv(models),
-                None => crate::FallbackPolicy::Configured,
-            };
-            request
-        })
-        .await;
+    let result = adapter.messages_create(configured_fallback_request()).await;
 
     // Should succeed — 3 × 529 then haiku 200.
     assert!(
@@ -129,22 +120,7 @@ async fn global_fallback_used_when_no_per_model_entry() {
     adapter.fallback_models = vec!["claude-haiku-4-20250307".to_string()];
 
     // claude-opus-4-6 is_non_custom_opus=true → allow_fallback=true for non-subscriber.
-    let result = adapter
-        .messages_create({
-            let mut request = crate::MessagesCreateRequest::new(
-                "claude-opus-4-6",
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-            );
-            request.opts.fallback = match None {
-                Some(models) => crate::FallbackPolicy::from_models_csv(models),
-                None => crate::FallbackPolicy::Configured,
-            };
-            request
-        })
-        .await;
+    let result = adapter.messages_create(configured_fallback_request()).await;
 
     assert!(result.is_ok(), "global fallback should work: {result:?}");
     assert_eq!(transport.seen_count(), 4);
@@ -269,22 +245,7 @@ async fn two_entry_chain_walks_both_entries() {
 
     let adapter = make_adapter_with_routing(transport.clone(), fallback_overrides, None, Some(0));
 
-    let result = adapter
-        .messages_create({
-            let mut request = crate::MessagesCreateRequest::new(
-                "claude-opus-4-6",
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-            );
-            request.opts.fallback = match None {
-                Some(models) => crate::FallbackPolicy::from_models_csv(models),
-                None => crate::FallbackPolicy::Configured,
-            };
-            request
-        })
-        .await;
+    let result = adapter.messages_create(configured_fallback_request()).await;
 
     assert!(
         result.is_ok(),
@@ -452,22 +413,7 @@ async fn chain_exhausted_gives_terminal_error() {
 
     let adapter = make_adapter_with_routing(transport.clone(), fallback_overrides, None, Some(0));
 
-    let result = adapter
-        .messages_create({
-            let mut request = crate::MessagesCreateRequest::new(
-                "claude-opus-4-6",
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-            );
-            request.opts.fallback = match None {
-                Some(models) => crate::FallbackPolicy::from_models_csv(models),
-                None => crate::FallbackPolicy::Configured,
-            };
-            request
-        })
-        .await;
+    let result = adapter.messages_create(configured_fallback_request()).await;
 
     assert!(
         result.is_err(),
@@ -516,22 +462,7 @@ async fn single_entry_chain_behaves_like_batch1() {
     );
     let adapter = make_adapter_with_routing(transport.clone(), fallback_overrides, None, Some(0));
 
-    let result = adapter
-        .messages_create({
-            let mut request = crate::MessagesCreateRequest::new(
-                "claude-opus-4-6",
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-            );
-            request.opts.fallback = match None {
-                Some(models) => crate::FallbackPolicy::from_models_csv(models),
-                None => crate::FallbackPolicy::Configured,
-            };
-            request
-        })
-        .await;
+    let result = adapter.messages_create(configured_fallback_request()).await;
 
     assert!(
         result.is_ok(),
@@ -591,22 +522,7 @@ async fn global_fallback_model_works_without_chain_entry() {
     // Set global fallback only (no per-model chain).
     adapter.fallback_models = vec!["claude-sonnet-4-20250514".to_string()];
 
-    let result = adapter
-        .messages_create({
-            let mut request = crate::MessagesCreateRequest::new(
-                "claude-opus-4-6",
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-            );
-            request.opts.fallback = match None {
-                Some(models) => crate::FallbackPolicy::from_models_csv(models),
-                None => crate::FallbackPolicy::Configured,
-            };
-            request
-        })
-        .await;
+    let result = adapter.messages_create(configured_fallback_request()).await;
 
     assert!(result.is_ok(), "global fallback must work: {result:?}");
     assert_eq!(transport.seen_count(), 4);
@@ -655,13 +571,7 @@ async fn settings_max_retries_beats_default() {
     std::env::remove_var(branding::MAX_RETRIES_ENV);
 
     let result = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await;
 
     // Restore.
@@ -758,13 +668,7 @@ async fn backoff_ms_scales_jitter_base() {
 
     let before = tokio::time::Instant::now();
     let result = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await;
     let elapsed = before.elapsed();
 
@@ -808,13 +712,7 @@ async fn rate_limit_info_stored_from_2xx_response() {
     });
     let adapter = make_adapter(transport);
     let _ = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await
         .expect("ok");
 
@@ -844,8 +742,7 @@ async fn aws_auth_error_refreshes_and_retries_once() {
     let aws = Arc::new(CountingAwsRefresh::default());
     let adapter = make_bedrock_adapter_with_aws(transport.clone(), aws.clone());
 
-    let mut request =
-        crate::MessagesCreateRequest::new("model", None, None, Vec::new(), Vec::new());
+    let mut request = empty_request("model");
     request.opts.max_output_tokens = Some(4096);
     let out = adapter.messages_create(request).await;
     assert!(out.is_ok(), "retry after refresh must succeed: {out:?}");
@@ -866,8 +763,7 @@ async fn aws_auth_retries_bounded_at_ygf_two() {
     let aws = Arc::new(CountingAwsRefresh::default());
     let adapter = make_bedrock_adapter_with_aws(transport.clone(), aws.clone());
 
-    let mut request =
-        crate::MessagesCreateRequest::new("model", None, None, Vec::new(), Vec::new());
+    let mut request = empty_request("model");
     request.opts.max_output_tokens = Some(4096);
     let out = adapter.messages_create(request).await;
     assert!(
@@ -899,13 +795,7 @@ async fn non_aws_provider_never_triggers_refresh() {
     let adapter = adapter.with_aws_auth(aws.clone());
 
     let out = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await;
     assert!(matches!(
         classified_error(&out),

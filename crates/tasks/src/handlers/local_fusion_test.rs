@@ -1041,6 +1041,30 @@ impl TaskStatusSink for BlockingStageSink {
     }
 }
 
+fn fusion_input() -> TaskSpawnInput {
+    TaskSpawnInput::LocalFusion {
+        request: dummy_request(),
+        conversation_id: TEST_CONVERSATION_ID.into(),
+    }
+}
+
+async fn spawn_fusion(handler: &LocalFusionHandler, ctx: TaskContext) -> TaskHandle {
+    handler
+        .spawn(fusion_input(), ctx)
+        .await
+        .expect("spawn succeeds")
+}
+
+// Preserve the worker's yield budget. Each test checks its own final state.
+async fn yield_until(ready: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if ready() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
 fn dummy_request() -> FusionRequest {
     FusionRequest {
         strategy: None,
@@ -1174,16 +1198,7 @@ async fn missing_session_recorder_fails_before_allocating_a_task_artifact() {
         Arc::new(MissingTerminalRecorderFactory),
     );
 
-    let error = match handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            make_ctx(fs.clone()),
-        )
-        .await
-    {
+    let error = match handler.spawn(fusion_input(), make_ctx(fs.clone())).await {
         Err(error) => error,
         Ok(_) => panic!("a missing session recorder must fail closed"),
     };
@@ -1212,16 +1227,7 @@ async fn handler_waits_for_activation_before_running_executor() {
         recorder.clone(),
     );
 
-    let mut handle = handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            make_ctx(fs),
-        )
-        .await
-        .expect("spawn succeeds");
+    let mut handle = spawn_fusion(&handler, make_ctx(fs)).await;
 
     for _ in 0..50 {
         tokio::task::yield_now().await;
@@ -1230,15 +1236,12 @@ async fn handler_waits_for_activation_before_running_executor() {
     assert_eq!(executor.runs.load(Ordering::SeqCst), 0);
 
     handle.activate();
-    for _ in 0..200 {
-        if status_sink
+    yield_until(|| {
+        status_sink
             .last_status()
             .is_some_and(TaskStatus::is_terminal)
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    })
+    .await;
     assert_eq!(
         status_sink.statuses(),
         vec![TaskStatus::Running, TaskStatus::Completed]
@@ -1256,16 +1259,7 @@ async fn handler_uses_prepared_timeout_without_a_legacy_caller_override() {
     let executor = TimeoutSnapshotExecutor::new();
     let handler = make_handler(executor.clone(), output_manager, status_sink.clone());
 
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            make_ctx(fs),
-        )
-        .await
-        .expect("spawn succeeds");
+    let handle = spawn_fusion(&handler, make_ctx(fs)).await;
     assert_eq!(
         handle
             .fusion_prepared_summary
@@ -1274,15 +1268,12 @@ async fn handler_uses_prepared_timeout_without_a_legacy_caller_override() {
         Some(3_600_000)
     );
 
-    for _ in 0..200 {
-        if status_sink
+    yield_until(|| {
+        status_sink
             .last_status()
             .is_some_and(TaskStatus::is_terminal)
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    })
+    .await;
     assert_eq!(
         *executor.observed.lock().unwrap(),
         vec![None],
@@ -1303,26 +1294,14 @@ async fn spawn_forwards_fusion_progress_into_set_fusion_stage() {
     let executor = ProgressEmittingExecutor::new();
     let handler = make_handler(executor.clone(), output_manager, status_sink.clone());
 
-    handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            make_ctx(fs),
-        )
-        .await
-        .expect("spawn succeeds");
+    spawn_fusion(&handler, make_ctx(fs)).await;
 
-    for _ in 0..200 {
-        if status_sink
+    yield_until(|| {
+        status_sink
             .last_status()
             .is_some_and(TaskStatus::is_terminal)
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    })
+    .await;
     assert_eq!(executor.runs.load(Ordering::SeqCst), 1);
     assert_eq!(
         status_sink.stages(),
@@ -1356,23 +1335,9 @@ async fn terminal_recorder_receipt_lands_before_task_completion() {
         recorder,
     );
 
-    handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            make_ctx(fs),
-        )
-        .await
-        .expect("spawn succeeds");
+    spawn_fusion(&handler, make_ctx(fs)).await;
 
-    for _ in 0..200 {
-        if status_sink.last_status() == Some(TaskStatus::Completed) {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    yield_until(|| status_sink.last_status() == Some(TaskStatus::Completed)).await;
 
     assert_eq!(
         status_sink.events(),
@@ -1402,16 +1367,7 @@ async fn kill_preserves_terminalizing_fusion_window() {
     );
     let ctx = make_ctx(fs);
 
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            ctx.clone(),
-        )
-        .await
-        .expect("spawn succeeds");
+    let handle = spawn_fusion(&handler, ctx.clone()).await;
 
     tokio::time::timeout(std::time::Duration::from_secs(2), started_rx)
         .await
@@ -1424,15 +1380,12 @@ async fn kill_preserves_terminalizing_fusion_window() {
         .expect("kill should short-circuit during terminal publish");
 
     let _ = release_tx.send(());
-    for _ in 0..200 {
-        if status_sink
+    yield_until(|| {
+        status_sink
             .last_status()
             .is_some_and(TaskStatus::is_terminal)
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    })
+    .await;
 
     assert_eq!(status_sink.last_status(), Some(TaskStatus::Completed));
     assert_eq!(status_sink.calls(), vec!["status", "outcome", "status"]);
@@ -1451,16 +1404,7 @@ async fn drain_pending_kills_preserves_terminalizing_fusion_window() {
         status_sink.clone(),
     );
 
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            make_ctx(fs),
-        )
-        .await
-        .expect("spawn succeeds");
+    let handle = spawn_fusion(&handler, make_ctx(fs)).await;
 
     tokio::time::timeout(std::time::Duration::from_secs(2), started_rx)
         .await
@@ -1471,15 +1415,12 @@ async fn drain_pending_kills_preserves_terminalizing_fusion_window() {
     handler.drain_pending_kills().await;
 
     let _ = release_tx.send(());
-    for _ in 0..200 {
-        if status_sink
+    yield_until(|| {
+        status_sink
             .last_status()
             .is_some_and(TaskStatus::is_terminal)
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    })
+    .await;
 
     assert_eq!(status_sink.last_status(), Some(TaskStatus::Completed));
     assert_eq!(status_sink.calls(), vec!["status", "outcome", "status"]);
@@ -1522,18 +1463,7 @@ async fn canceled_fusion_shutdown_drain_retries_every_finalizing_worker() {
     let ctx = make_ctx(fs);
     let mut handles = Vec::new();
     for _ in 0..2 {
-        handles.push(
-            handler
-                .spawn(
-                    TaskSpawnInput::LocalFusion {
-                        request: dummy_request(),
-                        conversation_id: TEST_CONVERSATION_ID.into(),
-                    },
-                    ctx.clone(),
-                )
-                .await
-                .unwrap(),
-        );
+        handles.push(handler.spawn(fusion_input(), ctx.clone()).await.unwrap());
     }
     for _ in 0..2 {
         entered_rx
@@ -1589,16 +1519,7 @@ async fn kill_request_cancel_loses_to_an_atomic_finalizing_claim() {
         recorder.clone(),
     );
     let ctx = make_ctx(fs);
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            ctx.clone(),
-        )
-        .await
-        .expect("spawn succeeds");
+    let handle = spawn_fusion(&handler, ctx.clone()).await;
     started_rx.await.expect("natural runner starts");
 
     let control = handler
@@ -1616,12 +1537,7 @@ async fn kill_request_cancel_loses_to_an_atomic_finalizing_claim() {
         .expect("kill losing finalizing arbitration is a no-op");
     let _ = release_tx.send(());
 
-    for _ in 0..200 {
-        if status_sink.last_status() == Some(TaskStatus::Completed) {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    yield_until(|| status_sink.last_status() == Some(TaskStatus::Completed)).await;
     assert_eq!(status_sink.last_status(), Some(TaskStatus::Completed));
     assert_eq!(recorder.calls.load(Ordering::SeqCst), 1);
     assert_eq!(recorder.successful_outcomes.load(Ordering::SeqCst), 1);
@@ -1643,16 +1559,7 @@ async fn drain_pending_kill_request_cancel_loses_to_an_atomic_finalizing_claim()
         recorder.clone(),
     );
     let ctx = make_ctx(fs);
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            ctx,
-        )
-        .await
-        .expect("spawn succeeds");
+    let handle = spawn_fusion(&handler, ctx).await;
     started_rx.await.expect("natural runner starts");
 
     let control = handler
@@ -1668,12 +1575,7 @@ async fn drain_pending_kill_request_cancel_loses_to_an_atomic_finalizing_claim()
     handler.drain_pending_kills().await;
     let _ = release_tx.send(());
 
-    for _ in 0..200 {
-        if status_sink.last_status() == Some(TaskStatus::Completed) {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    yield_until(|| status_sink.last_status() == Some(TaskStatus::Completed)).await;
     assert_eq!(status_sink.last_status(), Some(TaskStatus::Completed));
     assert_eq!(recorder.calls.load(Ordering::SeqCst), 1);
     assert_eq!(recorder.successful_outcomes.load(Ordering::SeqCst), 1);
@@ -1706,16 +1608,7 @@ async fn kill_landing_during_the_progress_forwarder_await_does_not_discard_a_suc
     );
     let ctx = make_ctx(fs);
 
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            ctx.clone(),
-        )
-        .await
-        .expect("spawn succeeds");
+    let handle = spawn_fusion(&handler, ctx.clone()).await;
 
     // The worker is now inside `forwarder.await`, blocked on the
     // forwarder's very first `set_fusion_stage` call for the lone buffered
@@ -1732,15 +1625,12 @@ async fn kill_landing_during_the_progress_forwarder_await_does_not_discard_a_suc
         .expect("kill must not error");
 
     let _ = release_tx.send(());
-    for _ in 0..200 {
-        if status_sink
+    yield_until(|| {
+        status_sink
             .last_status()
             .is_some_and(TaskStatus::is_terminal)
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    })
+    .await;
 
     assert_eq!(
         status_sink.last_status(),
@@ -1767,25 +1657,11 @@ async fn kill_while_running_lets_executor_observe_cancellation_and_status_killed
     let handler = make_handler(executor.clone(), output_manager, status_sink.clone());
     let ctx = make_ctx(fs);
 
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            ctx.clone(),
-        )
-        .await
-        .expect("spawn succeeds");
+    let handle = spawn_fusion(&handler, ctx.clone()).await;
 
     // Wait until the worker has genuinely entered the executor and is
     // blocked on the inherited cancel token — not yet cancelled.
-    for _ in 0..200 {
-        if executor.runs.load(Ordering::SeqCst) >= 1 {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    yield_until(|| executor.runs.load(Ordering::SeqCst) >= 1).await;
     assert_eq!(
         executor.runs.load(Ordering::SeqCst),
         1,
@@ -1835,16 +1711,7 @@ async fn kill_discloses_realized_usage_the_progress_channel_already_reported() {
     let handler = make_handler(executor.clone(), output_manager, status_sink.clone());
     let ctx = make_ctx(fs);
 
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            ctx.clone(),
-        )
-        .await
-        .expect("spawn succeeds");
+    let handle = spawn_fusion(&handler, ctx.clone()).await;
 
     started_rx
         .await
@@ -1859,12 +1726,7 @@ async fn kill_discloses_realized_usage_the_progress_channel_already_reported() {
     // once the worker future is fully dropped — poll briefly for the
     // disclosure write (`disclose_partial_usage`) that happens just before
     // that inside the worker's early-return path.
-    for _ in 0..200 {
-        if !status_sink.egress_and_usage().is_empty() {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    yield_until(|| !status_sink.egress_and_usage().is_empty()).await;
 
     let egress_and_usage = status_sink.egress_and_usage();
     assert!(
@@ -1913,26 +1775,14 @@ async fn failing_executor_records_error_before_failed_status_and_spools_it() {
         recorder.clone(),
     );
 
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            make_ctx(fs.clone()),
-        )
-        .await
-        .expect("spawn succeeds");
+    let handle = spawn_fusion(&handler, make_ctx(fs.clone())).await;
 
-    for _ in 0..200 {
-        if status_sink
+    yield_until(|| {
+        status_sink
             .last_status()
             .is_some_and(TaskStatus::is_terminal)
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    })
+    .await;
 
     // Status is Failed, exactly one error was recorded, and it carries the
     // real error text (not folded away into a generic "failed").
@@ -1985,26 +1835,14 @@ async fn failing_executor_that_already_spent_tokens_discloses_partial_usage_befo
     });
     let handler = make_handler(executor, output_manager, status_sink.clone());
 
-    handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            make_ctx(fs),
-        )
-        .await
-        .expect("spawn succeeds");
+    spawn_fusion(&handler, make_ctx(fs)).await;
 
-    for _ in 0..200 {
-        if status_sink
+    yield_until(|| {
+        status_sink
             .last_status()
             .is_some_and(TaskStatus::is_terminal)
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    })
+    .await;
 
     assert_eq!(status_sink.last_status(), Some(TaskStatus::Failed));
     let egress_and_usage = status_sink.egress_and_usage();
@@ -2061,26 +1899,14 @@ async fn failing_executor_that_already_egressed_discloses_nonempty_egress_profil
     });
     let handler = make_handler(executor, output_manager, status_sink.clone());
 
-    handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            make_ctx(fs),
-        )
-        .await
-        .expect("spawn succeeds");
+    spawn_fusion(&handler, make_ctx(fs)).await;
 
-    for _ in 0..200 {
-        if status_sink
+    yield_until(|| {
+        status_sink
             .last_status()
             .is_some_and(TaskStatus::is_terminal)
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    })
+    .await;
 
     assert_eq!(status_sink.last_status(), Some(TaskStatus::Failed));
     let egress_and_usage = status_sink.egress_and_usage();
@@ -2112,26 +1938,14 @@ async fn ok_executor_records_egress_and_usage_before_completed_status() {
     let executor = ImmediateExecutor::new();
     let handler = make_handler(executor.clone(), output_manager, status_sink.clone());
 
-    handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            make_ctx(fs),
-        )
-        .await
-        .expect("spawn succeeds");
+    spawn_fusion(&handler, make_ctx(fs)).await;
 
-    for _ in 0..200 {
-        if status_sink
+    yield_until(|| {
+        status_sink
             .last_status()
             .is_some_and(TaskStatus::is_terminal)
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    })
+    .await;
 
     assert_eq!(status_sink.last_status(), Some(TaskStatus::Completed));
     let egress_and_usage = status_sink.egress_and_usage.lock().unwrap().clone();
@@ -2188,16 +2002,7 @@ async fn kill_while_running_ends_status_killed_exactly_once() {
     );
     let ctx = make_ctx(fs);
 
-    let handle = handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            ctx.clone(),
-        )
-        .await
-        .expect("spawn succeeds");
+    let handle = spawn_fusion(&handler, ctx.clone()).await;
 
     tokio::time::timeout(std::time::Duration::from_secs(2), started_rx)
         .await
@@ -2271,26 +2076,14 @@ async fn terminal_recording_failure_does_not_revert_a_completed_run_to_failed() 
         recorder.clone(),
     );
 
-    handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            make_ctx(fs),
-        )
-        .await
-        .expect("spawn succeeds");
+    spawn_fusion(&handler, make_ctx(fs)).await;
 
-    for _ in 0..200 {
-        if status_sink
+    yield_until(|| {
+        status_sink
             .last_status()
             .is_some_and(TaskStatus::is_terminal)
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    })
+    .await;
 
     assert_eq!(recorder.calls.load(Ordering::SeqCst), 1);
     assert_eq!(recorder.successful_outcomes.load(Ordering::SeqCst), 1);
@@ -2371,26 +2164,14 @@ async fn completed_fusion_reports_subagent_tokens_as_local_agents_four_bucket_to
         status_sink.clone(),
     );
 
-    handler
-        .spawn(
-            TaskSpawnInput::LocalFusion {
-                request: dummy_request(),
-                conversation_id: TEST_CONVERSATION_ID.into(),
-            },
-            make_ctx(fs),
-        )
-        .await
-        .expect("spawn succeeds");
+    spawn_fusion(&handler, make_ctx(fs)).await;
 
-    for _ in 0..200 {
-        if status_sink
+    yield_until(|| {
+        status_sink
             .last_status()
             .is_some_and(TaskStatus::is_terminal)
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    })
+    .await;
 
     let egress_and_usage = status_sink.egress_and_usage();
     let usage = egress_and_usage

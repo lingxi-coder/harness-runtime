@@ -17,22 +17,29 @@ use tokio::task::JoinHandle;
 use tool_api::tool_trait::PromptOptions;
 use tool_api::Tool;
 
+type TestStreamResult = Result<
+    futures::stream::BoxStream<'static, Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>>,
+    llm_runtime::LlmError,
+>;
+
+/// A `SubagentApiClient` whose model round-trip never resolves — pins a
+/// spawned runner inside its `event_rx` vs. `api_call` race indefinitely,
+/// so a test can drop the caller's `spawn` future while the runner is
+/// still genuinely in flight (not already finished on its own).
 struct PendingModel;
 
 #[async_trait]
 impl crate::api::SubagentApiClient for PendingModel {
-    async fn stream(
-        &self,
-        _request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, _request: crate::api::SubagentApiRequest) -> TestStreamResult {
         std::future::pending().await
     }
+}
+
+fn test_pool() -> Arc<StateMachinePool> {
+    Arc::new(StateMachinePool::new(
+        Arc::new(MockRuntimeSpawner::default()),
+        4,
+    ))
 }
 
 fn test_spawner(pool: Arc<StateMachinePool>) -> PoolSubagentSpawner {
@@ -198,16 +205,7 @@ struct FailingApi;
 
 #[async_trait]
 impl crate::api::SubagentApiClient for FailingApi {
-    async fn stream(
-        &self,
-        _request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, _request: crate::api::SubagentApiRequest) -> TestStreamResult {
         Err(llm_runtime::LlmError::InvalidRequest {
             message: "fixture model failure".into(),
         })
@@ -264,16 +262,7 @@ impl SubagentSpawnObserver for RecordingLifecycleObserver {
 
 #[async_trait]
 impl crate::api::SubagentApiClient for QueueApi {
-    async fn stream(
-        &self,
-        request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
         let _model = request.model.as_str();
         let _system = request.system.as_ref();
         let _messages = request.messages;
@@ -395,8 +384,7 @@ fn restored_observer_index_counts_only_client_visible_messages() {
 async fn spawn_without_registry_cannot_launch_an_unmanaged_observer() {
     let _guard = crate::observer::observer_env_lock().lock().unwrap();
     std::env::set_var("LINGXI_CODE_EXPERIMENTAL_OBSERVER_AGENTS", "1");
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let api = Arc::new(QueueApi {
         responses: Mutex::new(VecDeque::from([
             text_response("worker result"),
@@ -406,78 +394,15 @@ async fn spawn_without_registry_cannot_launch_an_unmanaged_observer() {
     });
     let spawner = test_spawner(pool).with_api_client(api.clone());
     let request = SubagentSpawnRequest {
-        agent_spawn_token: None,
-        stop_hook_scope: Default::default(),
-        agent_spawn_provenance: Default::default(),
-        teammate_color: None,
-        subagent_type: "general-purpose".into(),
-        prompt: "do work".into(),
-        parent_native_query_depth: None,
         observer: Some(lingxi_core::host::subagent_spawn::ObserverSpec::new(
             "Explore",
         )),
-        context_paths: Vec::new(),
-        description: None,
-        model: None,
-        model_profile: None,
-        run_in_background: false,
-        name: None,
-        team_name: None,
-        creator_teammate_name: None,
-        creator_team_name: None,
-        creator_agent_id: None,
-        mode: None,
-        isolation: None,
-        cwd: None,
-        worktree: None,
-        fork_context_messages: None,
-        instruction_context: None,
-        fork_parent_system_prompt: None,
-        fork_prompt_policy: None,
-        fork_custom_system_prompt: None,
-        fork_append_system_prompt: None,
-        fork_role_system_prompt: None,
-        schema: None,
-        structured_output_mode: Default::default(),
-        structured_output_parse_retries: 0,
-        effort: None,
-        tool_use_id: None,
-        system_prompt_override: None,
-        system_prompt_addendum: None,
-        additional_disallowed_tools: Vec::new(),
         depth: 1,
-        origin_session_id: None,
-        parent_model_override: None,
-        parent_model_profile_override: None,
-        forked_skill_name: None,
-        forked_skill_attribution: None,
-        forked_skill_effort: None,
-        forked_skill_identity: None,
-        frozen_command_denies: Vec::new(),
-        resumed_history: None,
-        max_turns_override: None,
-        max_output_tokens_per_turn: None,
-        max_input_bytes_per_turn: None,
-        query_source_label: None,
-        correlation_id: None,
-        model_attempt: None,
-        handback_opt_in: false,
-        parent_permission_mode: None,
-        handback_enabled: None,
-        handback_ends_turn_enabled: None,
-        restored_handback_state: None,
-        restored_handback_history: Vec::new(),
-        restore_handback_start: None,
+        ..minimal_spawn_request("do work")
     };
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        spawner.spawn(
-            request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-        ),
+        spawner.spawn(request, dummy_inherit()),
     )
     .await
     .expect("observer companion timed out")
@@ -639,54 +564,19 @@ async fn fresh_persistent_spawn_preserves_requested_identity() {
 /// merely parked — tearing down at spawn time would defeat the feature.
 #[tokio::test]
 async fn a_persistent_spawn_tears_down_its_agent_scoped_mcp_on_stop() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
 
     let torn_down = Arc::new(AtomicUsize::new(0));
-    let torn_down_for_builder = torn_down.clone();
-    let builder: crate::agent_mcp_tools::AgentMcpToolBuilder =
-        Arc::new(move |_agent_id, _def, _lease| {
-            let torn_down = torn_down_for_builder.clone();
-            Box::pin(async move {
-                let cleanup = crate::agent_mcp_tools::AgentMcpCleanupHandle {
-                    server_name: "fake".into(),
-                    run: Arc::new(move || {
-                        let torn_down = torn_down.clone();
-                        Box::pin(async move {
-                            torn_down.fetch_add(1, Ordering::SeqCst);
-                            Ok(())
-                        })
-                    }),
-                };
-                crate::agent_mcp_tools::AgentMcpToolSet {
-                    tools: vec![Arc::new(StubTool {
-                        name: "mcp__fake__tool",
-                        aliases: &[],
-                        role: None,
-                    }) as Arc<dyn Tool>],
-                    cleanups: vec![cleanup],
-                }
-            })
-        });
+    let builder = fake_mcp_tool_builder(torn_down.clone());
 
     let spawner = test_spawner(pool)
         .with_tool_registry(registry_with(&[]))
         .with_mcp_tool_builder(builder);
 
-    let request: SubagentSpawnRequest = serde_json::from_value(serde_json::json!({
-        "subagent_type": "general-purpose",
-        "prompt": "park with an mcp server"
-    }))
-    .expect("minimal spawn request");
+    let request = minimal_spawn_request("park with an mcp server");
 
     let (agent_id, _rx) = spawner
-        .spawn_persistent(
-            request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-        )
+        .spawn_persistent(request, dummy_inherit())
         .await
         .expect("persistent spawn should start");
 
@@ -718,8 +608,7 @@ async fn a_persistent_spawn_tears_down_its_agent_scoped_mcp_on_stop() {
 /// fails the second with `torn_down == 0`.
 #[tokio::test]
 async fn agent_scoped_mcp_tools_reach_the_wire_and_are_torn_down_on_exit() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
 
     let seen_tools: Arc<Mutex<Vec<llm_runtime::ToolDeclaration>>> =
         Arc::new(Mutex::new(Vec::new()));
@@ -728,16 +617,7 @@ async fn agent_scoped_mcp_tools_reach_the_wire_and_are_torn_down_on_exit() {
     }
     #[async_trait]
     impl crate::api::SubagentApiClient for CapturingApi {
-        async fn stream(
-            &self,
-            request: crate::api::SubagentApiRequest,
-        ) -> Result<
-            futures::stream::BoxStream<
-                'static,
-                Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-            >,
-            llm_runtime::LlmError,
-        > {
+        async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
             let _model = request.model.as_str();
             let _system = request.system.as_ref();
             let _messages = request.messages;
@@ -758,51 +638,17 @@ async fn agent_scoped_mcp_tools_reach_the_wire_and_are_torn_down_on_exit() {
     });
 
     let torn_down = Arc::new(AtomicUsize::new(0));
-    let torn_down_for_builder = torn_down.clone();
-    let builder: crate::agent_mcp_tools::AgentMcpToolBuilder =
-        Arc::new(move |_agent_id, _def, _lease| {
-            let torn_down = torn_down_for_builder.clone();
-            Box::pin(async move {
-                let cleanup = crate::agent_mcp_tools::AgentMcpCleanupHandle {
-                    server_name: "fake".into(),
-                    run: Arc::new(move || {
-                        let torn_down = torn_down.clone();
-                        Box::pin(async move {
-                            torn_down.fetch_add(1, Ordering::SeqCst);
-                            Ok(())
-                        })
-                    }),
-                };
-                crate::agent_mcp_tools::AgentMcpToolSet {
-                    tools: vec![Arc::new(StubTool {
-                        name: "mcp__fake__tool",
-                        aliases: &[],
-                        role: None,
-                    }) as Arc<dyn Tool>],
-                    cleanups: vec![cleanup],
-                }
-            })
-        });
+    let builder = fake_mcp_tool_builder(torn_down.clone());
 
     let spawner = test_spawner(pool)
         .with_api_client(api)
         .with_tool_registry(registry_with(&[]))
         .with_mcp_tool_builder(builder);
 
-    let request: SubagentSpawnRequest = serde_json::from_value(serde_json::json!({
-        "subagent_type": "general-purpose",
-        "prompt": "use the fake mcp tool"
-    }))
-    .expect("minimal spawn request");
+    let request = minimal_spawn_request("use the fake mcp tool");
 
     let result = spawner
-        .spawn(
-            request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-        )
+        .spawn(request, dummy_inherit())
         .await
         .expect("spawn should complete");
     assert!(
@@ -838,21 +684,11 @@ async fn blocked_lifecycle_observer_does_not_stall_child_event_pump() {
     let spawner = test_spawner(pool)
         .with_api_client(api)
         .with_spawn_observer(Arc::new(BlockingObserver));
-    let request: SubagentSpawnRequest = serde_json::from_value(serde_json::json!({
-        "subagent_type": "general-purpose",
-        "prompt": "finish"
-    }))
-    .expect("minimal spawn request");
+    let request = minimal_spawn_request("finish");
 
     let result = tokio::time::timeout(
         std::time::Duration::from_millis(250),
-        spawner.spawn(
-            request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-        ),
+        spawner.spawn(request, dummy_inherit()),
     )
     .await
     .expect("observer must not stall the child event pump")
@@ -876,23 +712,11 @@ async fn allocation_receipt_is_immediate_even_when_global_observer_is_blocked() 
     let spawner = test_spawner(pool)
         .with_api_client(api)
         .with_spawn_observer(Arc::new(BlockingObserver));
-    let request: SubagentSpawnRequest = serde_json::from_value(serde_json::json!({
-        "subagent_type": "general-purpose",
-        "prompt": "finish"
-    }))
-    .expect("minimal spawn request");
+    let request = minimal_spawn_request("finish");
 
     let result = tokio::time::timeout(
         std::time::Duration::from_millis(250),
-        spawner.spawn_with_observer(
-            request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-            None,
-            Some(allocation.clone()),
-        ),
+        spawner.spawn_with_observer(request, dummy_inherit(), None, Some(allocation.clone())),
     )
     .await
     .expect("a blocked async observer must not stall the child")
@@ -1007,13 +831,7 @@ async fn observer_receives_resolved_type_and_ordered_terminal_event() {
         Some(statistics.prepare_spawn("general-purpose".into(), Some(false), false, 1));
 
     spawner
-        .spawn(
-            request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-        )
+        .spawn(request, dummy_inherit())
         .await
         .expect("spawn succeeds");
 
@@ -1051,8 +869,7 @@ async fn observer_receives_resolved_type_and_ordered_terminal_event() {
 
 #[tokio::test]
 async fn agent_spawn_statistics_count_failed_model_execution() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool).with_api_client(Arc::new(FailingApi));
     let statistics =
         Arc::new(lingxi_core::host::agent_statistics::AgentSessionStatistics::default());
@@ -1071,28 +888,6 @@ async fn agent_spawn_statistics_count_failed_model_execution() {
     assert_eq!(snapshot.failed, 1);
 }
 
-/// A `SubagentApiClient` whose model round-trip never resolves — pins a
-/// spawned runner inside its `event_rx` vs. `api_call` race indefinitely,
-/// so a test can drop the caller's `spawn` future while the runner is
-/// still genuinely in flight (not already finished on its own).
-struct HangingApi;
-
-#[async_trait]
-impl crate::api::SubagentApiClient for HangingApi {
-    async fn stream(
-        &self,
-        _request: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
-        std::future::pending().await
-    }
-}
-
 /// Finding 12: on the NORMAL terminal path, `SpawnDeallocGuard` is
 /// disarmed (handle.rs, "Normal terminal path") two `.await`s before the
 /// child's terminal `SubagentObservation` is actually emitted —
@@ -1108,8 +903,7 @@ impl crate::api::SubagentApiClient for HangingApi {
 /// whose server shutdown hangs.
 #[tokio::test]
 async fn dropped_spawn_future_during_mcp_cleanup_still_emits_one_terminal_event() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let api = Arc::new(QueueApi {
         responses: Mutex::new(VecDeque::from([text_response("done")])),
         calls: AtomicUsize::new(0),
@@ -1139,21 +933,11 @@ async fn dropped_spawn_future_during_mcp_cleanup_still_emits_one_terminal_event(
         .with_spawn_observer(observer.clone())
         .with_mcp_tool_builder(builder);
 
-    let request: SubagentSpawnRequest = serde_json::from_value(serde_json::json!({
-        "subagent_type": "general-purpose",
-        "prompt": "finish"
-    }))
-    .expect("minimal spawn request");
+    let request = minimal_spawn_request("finish");
 
     let spawn_result = tokio::time::timeout(
         std::time::Duration::from_millis(200),
-        spawner.spawn(
-            request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-        ),
+        spawner.spawn(request, dummy_inherit()),
     )
     .await;
     assert!(
@@ -1190,10 +974,7 @@ async fn dropped_spawn_future_during_mcp_cleanup_still_emits_one_terminal_event(
 
 #[tokio::test]
 async fn persistent_spawn_forwards_progress_and_leaves_kill_reason_to_task_owner() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let observer = Arc::new(RecordingLifecycleObserver::default());
     let mut response = text_response("done");
     response.usage.counts_mut().input_tokens = 7;
@@ -1292,13 +1073,10 @@ async fn persistent_stop_flushes_cancelled_transcript_before_deallocation() {
     let fs: Arc<dyn lingxi_core::host::FileSystem> = Arc::new(
         platform_posix::PosixFileSystem::new(dir.path().to_path_buf()),
     );
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let observer = Arc::new(RecordingLifecycleObserver::default());
     let spawner = test_spawner(pool.clone())
-        .with_api_client(Arc::new(HangingApi))
+        .with_api_client(Arc::new(PendingModel))
         .with_spawn_observer(observer.clone())
         .with_hook_context(
             lingxi_core::types::SessionId::nil(),
@@ -1569,11 +1347,10 @@ async fn dropped_spawn_future_lets_runner_reach_cancelled_before_hard_abort() {
     let fs: Arc<dyn lingxi_core::host::FileSystem> = Arc::new(
         platform_posix::PosixFileSystem::new(dir.path().to_path_buf()),
     );
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let observer = Arc::new(RecordingLifecycleObserver::default());
     let spawner = test_spawner(pool)
-        .with_api_client(Arc::new(HangingApi))
+        .with_api_client(Arc::new(PendingModel))
         .with_spawn_observer(observer.clone())
         .with_hook_context(
             lingxi_core::types::SessionId::nil(),
@@ -1594,13 +1371,7 @@ async fn dropped_spawn_future_lets_runner_reach_cancelled_before_hard_abort() {
 
     let spawn_result = tokio::time::timeout(
         std::time::Duration::from_millis(50),
-        spawner.spawn(
-            request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-        ),
+        spawner.spawn(request, dummy_inherit()),
     )
     .await;
     assert!(
@@ -1693,39 +1464,17 @@ async fn dropped_spawn_future_still_runs_its_mcp_cleanups() {
     let fs: Arc<dyn lingxi_core::host::FileSystem> = Arc::new(
         platform_posix::PosixFileSystem::new(dir.path().to_path_buf()),
     );
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let observer = Arc::new(RecordingLifecycleObserver::default());
 
     // Cleanup that resolves immediately but records that it ran — unlike
     // the `hangs` builder above, this must actually execute, not merely
     // stay in flight.
     let cleanup_ran = Arc::new(AtomicUsize::new(0));
-    let cleanup_ran_for_builder = cleanup_ran.clone();
-    let builder: crate::agent_mcp_tools::AgentMcpToolBuilder =
-        Arc::new(move |_agent_id, _def, _lease| {
-            let cleanup_ran = cleanup_ran_for_builder.clone();
-            Box::pin(async move {
-                let cleanup_ran = cleanup_ran.clone();
-                let cleanup = crate::agent_mcp_tools::AgentMcpCleanupHandle {
-                    server_name: "newly-created".into(),
-                    run: Arc::new(move || {
-                        let cleanup_ran = cleanup_ran.clone();
-                        Box::pin(async move {
-                            cleanup_ran.fetch_add(1, Ordering::SeqCst);
-                            Ok(())
-                        })
-                    }),
-                };
-                crate::agent_mcp_tools::AgentMcpToolSet {
-                    tools: vec![],
-                    cleanups: vec![cleanup],
-                }
-            })
-        });
+    let builder = counting_mcp_cleanup_builder(cleanup_ran.clone());
 
     let spawner = test_spawner(pool)
-        .with_api_client(Arc::new(HangingApi))
+        .with_api_client(Arc::new(PendingModel))
         .with_spawn_observer(observer.clone())
         .with_mcp_tool_builder(builder)
         .with_hook_context(
@@ -1734,11 +1483,7 @@ async fn dropped_spawn_future_still_runs_its_mcp_cleanups() {
             Some(dir.path().to_path_buf()),
         )
         .with_transcript_fs(fs);
-    let request: SubagentSpawnRequest = serde_json::from_value(serde_json::json!({
-        "subagent_type": "general-purpose",
-        "prompt": "go"
-    }))
-    .expect("minimal spawn request");
+    let request = minimal_spawn_request("go");
 
     // Drop the `spawn` future while the child is still genuinely
     // in-flight (the API call never resolves) — this is the drop path
@@ -1747,13 +1492,7 @@ async fn dropped_spawn_future_still_runs_its_mcp_cleanups() {
     // `run_agent_mcp_cleanups` call).
     let spawn_result = tokio::time::timeout(
         std::time::Duration::from_millis(50),
-        spawner.spawn(
-            request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-        ),
+        spawner.spawn(request, dummy_inherit()),
     )
     .await;
     assert!(
@@ -1778,6 +1517,34 @@ async fn dropped_spawn_future_still_runs_its_mcp_cleanups() {
          drops the spawn future before the normal terminal path reaches \
          `run_agent_mcp_cleanups`"
     );
+}
+
+fn fake_mcp_tool_builder(
+    torn_down: Arc<AtomicUsize>,
+) -> crate::agent_mcp_tools::AgentMcpToolBuilder {
+    Arc::new(move |_agent_id, _def, _lease| {
+        let torn_down = torn_down.clone();
+        Box::pin(async move {
+            let cleanup = crate::agent_mcp_tools::AgentMcpCleanupHandle {
+                server_name: "fake".into(),
+                run: Arc::new(move || {
+                    let torn_down = torn_down.clone();
+                    Box::pin(async move {
+                        torn_down.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                }),
+            };
+            crate::agent_mcp_tools::AgentMcpToolSet {
+                tools: vec![Arc::new(StubTool {
+                    name: "mcp__fake__tool",
+                    aliases: &[],
+                    role: None,
+                }) as Arc<dyn Tool>],
+                cleanups: vec![cleanup],
+            }
+        })
+    })
 }
 
 /// An MCP tool builder whose one cleanup resolves immediately and bumps
@@ -1974,8 +1741,7 @@ impl RuntimeSpawner for HangingCancelRuntimeSpawner {
 /// and the guard's `Drop` does not exist yet.
 #[tokio::test(start_paused = true)]
 async fn spawn_future_dropped_inside_pool_allocate_still_runs_its_mcp_cleanups() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // Park `allocate` between `runtime.spawn` and `slots.write()` — the
     // exact window that has no owner for the cleanup handles.
     let wait = Arc::new(tokio::sync::Notify::new());
@@ -1983,7 +1749,7 @@ async fn spawn_future_dropped_inside_pool_allocate_still_runs_its_mcp_cleanups()
 
     let cleanup_ran = Arc::new(AtomicUsize::new(0));
     let spawner = test_spawner(pool)
-        .with_api_client(Arc::new(HangingApi))
+        .with_api_client(Arc::new(PendingModel))
         .with_mcp_tool_builder(counting_mcp_cleanup_builder(cleanup_ran.clone()));
 
     let spawn_result = tokio::time::timeout(
@@ -2022,14 +1788,13 @@ async fn spawn_future_dropped_inside_pool_allocate_still_runs_its_mcp_cleanups()
 /// into that map.
 #[tokio::test(start_paused = true)]
 async fn persistent_spawn_dropped_inside_pool_allocate_still_runs_its_mcp_cleanups() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let wait = Arc::new(tokio::sync::Notify::new());
     pool.set_post_spawn_wait(wait.clone()).await;
 
     let cleanup_ran = Arc::new(AtomicUsize::new(0));
     let spawner = test_spawner(pool)
-        .with_api_client(Arc::new(HangingApi))
+        .with_api_client(Arc::new(PendingModel))
         .with_mcp_tool_builder(counting_mcp_cleanup_builder(cleanup_ran.clone()));
 
     let launch = tokio::time::timeout(
@@ -2140,8 +1905,7 @@ async fn spawn_future_dropped_inside_pool_deallocate_still_runs_its_mcp_cleanups
 /// `SpawnDeallocGuard`, no `McpCleanupGuard`, no owner at all.
 #[tokio::test]
 async fn build_subagent_context_runs_its_mcp_cleanups_when_tool_resolution_rejects_the_spawn() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let cleanup_ran = Arc::new(AtomicUsize::new(0));
 
     let definition = AgentDefinition {
@@ -2206,8 +1970,7 @@ async fn dropped_spawn_future_emits_terminal_event_even_when_its_own_mcp_cleanup
     let fs: Arc<dyn lingxi_core::host::FileSystem> = Arc::new(
         platform_posix::PosixFileSystem::new(dir.path().to_path_buf()),
     );
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let observer = Arc::new(RecordingLifecycleObserver::default());
 
     // MCP cleanup that never resolves — models a wedged `disconnect` on
@@ -2227,7 +1990,7 @@ async fn dropped_spawn_future_emits_terminal_event_even_when_its_own_mcp_cleanup
         });
 
     let spawner = test_spawner(pool)
-        .with_api_client(Arc::new(HangingApi))
+        .with_api_client(Arc::new(PendingModel))
         .with_spawn_observer(observer.clone())
         .with_mcp_tool_builder(builder)
         .with_hook_context(
@@ -2236,11 +1999,7 @@ async fn dropped_spawn_future_emits_terminal_event_even_when_its_own_mcp_cleanup
             Some(dir.path().to_path_buf()),
         )
         .with_transcript_fs(fs);
-    let request: SubagentSpawnRequest = serde_json::from_value(serde_json::json!({
-        "subagent_type": "general-purpose",
-        "prompt": "go"
-    }))
-    .expect("minimal spawn request");
+    let request = minimal_spawn_request("go");
 
     // Drop the `spawn` future while the child is still genuinely
     // in-flight (the API call never resolves) — this puts the GUARD, not
@@ -2248,13 +2007,7 @@ async fn dropped_spawn_future_emits_terminal_event_even_when_its_own_mcp_cleanup
     // and the terminal emit.
     let spawn_result = tokio::time::timeout(
         std::time::Duration::from_millis(50),
-        spawner.spawn(
-            request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-        ),
+        spawner.spawn(request, dummy_inherit()),
     )
     .await;
     assert!(
@@ -2312,11 +2065,10 @@ async fn dropped_spawn_future_releases_pool_slot_before_full_grace_elapses() {
     let fs: Arc<dyn lingxi_core::host::FileSystem> = Arc::new(
         platform_posix::PosixFileSystem::new(dir.path().to_path_buf()),
     );
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let observer = Arc::new(RecordingLifecycleObserver::default());
     let spawner = test_spawner(pool.clone())
-        .with_api_client(Arc::new(HangingApi))
+        .with_api_client(Arc::new(PendingModel))
         .with_spawn_observer(observer.clone())
         .with_hook_context(
             lingxi_core::types::SessionId::nil(),
@@ -2324,21 +2076,11 @@ async fn dropped_spawn_future_releases_pool_slot_before_full_grace_elapses() {
             Some(dir.path().to_path_buf()),
         )
         .with_transcript_fs(fs);
-    let request: SubagentSpawnRequest = serde_json::from_value(serde_json::json!({
-        "subagent_type": "general-purpose",
-        "prompt": "go"
-    }))
-    .expect("minimal spawn request");
+    let request = minimal_spawn_request("go");
 
     let spawn_result = tokio::time::timeout(
         std::time::Duration::from_millis(50),
-        spawner.spawn(
-            request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-        ),
+        spawner.spawn(request, dummy_inherit()),
     )
     .await;
     assert!(
@@ -2429,8 +2171,7 @@ impl RuntimeSpawner for CountingRuntimeSpawner {
 fn pool_spawner_constructs_with_arc_pool() {
     // The production wiring uses Arc<StateMachinePool>; this test
     // confirms the configured adapter accepts the shared pool.
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let _spawner = test_spawner(pool);
 }
 
@@ -2624,8 +2365,7 @@ fn agent_def_plan(tools: AgentToolPolicy) -> AgentDefinition {
 fn registry_cell_starts_empty_and_late_fill_is_visible() {
     // The cycle-break primitive: the host grabs a handle, fills it AFTER the
     // registry exists, and the spawner's spawn-time read sees it.
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool);
 
     let cell = spawner.tool_registry_handle();
@@ -2746,8 +2486,7 @@ fn hook_executor_for(runtime: Arc<MockRuntimeSpawner>) -> Arc<hooks::HookExecuto
 /// ahead unchanged. This is the reading that must survive the fix below.
 #[tokio::test]
 async fn an_unwired_hook_link_lets_the_spawn_through() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool);
 
     let rewritten = spawner
@@ -2852,8 +2591,7 @@ fn release_runtime_links_clears_all_four_links_idempotently() {
 
 #[tokio::test]
 async fn production_spawner_filters_shared_comms_tools_for_coordinator_workers() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool)
         .with_tool_registry(registry_with_shared_comms())
         .with_coordinator_mode(Arc::new(StubCoordinatorMode { enabled: true }));
@@ -2888,8 +2626,7 @@ async fn production_spawner_filters_shared_comms_tools_for_coordinator_workers()
 
 #[tokio::test]
 async fn production_spawner_filters_generic_mcp_routing_for_coordinator_workers() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool)
         .with_tool_registry(registry_with_coordinator_routing_tools())
         .with_coordinator_mode(Arc::new(StubCoordinatorMode { enabled: true }));
@@ -2969,8 +2706,7 @@ async fn production_spawner_filters_generic_mcp_routing_for_coordinator_workers(
 
 #[tokio::test]
 async fn production_spawner_exact_policy_filters_generic_mcp_routing_only_for_coordinator() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let coordinator = test_spawner(pool.clone())
         .with_tool_registry(registry_with_coordinator_routing_tools())
         .with_coordinator_mode(Arc::new(StubCoordinatorMode { enabled: true }));
@@ -3013,8 +2749,7 @@ async fn production_spawner_exact_policy_filters_generic_mcp_routing_only_for_co
 
 #[tokio::test]
 async fn production_spawner_retains_shared_comms_tools_outside_coordinator_mode() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool).with_tool_registry(registry_with_shared_comms());
     let inline_comms: Arc<dyn Tool> = Arc::new(StubTool {
         name: "mcp__inline__send",
@@ -3046,8 +2781,7 @@ async fn production_spawner_retains_shared_comms_tools_outside_coordinator_mode(
 
 #[tokio::test]
 async fn resolve_tools_unset_registry_is_empty() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool);
     let (schemas, allowed) = spawner
         .resolve_tools(
@@ -3065,8 +2799,7 @@ async fn resolve_tools_unset_registry_is_empty() {
 
 #[tokio::test]
 async fn resolve_tools_all_policy_advertises_full_set_and_allow_list() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool).with_tool_registry(registry_with(&["Read", "Bash"]));
 
     let (schemas, allowed) = spawner
@@ -3090,8 +2823,7 @@ async fn resolve_tools_all_policy_advertises_full_set_and_allow_list() {
 
 #[tokio::test]
 async fn resolve_tools_explicit_policy_filters_advertised_and_allow_list() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool).with_tool_registry(registry_with(&["Read", "Bash", "Edit"]));
 
     // Explicit allow-list: only "Read" survives — both the advertised set
@@ -3111,8 +2843,7 @@ async fn resolve_tools_explicit_policy_filters_advertised_and_allow_list() {
 
 #[tokio::test]
 async fn resolve_tools_explicit_unknown_tool_errors() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool).with_tool_registry(registry_with(&["Read", "Bash"]));
 
     let err = spawner
@@ -3134,8 +2865,7 @@ async fn resolve_tools_strips_tool_wide_denied_tool_from_subagent_pool() {
     // FIX 1 (subagent pool): a tool-wide deny rule fed via the set-once cell
     // strips the tool from the child's advertised pool AND its dispatch
     // allow-list (claude-code `assembleToolPool` → `filterToolsByDenyRules`).
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool)
         .with_tool_registry(registry_with(&["Read", "Bash", "WebFetch"]))
         .with_permission_gate(test_permission_gate(native_deny_context(&["WebFetch"])));
@@ -3166,8 +2896,7 @@ async fn resolve_tools_strips_tool_wide_denied_tool_from_subagent_pool() {
 async fn resolve_tools_mcp_server_deny_strips_all_server_tools_from_subagent() {
     // A tool-wide `mcp__github` deny strips every `mcp__github__*` from the
     // child pool (MCP server-prefix blanket strip) but keeps other servers.
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool)
         .with_tool_registry(registry_with(&[
             "Read",
@@ -3199,8 +2928,7 @@ async fn resolve_tools_mcp_server_deny_strips_all_server_tools_from_subagent() {
 
 #[tokio::test]
 async fn resolve_tools_reads_live_gate_for_native_alias_denied_mcp_tool() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let deny_context = NativeMcpDenyContext {
         tool_aliases: Some(
             Utf16JsonProjection::parse(
@@ -3261,8 +2989,7 @@ async fn resolve_tools_reads_live_gate_for_native_alias_denied_mcp_tool() {
 async fn resolve_tools_empty_live_deny_leaves_subagent_pool_unchanged() {
     // Regression safety: an unset / empty live gate must leave the
     // child pool byte-identical to before (no filtering).
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let unfiltered =
         test_spawner(pool.clone()).with_tool_registry(registry_with(&["Read", "Bash"]));
     let (schemas_a, allowed_a) = unfiltered
@@ -3306,8 +3033,7 @@ async fn resolve_tools_includes_aliases_in_allow_list() {
         aliases: &["Shell"],
         role: None,
     }));
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool).with_tool_registry(Arc::new(reg));
 
     let (schemas, allowed) = spawner
@@ -3338,8 +3064,7 @@ async fn resolve_tools_gates_agent_by_depth() {
         aliases: &["Task"],
         role: None,
     }));
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool).with_tool_registry(Arc::new(reg));
 
     let policy = || {
@@ -3379,8 +3104,7 @@ async fn resolve_tools_all_policy_keeps_agent_at_depth_0() {
     // End-to-end: resolve_tools → tool_schemas + allowed_tools. At depth 0
     // Agent is KEPT (depth-gated, not flat-denied); Bash+Read survive too,
     // in assembleToolPool/localeCompare-sorted order.
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool).with_tool_registry(registry_with(&["Agent", "Bash", "Read"]));
 
     let (schemas, allowed) = spawner
@@ -3404,8 +3128,7 @@ async fn resolve_tools_all_policy_keeps_agent_at_depth_0() {
 
 #[tokio::test]
 async fn resolve_tools_plan_mode_keeps_only_readonly() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner =
         test_spawner(pool).with_tool_registry(registry_with(&["Read", "Bash", "Grep", "WebFetch"]));
 
@@ -3441,8 +3164,7 @@ async fn resolve_tools_plan_mode_keeps_only_readonly() {
 
 #[tokio::test]
 async fn resolve_tools_except_policy() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool).with_tool_registry(registry_with(&["Read", "Bash", "Edit"]));
 
     // Except drops the named tools from BOTH the advertised set and the
@@ -3465,8 +3187,7 @@ async fn resolve_tools_except_policy() {
 
 #[tokio::test]
 async fn resolve_definition_returns_builtin_for_known_type() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool);
     // Explore is a read-only built-in: Except the write tools, model
     // `inherit` (2.1.198 `qme` frontmatter; the session cap is applied by
@@ -3482,8 +3203,7 @@ async fn resolve_definition_returns_builtin_for_known_type() {
 
 #[tokio::test]
 async fn resolve_definition_unknown_defaults_to_general_purpose() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool);
     let def = spawner
         .resolve_definition("no-such-agent", None)
@@ -3506,10 +3226,7 @@ async fn named_role_memory_uses_live_parent_context_without_changing_the_definit
         memory: Some(lingxi_core::types::WritableScope::User),
         ..agent_def(AgentToolPolicy::Explicit(vec!["Read".into()]))
     };
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let spawner = test_spawner(pool).with_agent_catalog(Arc::new(RwLock::new(vec![def])));
     for (active, override_role) in [(true, false), (false, false), (true, true)] {
         let mut request = minimal_spawn_request("review");
@@ -3557,8 +3274,7 @@ async fn named_role_memory_uses_live_parent_context_without_changing_the_definit
 
 #[tokio::test]
 async fn resolve_definition_catalog_overrides_builtin() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // A user/project agent named "Explore" must override the built-in.
     let base = agent_def(AgentToolPolicy::Explicit(vec!["Read".to_string()]));
     let custom = AgentDefinition {
@@ -3584,8 +3300,7 @@ async fn resolve_definition_catalog_overrides_builtin() {
 
 #[tokio::test]
 async fn resolve_definition_resolves_inherit_to_default_model() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // general-purpose is AgentModel::Inherit; with a default model wired it
     // resolves to that concrete parent model id.
     let spawner = test_spawner(pool).with_default_model("claude-opus-4-7");
@@ -3598,8 +3313,7 @@ async fn resolve_definition_resolves_inherit_to_default_model() {
 
 #[tokio::test]
 async fn resolve_definition_resolves_family_alias_to_concrete_id() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let context = test_model_selection(
         "claude-opus-4-7",
         Some("anthropic_user"),
@@ -3630,8 +3344,7 @@ async fn resolve_definition_resolves_family_alias_to_concrete_id() {
 
 #[tokio::test]
 async fn resolve_definition_explore_inherits_claude_family_session_model() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // A haiku/sonnet/opus-named session model → GAe "inherit" → the parent
     // model verbatim (NOT the old haiku alias resolution).
     let spawner = test_spawner(pool).with_default_model("claude-opus-4-7");
@@ -3641,8 +3354,7 @@ async fn resolve_definition_explore_inherits_claude_family_session_model() {
 
 #[tokio::test]
 async fn resolve_definition_explore_caps_fable_class_session_at_opus() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // A fable/mythos-class model routes through the configured first-party
     // context; the test supplies the opus default instead of guessing a host
     // catalog value.
@@ -3668,8 +3380,7 @@ async fn resolve_definition_explore_caps_fable_class_session_at_opus() {
 
 #[tokio::test]
 async fn resolve_definition_explore_on_non_anthropic_profile_inherits() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // LingXi multi-provider: the composition root passes first_party=false
     // when the session routes to a non-Anthropic profile → GAe behaves
     // like the TS non-firstParty branch → inherit the session model (the
@@ -3681,8 +3392,7 @@ async fn resolve_definition_explore_on_non_anthropic_profile_inherits() {
 
 #[tokio::test]
 async fn resolve_definition_user_defined_explore_keeps_its_own_model() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // A user/project agent literally named "Explore" (source != built-in)
     // is untouched by GAe: its own model frontmatter resolves normally.
     let base = agent_def(AgentToolPolicy::Explicit(vec!["Read".to_string()]));
@@ -3717,8 +3427,7 @@ async fn resolve_definition_user_defined_explore_keeps_its_own_model() {
 
 #[tokio::test]
 async fn resolve_definition_without_default_model_leaves_model_raw() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // No default model wired: a custom alias remains the source preference
     // until a parent route is available to resolve it.
     let custom = AgentDefinition {
@@ -3740,8 +3449,7 @@ async fn resolve_definition_without_default_model_leaves_model_raw() {
 
 #[tokio::test]
 async fn live_default_model_provider_supersedes_boot_snapshot() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // A boot snapshot AND a live provider: the live provider wins.
     let live = Arc::new(std::sync::Mutex::new("claude-sonnet-5".to_string()));
     let live_read = live.clone();
@@ -3763,8 +3471,7 @@ async fn live_default_model_provider_supersedes_boot_snapshot() {
 
 #[tokio::test]
 async fn inherit_spawn_reflects_mid_session_model_switch() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // Simulate the orchestrator's live session model behind a provider.
     let live = Arc::new(std::sync::Mutex::new("claude-opus-4-7".to_string()));
     let live_read = live.clone();
@@ -3792,8 +3499,7 @@ async fn inherit_spawn_reflects_mid_session_model_switch() {
 
 #[tokio::test]
 async fn empty_live_provider_reading_falls_back_to_boot_snapshot() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // A provider that is momentarily unavailable (returns None) → the boot
     // snapshot stands (mirrors a contended `try_lock` at the composition root).
     let spawner = test_spawner(pool)
@@ -3807,10 +3513,7 @@ async fn empty_live_provider_reading_falls_back_to_boot_snapshot() {
 
 #[tokio::test]
 async fn inherited_model_tracks_live_plan_mode_on_the_same_profile() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let planning = Arc::new(AtomicBool::new(false));
     let live = planning.clone();
     let spawner = test_spawner(pool)
@@ -3843,8 +3546,7 @@ async fn inherited_model_tracks_live_plan_mode_on_the_same_profile() {
 
 #[tokio::test]
 async fn provider_qualified_live_selection_drives_spawn_and_explore_metadata() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool)
         .with_default_model("claude-opus-4-7")
         .with_default_model_selection_provider(Arc::new(|| {
@@ -3864,14 +3566,7 @@ async fn provider_qualified_live_selection_drives_spawn_and_explore_metadata() {
     }))
     .expect("minimal spawn request");
     let context = spawner
-        .build_subagent_context(
-            &request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-            false,
-        )
+        .build_subagent_context(&request, dummy_inherit(), false)
         .await
         .expect("provider-qualified context")
         .0;
@@ -3881,8 +3576,7 @@ async fn provider_qualified_live_selection_drives_spawn_and_explore_metadata() {
 
 #[tokio::test]
 async fn custom_anthropic_live_selection_keeps_first_party_explore_cap() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool).with_default_model_selection_provider(Arc::new(|| {
         Ok(Some(test_model_selection(
             "claude-fable-5-1",
@@ -3899,14 +3593,7 @@ async fn custom_anthropic_live_selection_keeps_first_party_explore_cap() {
     .expect("provider-qualified parent request");
 
     let context = spawner
-        .build_subagent_context(
-            &request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-            false,
-        )
+        .build_subagent_context(&request, dummy_inherit(), false)
         .await
         .expect("custom Anthropic parent selection")
         .0;
@@ -3917,8 +3604,7 @@ async fn custom_anthropic_live_selection_keeps_first_party_explore_cap() {
 
 #[tokio::test]
 async fn nested_custom_anthropic_parent_uses_catalog_identity_not_profile_name() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool).with_default_model_selection_provider(Arc::new(|| {
         Ok(Some(test_model_selection(
             "deepseek-flash",
@@ -3935,14 +3621,7 @@ async fn nested_custom_anthropic_parent_uses_catalog_identity_not_profile_name()
     .expect("nested provider-qualified request");
 
     let context = spawner
-        .build_subagent_context(
-            &request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-            false,
-        )
+        .build_subagent_context(&request, dummy_inherit(), false)
         .await
         .expect("catalog-resolved custom Anthropic parent")
         .0;
@@ -3953,8 +3632,7 @@ async fn nested_custom_anthropic_parent_uses_catalog_identity_not_profile_name()
 
 #[tokio::test]
 async fn statusline_setup_inherits_parent_model_and_profile() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool).with_default_model_selection_provider(Arc::new(|| {
         Ok(Some(test_model_selection(
             "deepseek-flash",
@@ -3971,14 +3649,7 @@ async fn statusline_setup_inherits_parent_model_and_profile() {
     .expect("provider-qualified parent request");
 
     let context = spawner
-        .build_subagent_context(
-            &request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-            false,
-        )
+        .build_subagent_context(&request, dummy_inherit(), false)
         .await
         .expect("statusline child context")
         .0;
@@ -4105,24 +3776,14 @@ async fn build_test_spawn(
     request: &SubagentSpawnRequest,
 ) -> Result<crate::context::SubagentContext, SubagentSpawnError> {
     spawner
-        .build_subagent_context(
-            request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-            false,
-        )
+        .build_subagent_context(request, dummy_inherit(), false)
         .await
         .map(|(context, _)| context)
 }
 
 #[tokio::test]
 async fn configured_reserved_aliases_use_child_parent_catalog_in_plan_mode() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let spawner = multi_profile_spawner_with_plan(pool, "gpt-model", "openai", true)
         .with_model_setting("opusplan");
     for model in [None, Some("best"), Some("opusplan")] {
@@ -4135,10 +3796,7 @@ async fn configured_reserved_aliases_use_child_parent_catalog_in_plan_mode() {
 
 #[tokio::test]
 async fn definition_alias_model_change_keeps_selected_profile_with_duplicate_catalogs() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let custom = AgentDefinition {
         agent_type: "balanced".into(),
         model: AgentModel::Alias("sonnet".into()),
@@ -4159,10 +3817,7 @@ async fn definition_alias_model_change_keeps_selected_profile_with_duplicate_cat
 
 #[tokio::test]
 async fn explicit_caller_model_precedes_unavailable_definition_default() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let custom = AgentDefinition {
         agent_type: "balanced".into(),
         model: AgentModel::Alias("sonnet".into()),
@@ -4200,10 +3855,7 @@ async fn explicit_caller_model_precedes_unavailable_definition_default() {
 
 #[tokio::test]
 async fn qualified_child_model_changes_profile_with_duplicate_models() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let spawner = multi_profile_spawner(pool, "parent-a", "a");
     for (qualified_model, expected_profile) in
         [("a/shared-balanced", "a"), ("b/shared-balanced", "b")]
@@ -4222,10 +3874,7 @@ async fn qualified_child_model_changes_profile_with_duplicate_models() {
 
 #[tokio::test]
 async fn child_tool_prompts_follow_admitted_route_instead_of_parent_defaults() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let spawner = multi_profile_spawner(pool, "parent-a", "a")
         .with_tool_registry(registry_with(&["RouteFacts"]));
     for (model, profile) in [("b/shared-balanced", "b"), ("a/shared-balanced", "a")] {
@@ -4250,10 +3899,7 @@ async fn child_tool_prompts_follow_admitted_route_instead_of_parent_defaults() {
 
 #[tokio::test]
 async fn direct_tool_resolver_uses_current_default_route_for_inherited_model() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let spawner = multi_profile_spawner(pool, "parent-b", "b")
         .with_tool_registry(registry_with(&["RouteFacts"]));
     let definition = agent_def(AgentToolPolicy::All {
@@ -4268,10 +3914,7 @@ async fn direct_tool_resolver_uses_current_default_route_for_inherited_model() {
 
 #[tokio::test]
 async fn nested_alias_override_uses_immediate_parent_profile() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let spawner = multi_profile_spawner(pool, "parent-a", "a");
     let request = serde_json::from_value(serde_json::json!({ "subagent_type": "general-purpose", "prompt": "inspect", "model": "sonnet", "parent_model_override": "parent-b", "parent_model_profile_override": "b" })).unwrap();
     let context = build_test_spawn(&spawner, &request).await.unwrap();
@@ -4284,10 +3927,7 @@ async fn nested_alias_override_uses_immediate_parent_profile() {
 
 #[tokio::test]
 async fn barred_qualified_child_model_falls_back_to_parent_route() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let enforcement = llm_runtime::model::allowlist::ModelEnforcement::Active {
         allowlist: Utf16JsonProjection::array(vec!["parent-a".into()]).unwrap(),
         overrides: Default::default(),
@@ -4304,10 +3944,7 @@ async fn barred_qualified_child_model_falls_back_to_parent_route() {
 
 #[tokio::test]
 async fn managed_allowlist_accepts_qualified_model_after_wire_model_resolution() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let enforcement = llm_runtime::model::allowlist::ModelEnforcement::Active {
         allowlist: Utf16JsonProjection::array(vec!["parent-a".into(), "only-b".into()]).unwrap(),
         overrides: Default::default(),
@@ -4322,13 +3959,9 @@ async fn managed_allowlist_accepts_qualified_model_after_wire_model_resolution()
     assert_eq!(context.model_profile.as_deref(), Some("b"));
 }
 
-#[tokio::test]
-async fn nested_parent_override_does_not_require_unrelated_live_root_route() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
-    let spawner = PoolSubagentSpawner::new(pool)
+fn spawner_with_unavailable_root_route() -> PoolSubagentSpawner {
+    let pool = test_pool();
+    PoolSubagentSpawner::new(pool)
         .with_api_client(Arc::new(PendingModel))
         .with_model_resolution_context_provider(Arc::new(multi_profile_context))
         .with_default_model_selection_provider(Arc::new(|| {
@@ -4339,7 +3972,12 @@ async fn nested_parent_override_does_not_require_unrelated_live_root_route() {
                     reason: "route removed".into(),
                 },
             )
-        }));
+        }))
+}
+
+#[tokio::test]
+async fn nested_parent_override_does_not_require_unrelated_live_root_route() {
+    let spawner = spawner_with_unavailable_root_route();
     let request = serde_json::from_value(serde_json::json!({ "subagent_type": "general-purpose", "prompt": "inspect", "model": "sonnet", "parent_model_override": "parent-b", "parent_model_profile_override": "b" })).unwrap();
     let context = build_test_spawn(&spawner, &request).await.unwrap();
     assert_eq!(crate::runner::resolve_model(&context), "shared-balanced");
@@ -4348,22 +3986,7 @@ async fn nested_parent_override_does_not_require_unrelated_live_root_route() {
 
 #[tokio::test]
 async fn explicit_child_route_can_run_when_unrelated_live_root_route_is_unavailable() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
-    let spawner = PoolSubagentSpawner::new(pool)
-        .with_api_client(Arc::new(PendingModel))
-        .with_model_resolution_context_provider(Arc::new(multi_profile_context))
-        .with_default_model_selection_provider(Arc::new(|| {
-            Err(
-                crate::model_resolution::ModelResolutionError::RouteUnavailable {
-                    model: "removed-root-model".into(),
-                    profile: Some("root".into()),
-                    reason: "route removed".into(),
-                },
-            )
-        }));
+    let spawner = spawner_with_unavailable_root_route();
     let explicit = serde_json::from_value(serde_json::json!({ "subagent_type": "general-purpose", "prompt": "inspect", "model": "gpt-model", "model_profile": "openai" })).unwrap();
     let context = build_test_spawn(&spawner, &explicit).await.unwrap();
     assert_eq!(crate::runner::resolve_model(&context), "gpt-model");
@@ -4382,10 +4005,7 @@ async fn explicit_child_route_can_run_when_unrelated_live_root_route_is_unavaila
 
 #[tokio::test]
 async fn direct_child_profile_without_model_is_rejected() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let spawner = multi_profile_spawner(pool, "parent-a", "a");
     let request = serde_json::from_value(serde_json::json!({ "subagent_type": "general-purpose", "prompt": "inspect", "model_profile": "b" })).unwrap();
     let error = build_test_spawn(&spawner, &request).await.err().unwrap();
@@ -4394,10 +4014,7 @@ async fn direct_child_profile_without_model_is_rejected() {
 
 #[tokio::test]
 async fn spawn_hook_changes_child_model_and_profile_before_resolution() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let spawner = multi_profile_spawner(pool, "parent-a", "a");
     let request = serde_json::from_value(serde_json::json!({ "subagent_type": "general-purpose", "prompt": "inspect", "model": "parent-a", "model_profile": "a", "parent_model_override": "parent-a", "parent_model_profile_override": "a" })).unwrap();
     let modified = Utf16JsonProjection::from_serde_value(&serde_json::json!({ "model": "shared-balanced", "model_profile": "b", "parent_model_profile_override": "b" })).unwrap();
@@ -4415,10 +4032,7 @@ async fn spawn_hook_changes_child_model_and_profile_before_resolution() {
 
 #[tokio::test]
 async fn subagent_effort_override_supports_generic_levels_and_rejects_invalid_values() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let spawner = multi_profile_spawner(pool, "gpt-model", "openai");
     for value in ["none", "minimal"] {
         let request = serde_json::from_value(serde_json::json!({ "subagent_type": "general-purpose", "prompt": "inspect", "effort": value })).unwrap();
@@ -4435,25 +4049,13 @@ async fn subagent_effort_override_supports_generic_levels_and_rejects_invalid_va
 
 #[tokio::test]
 async fn unavailable_live_selection_does_not_fall_back_to_boot_provider() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool)
         .with_default_model("claude-opus-4-7")
         .with_default_model_selection_provider(Arc::new(|| Ok(None)));
-    let request: SubagentSpawnRequest = serde_json::from_value(serde_json::json!({
-        "subagent_type": "general-purpose",
-        "prompt": "inspect"
-    }))
-    .expect("minimal spawn request");
+    let request = minimal_spawn_request("inspect");
     let result = spawner
-        .build_subagent_context(
-            &request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-            false,
-        )
+        .build_subagent_context(&request, dummy_inherit(), false)
         .await;
     let error = match result {
         Ok(_) => panic!("missing live selection must fail closed"),
@@ -4466,8 +4068,7 @@ async fn unavailable_live_selection_does_not_fall_back_to_boot_provider() {
 
 #[tokio::test]
 async fn explicit_provider_qualified_spawn_does_not_require_live_selection() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool)
         .with_default_model("claude-opus-4-7")
         .with_default_model_selection_provider(Arc::new(|| Ok(None)));
@@ -4480,14 +4081,7 @@ async fn explicit_provider_qualified_spawn_does_not_require_live_selection() {
     .expect("provider-qualified workflow request");
 
     let context = spawner
-        .build_subagent_context(
-            &request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-            false,
-        )
+        .build_subagent_context(&request, dummy_inherit(), false)
         .await
         .expect("explicit provider-qualified spawn is self-contained")
         .0;
@@ -4498,8 +4092,7 @@ async fn explicit_provider_qualified_spawn_does_not_require_live_selection() {
 
 #[tokio::test]
 async fn provider_qualified_spawn_still_obeys_managed_model_restriction() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let enforcement = llm_runtime::model::allowlist::ModelEnforcement::Active {
         allowlist: Utf16JsonProjection::array(vec!["claude-opus-4-7".into()]).unwrap(),
         overrides: std::collections::BTreeMap::new(),
@@ -4525,14 +4118,7 @@ async fn provider_qualified_spawn_still_obeys_managed_model_restriction() {
     .expect("provider-qualified workflow request");
 
     let context = spawner
-        .build_subagent_context(
-            &request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-            false,
-        )
+        .build_subagent_context(&request, dummy_inherit(), false)
         .await
         .expect("barred model inherits the permitted parent")
         .0;
@@ -4543,8 +4129,7 @@ async fn provider_qualified_spawn_still_obeys_managed_model_restriction() {
 
 #[tokio::test]
 async fn live_provider_identity_is_used_without_a_profile_name() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool).with_default_model_selection_provider(Arc::new(|| {
         Ok(Some(test_model_selection(
             "claude-fable-5-1",
@@ -4559,14 +4144,7 @@ async fn live_provider_identity_is_used_without_a_profile_name() {
     .expect("minimal spawn request");
 
     let context = spawner
-        .build_subagent_context(
-            &request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-            false,
-        )
+        .build_subagent_context(&request, dummy_inherit(), false)
         .await
         .expect("live provider selection")
         .0;
@@ -4577,8 +4155,7 @@ async fn live_provider_identity_is_used_without_a_profile_name() {
 
 #[tokio::test]
 async fn resolve_definition_parent_override_wins_over_default() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // A nested spawn: `AgentTool` threads the IMMEDIATE parent subagent's
     // resolved model as the explicit `parent_model`, which must win over the
     // spawner's top-level default (claude runAgent.ts:678).
@@ -4593,79 +4170,18 @@ async fn resolve_definition_parent_override_wins_over_default() {
 
 #[tokio::test]
 async fn build_subagent_context_inherit_resolves_to_parent_model_override() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // Full spawn path: a request carrying `parent_model_override` (the LIVE /
     // immediate-parent model `AgentTool` threads from
     // `ToolUseContext.options.main_loop_model`) resolves the child's
     // `AgentModel::Inherit` against THAT model, not the boot default.
     let spawner = test_spawner(pool).with_default_model("claude-opus-4-7");
     let req = SubagentSpawnRequest {
-        agent_spawn_token: None,
-        stop_hook_scope: Default::default(),
-        agent_spawn_provenance: Default::default(),
-        teammate_color: None,
-        subagent_type: "general-purpose".to_string(),
-        prompt: "go".into(),
-        parent_native_query_depth: None,
-        observer: None,
-        context_paths: vec![],
-        description: None,
-        model: None,
-        model_profile: None,
-        run_in_background: false,
-        name: None,
-        team_name: None,
-        creator_teammate_name: None,
-        creator_team_name: None,
-        creator_agent_id: None,
-        mode: None,
-        isolation: None,
-        cwd: None,
-        worktree: None,
-        fork_context_messages: None,
-        instruction_context: None,
-        fork_parent_system_prompt: None,
-        fork_prompt_policy: None,
-        fork_custom_system_prompt: None,
-        fork_append_system_prompt: None,
-        fork_role_system_prompt: None,
-        schema: None,
-        structured_output_mode: Default::default(),
-        structured_output_parse_retries: 0,
-        effort: None,
-        tool_use_id: None,
-        system_prompt_override: None,
-        system_prompt_addendum: None,
-        additional_disallowed_tools: Vec::new(),
         depth: 1,
-        origin_session_id: None,
         parent_model_override: Some("claude-sonnet-5".to_string()),
-        parent_model_profile_override: None,
-        forked_skill_name: None,
-        forked_skill_attribution: None,
-        forked_skill_effort: None,
-        forked_skill_identity: None,
-        frozen_command_denies: Vec::new(),
-        resumed_history: None,
-        max_turns_override: None,
-        max_output_tokens_per_turn: None,
-        max_input_bytes_per_turn: None,
-        query_source_label: None,
-        correlation_id: None,
-        model_attempt: None,
-        handback_opt_in: false,
-        parent_permission_mode: None,
-        handback_enabled: None,
-        handback_ends_turn_enabled: None,
-        restored_handback_state: None,
-        restored_handback_history: Vec::new(),
-        restore_handback_start: None,
+        ..minimal_spawn_request("go")
     };
-    let inherit = SubagentInheritance {
-        tool_invoker: Arc::new(DummyInvoker),
-        budget: Arc::new(DummyBudget),
-    };
+    let inherit = dummy_inherit();
     let ctx = spawner
         .build_subagent_context(&req, inherit, false)
         .await
@@ -4680,72 +4196,13 @@ async fn build_subagent_context_inherit_resolves_to_parent_model_override() {
 
 #[tokio::test]
 async fn effective_parent_model_precedence_override_then_live_then_boot() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool)
         .with_default_model("boot-model")
         .with_default_model_provider(Arc::new(|| Some("live-model".to_string())));
     let mut req = SubagentSpawnRequest {
-        agent_spawn_token: None,
-        stop_hook_scope: Default::default(),
-        agent_spawn_provenance: Default::default(),
-        teammate_color: None,
-        subagent_type: "general-purpose".to_string(),
-        prompt: Utf16JsonProjection::from(""),
-        parent_native_query_depth: None,
-        observer: None,
-        context_paths: vec![],
-        description: None,
-        model: None,
-        model_profile: None,
-        run_in_background: false,
-        name: None,
-        team_name: None,
-        creator_teammate_name: None,
-        creator_team_name: None,
-        creator_agent_id: None,
-        mode: None,
-        isolation: None,
-        cwd: None,
-        worktree: None,
-        fork_context_messages: None,
-        instruction_context: None,
-        fork_parent_system_prompt: None,
-        fork_prompt_policy: None,
-        fork_custom_system_prompt: None,
-        fork_append_system_prompt: None,
-        fork_role_system_prompt: None,
-        schema: None,
-        structured_output_mode: Default::default(),
-        structured_output_parse_retries: 0,
-        effort: None,
-        tool_use_id: None,
-        system_prompt_override: None,
-        system_prompt_addendum: None,
-        additional_disallowed_tools: Vec::new(),
-        depth: 0,
-        origin_session_id: None,
         parent_model_override: Some("override-model".to_string()),
-        parent_model_profile_override: None,
-        forked_skill_name: None,
-        forked_skill_attribution: None,
-        forked_skill_effort: None,
-        forked_skill_identity: None,
-        frozen_command_denies: Vec::new(),
-        resumed_history: None,
-        max_turns_override: None,
-        max_output_tokens_per_turn: None,
-        max_input_bytes_per_turn: None,
-        query_source_label: None,
-        correlation_id: None,
-        model_attempt: None,
-        handback_opt_in: false,
-        parent_permission_mode: None,
-        handback_enabled: None,
-        handback_ends_turn_enabled: None,
-        restored_handback_state: None,
-        restored_handback_history: Vec::new(),
-        restore_handback_start: None,
+        ..minimal_spawn_request("")
     };
     // Override present → override wins.
     assert_eq!(
@@ -4828,14 +4285,7 @@ async fn spawned_subagent_prompt_ends_with_the_append_suffix() {
         }))
         .expect("minimal spawn request");
         spawner
-            .build_subagent_context(
-                &request,
-                SubagentInheritance {
-                    tool_invoker: Arc::new(DummyInvoker),
-                    budget: Arc::new(DummyBudget),
-                },
-                false,
-            )
+            .build_subagent_context(&request, dummy_inherit(), false)
             .await
             .expect("spawn context")
             .0
@@ -5008,8 +4458,7 @@ async fn lookup_definition_resolves_fork_synthetic_agent() {
     // subagent_type "fork" resolves to the synthetic FORK_AGENT, NOT a
     // catalog/general-purpose lookup — even when a catalog agent is named
     // "fork" (the synthetic one wins unconditionally).
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let shadow = AgentDefinition {
         agent_type: "fork".to_string(),
         when_to_use: "user shadow".to_string(),
@@ -5032,8 +4481,7 @@ async fn lookup_definition_resolves_fork_synthetic_agent() {
 
 #[tokio::test]
 async fn lookup_definition_resolves_fusion_panel_over_catalog_shadow() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let shadow = AgentDefinition {
         agent_type: lingxi_core::host::FUSION_PANEL_TYPE.to_string(),
         when_to_use: "user shadow".to_string(),
@@ -5066,8 +4514,7 @@ async fn lookup_definition_resolves_fusion_panel_over_catalog_shadow() {
 /// can never actually be reached through the real dispatch path.
 #[tokio::test]
 async fn lookup_definition_drops_catalog_shadow_named_fusion() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let shadow = AgentDefinition {
         agent_type: "fusion".to_string(),
         when_to_use: "user shadow".to_string(),
@@ -5209,8 +4656,7 @@ async fn explore_definition_narrows_resolved_tools_to_read_only() {
     // End-to-end: resolve the Explore built-in, then resolve_tools over a
     // registry with write tools -> Edit/Write dropped from BOTH the
     // advertised schemas and the allow-list (the Except policy is now LIVE).
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner =
         test_spawner(pool).with_tool_registry(registry_with(&["Read", "Grep", "Edit", "Write"]));
     let def = spawner.resolve_definition("Explore", None).await.unwrap();
@@ -5230,8 +4676,7 @@ async fn explore_definition_narrows_resolved_tools_to_read_only() {
 
 #[tokio::test]
 async fn agent_listing_surfaces_builtins_with_tools_description() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool);
     let entries = spawner.agent_listing().await;
     // Every LISTED built-in, sorted by type: general-purpose,
@@ -5391,8 +4836,7 @@ fn a_catalog_override_of_explore_carries_no_lean_variant() {
 
 #[tokio::test]
 async fn agent_listing_catalog_overrides_builtin() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let custom = AgentDefinition {
         agent_type: "Explore".to_string(),
         when_to_use: "CUSTOM EXPLORE".to_string(),
@@ -5504,8 +4948,7 @@ fn tools_denied_agent_types_use_native_tool_aliases() {
 
 #[tokio::test]
 async fn tools_denied_agent_roster_reads_live_permission_gate_each_call() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let test_definition = AgentDefinition {
         agent_type: "live-deny-test".into(),
         ..agent_def(AgentToolPolicy::Explicit(vec!["Read".into()]))
@@ -5708,72 +5151,13 @@ fn agent_listing_entries_keeps_agents_that_only_contain_fusion() {
 async fn spawn_request_model_override_takes_precedence() {
     // The caller's `model` (AgentTool schema) overrides the definition's
     // model; with a default model wired it resolves to a concrete wire id.
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool).with_default_model("claude-opus-4-7");
     // general-purpose is Inherit; request a haiku override → resolves to the
     // concrete haiku id (different tier from the opus parent).
     let mut req = SubagentSpawnRequest {
-        agent_spawn_token: None,
-        stop_hook_scope: Default::default(),
-        agent_spawn_provenance: Default::default(),
-        teammate_color: None,
-        subagent_type: "general-purpose".to_string(),
-        prompt: "go".into(),
-        parent_native_query_depth: None,
-        observer: None,
-        context_paths: vec![],
-        description: None,
         model: Some("haiku".to_string()),
-        model_profile: None,
-        run_in_background: false,
-        name: None,
-        team_name: None,
-        creator_teammate_name: None,
-        creator_team_name: None,
-        creator_agent_id: None,
-        mode: None,
-        isolation: None,
-        cwd: None,
-        worktree: None,
-        fork_context_messages: None,
-        instruction_context: None,
-        fork_parent_system_prompt: None,
-        fork_prompt_policy: None,
-        fork_custom_system_prompt: None,
-        fork_append_system_prompt: None,
-        fork_role_system_prompt: None,
-        schema: None,
-        structured_output_mode: Default::default(),
-        structured_output_parse_retries: 0,
-        effort: None,
-        tool_use_id: None,
-        system_prompt_override: None,
-        system_prompt_addendum: None,
-        additional_disallowed_tools: Vec::new(),
-        depth: 0,
-        origin_session_id: None,
-        parent_model_override: None,
-        parent_model_profile_override: None,
-        forked_skill_name: None,
-        forked_skill_attribution: None,
-        forked_skill_effort: None,
-        forked_skill_identity: None,
-        frozen_command_denies: Vec::new(),
-        resumed_history: None,
-        max_turns_override: None,
-        max_output_tokens_per_turn: None,
-        max_input_bytes_per_turn: None,
-        query_source_label: None,
-        correlation_id: None,
-        model_attempt: None,
-        handback_opt_in: false,
-        parent_permission_mode: None,
-        handback_enabled: None,
-        handback_ends_turn_enabled: None,
-        restored_handback_state: None,
-        restored_handback_history: Vec::new(),
-        restore_handback_start: None,
+        ..minimal_spawn_request("go")
     };
     // Drive resolve_definition + the override branch directly by replicating
     // the spawn-path logic (spawn() would require a live runner).
@@ -5809,8 +5193,7 @@ async fn spawn_request_model_override_takes_precedence() {
 async fn resolve_required_mcp_servers_builtins_are_empty() {
     // Built-ins declare no required MCP servers → the spawner surfaces an
     // empty list (gate skipped). G3/C2.
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool);
     assert!(spawner
         .resolve_required_mcp_servers("general-purpose")
@@ -5826,8 +5209,7 @@ async fn resolve_required_mcp_servers_builtins_are_empty() {
 #[tokio::test]
 async fn resolve_required_mcp_servers_reads_catalog_definition() {
     // A catalog agent that DECLARES required_mcp_servers surfaces them.
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let custom = AgentDefinition {
         agent_type: "needs-github".to_string(),
         required_mcp_servers: vec!["github".to_string()],
@@ -5845,10 +5227,7 @@ async fn resolve_required_mcp_servers_reads_catalog_definition() {
 
 #[test]
 fn inheritance_carries_invoker_and_budget_arcs() {
-    let inherit = SubagentInheritance {
-        tool_invoker: Arc::new(DummyInvoker),
-        budget: Arc::new(DummyBudget),
-    };
+    let inherit = dummy_inherit();
     // Arc::ptr_eq round-trip — the trait-object Arcs are clonable and
     // equality survives clone (used by the recursion-lock + budget-
     // inheritance tests in lingxi-tools).
@@ -5865,83 +5244,17 @@ fn inheritance_carries_invoker_and_budget_arcs() {
 /// covered by `build_subagent_context_definition_plan_mode_overrides`.)
 #[tokio::test]
 async fn build_subagent_context_ignores_deprecated_mode_param() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // Parent live mode = Default (the common case).
     let spawner = test_spawner(pool).with_permission_mode(PermissionMode::Default);
-    let mk_inherit = || SubagentInheritance {
-        tool_invoker: Arc::new(DummyInvoker),
-        budget: Arc::new(DummyBudget),
-    };
-    let base_req = || SubagentSpawnRequest {
-        agent_spawn_token: None,
-        stop_hook_scope: Default::default(),
-        agent_spawn_provenance: Default::default(),
-        teammate_color: None,
-        subagent_type: "general-purpose".to_string(),
-        prompt: "go".into(),
-        parent_native_query_depth: None,
-        observer: None,
-        context_paths: vec![],
-        description: None,
-        model: None,
-        model_profile: None,
-        run_in_background: false,
-        name: None,
-        team_name: None,
-        creator_teammate_name: None,
-        creator_team_name: None,
-        creator_agent_id: None,
-        mode: None,
-        isolation: None,
-        cwd: None,
-        worktree: None,
-        fork_context_messages: None,
-        instruction_context: None,
-        fork_parent_system_prompt: None,
-        fork_prompt_policy: None,
-        fork_custom_system_prompt: None,
-        fork_append_system_prompt: None,
-        fork_role_system_prompt: None,
-        schema: None,
-        structured_output_mode: Default::default(),
-        structured_output_parse_retries: 0,
-        effort: None,
-        tool_use_id: None,
-        system_prompt_override: None,
-        system_prompt_addendum: None,
-        additional_disallowed_tools: Vec::new(),
-        depth: 0,
-        origin_session_id: None,
-        parent_model_override: None,
-        parent_model_profile_override: None,
-        forked_skill_name: None,
-        forked_skill_attribution: None,
-        forked_skill_effort: None,
-        forked_skill_identity: None,
-        frozen_command_denies: Vec::new(),
-        resumed_history: None,
-        max_turns_override: None,
-        max_output_tokens_per_turn: None,
-        max_input_bytes_per_turn: None,
-        query_source_label: None,
-        correlation_id: None,
-        model_attempt: None,
-        handback_opt_in: false,
-        parent_permission_mode: None,
-        handback_enabled: None,
-        handback_ends_turn_enabled: None,
-        restored_handback_state: None,
-        restored_handback_history: Vec::new(),
-        restore_handback_start: None,
-    };
+    let base_req = || minimal_spawn_request("go");
 
     // An explicit mode:"plan" call param is IGNORED — a Bubble-default agent
     // under a Default parent inherits the live mode (no override applied).
     let mut plan_req = base_req();
     plan_req.mode = Some("plan".to_string());
     let plan_ctx = spawner
-        .build_subagent_context(&plan_req, mk_inherit(), false)
+        .build_subagent_context(&plan_req, dummy_inherit(), false)
         .await
         .expect("plan-mode context should build")
         .0;
@@ -5953,7 +5266,7 @@ async fn build_subagent_context_ignores_deprecated_mode_param() {
     // No spawn mode + a Bubble-default definition ⇒ no override (inherit the
     // live/boot gate mode).
     let none_ctx = spawner
-        .build_subagent_context(&base_req(), mk_inherit(), false)
+        .build_subagent_context(&base_req(), dummy_inherit(), false)
         .await
         .expect("default context should build")
         .0;
@@ -5966,7 +5279,7 @@ async fn build_subagent_context_ignores_deprecated_mode_param() {
     let mut escalate_req = base_req();
     escalate_req.mode = Some("bypassPermissions".to_string());
     let escalate_ctx = spawner
-        .build_subagent_context(&escalate_req, mk_inherit(), false)
+        .build_subagent_context(&escalate_req, dummy_inherit(), false)
         .await
         .expect("escalating context should still build")
         .0;
@@ -5980,7 +5293,7 @@ async fn build_subagent_context_ignores_deprecated_mode_param() {
     fork_req.mode = Some("plan".to_string());
     fork_req.fork_parent_system_prompt = Some("parent prompt".to_string().into());
     let fork_ctx = spawner
-        .build_subagent_context(&fork_req, mk_inherit(), false)
+        .build_subagent_context(&fork_req, dummy_inherit(), false)
         .await
         .expect("fork context should build")
         .0;
@@ -5992,10 +5305,7 @@ async fn build_subagent_context_ignores_deprecated_mode_param() {
 
 #[tokio::test]
 async fn build_subagent_context_trusted_parent_mode_replaces_root_dispatch_mode() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let spawner = test_spawner(pool)
         .with_permission_mode(PermissionMode::Default)
         .with_tool_registry(registry_with(&["Read", "Grep", "Write", "Edit", "Bash"]));
@@ -6038,10 +5348,7 @@ async fn build_subagent_context_trusted_parent_mode_replaces_root_dispatch_mode(
 
 #[tokio::test]
 async fn build_subagent_context_trusted_auto_parent_suppresses_definition_plan_narrowing() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let plan_definition = AgentDefinition {
         agent_type: "general-purpose".into(),
         ..agent_def_plan(AgentToolPolicy::All {
@@ -6076,10 +5383,7 @@ async fn build_subagent_context_trusted_auto_parent_suppresses_definition_plan_n
 
 #[tokio::test]
 async fn build_subagent_context_fork_preserves_trusted_parent_mode_and_exact_tool_pool() {
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let spawner = test_spawner(pool)
         .with_default_model("claude-sonnet-5")
         .with_permission_mode(PermissionMode::Default)
@@ -6131,8 +5435,7 @@ async fn build_subagent_context_fork_preserves_trusted_parent_mode_and_exact_too
 /// remaining override source.
 #[tokio::test]
 async fn build_subagent_context_definition_plan_mode_overrides() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // Register a general-purpose agent whose FRONTMATTER selects Plan mode.
     let plan_def = AgentDefinition {
         agent_type: "general-purpose".to_string(),
@@ -6142,73 +5445,9 @@ async fn build_subagent_context_definition_plan_mode_overrides() {
     let spawner = test_spawner(pool)
         .with_permission_mode(PermissionMode::Default)
         .with_agent_catalog(catalog);
-    let inherit = SubagentInheritance {
-        tool_invoker: Arc::new(DummyInvoker),
-        budget: Arc::new(DummyBudget),
-    };
+    let inherit = dummy_inherit();
     // No `mode` call param — the override must come purely from frontmatter.
-    let req = SubagentSpawnRequest {
-        agent_spawn_token: None,
-        stop_hook_scope: Default::default(),
-        agent_spawn_provenance: Default::default(),
-        teammate_color: None,
-        subagent_type: "general-purpose".to_string(),
-        prompt: "go".into(),
-        parent_native_query_depth: None,
-        observer: None,
-        context_paths: vec![],
-        description: None,
-        model: None,
-        model_profile: None,
-        run_in_background: false,
-        name: None,
-        team_name: None,
-        creator_teammate_name: None,
-        creator_team_name: None,
-        creator_agent_id: None,
-        mode: None,
-        isolation: None,
-        cwd: None,
-        worktree: None,
-        fork_context_messages: None,
-        instruction_context: None,
-        fork_parent_system_prompt: None,
-        fork_prompt_policy: None,
-        fork_custom_system_prompt: None,
-        fork_append_system_prompt: None,
-        fork_role_system_prompt: None,
-        schema: None,
-        structured_output_mode: Default::default(),
-        structured_output_parse_retries: 0,
-        effort: None,
-        tool_use_id: None,
-        system_prompt_override: None,
-        system_prompt_addendum: None,
-        additional_disallowed_tools: Vec::new(),
-        depth: 0,
-        origin_session_id: None,
-        parent_model_override: None,
-        parent_model_profile_override: None,
-        forked_skill_name: None,
-        forked_skill_attribution: None,
-        forked_skill_effort: None,
-        forked_skill_identity: None,
-        frozen_command_denies: Vec::new(),
-        resumed_history: None,
-        max_turns_override: None,
-        max_output_tokens_per_turn: None,
-        max_input_bytes_per_turn: None,
-        query_source_label: None,
-        correlation_id: None,
-        model_attempt: None,
-        handback_opt_in: false,
-        parent_permission_mode: None,
-        handback_enabled: None,
-        handback_ends_turn_enabled: None,
-        restored_handback_state: None,
-        restored_handback_history: Vec::new(),
-        restore_handback_start: None,
-    };
+    let req = minimal_spawn_request("go");
     let ctx = spawner
         .build_subagent_context(&req, inherit, false)
         .await
@@ -6228,8 +5467,7 @@ async fn build_subagent_context_definition_plan_mode_overrides() {
 /// this was reachable via a `mode:"plan"` spawn param, which is now inert.)
 #[tokio::test]
 async fn build_subagent_context_plan_mode_narrows_advertised_schemas() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // Frontmatter Plan on a general-purpose agent (Except(vec![]) = all tools).
     let plan_def = AgentDefinition {
         agent_type: "general-purpose".to_string(),
@@ -6240,72 +5478,11 @@ async fn build_subagent_context_plan_mode_narrows_advertised_schemas() {
         .with_permission_mode(PermissionMode::Default)
         .with_tool_registry(registry_with(&["Read", "Bash", "Grep"]))
         .with_agent_catalog(catalog);
-    let inherit = SubagentInheritance {
-        tool_invoker: Arc::new(DummyInvoker),
-        budget: Arc::new(DummyBudget),
-    };
+    let inherit = dummy_inherit();
     let req = SubagentSpawnRequest {
-        agent_spawn_token: None,
-        stop_hook_scope: Default::default(),
-        agent_spawn_provenance: Default::default(),
-        teammate_color: None,
-        subagent_type: "general-purpose".to_string(),
-        prompt: "go".into(),
-        parent_native_query_depth: None,
-        observer: None,
-        context_paths: vec![],
-        description: None,
-        model: None,
-        model_profile: None,
-        run_in_background: false,
-        name: None,
-        team_name: None,
-        creator_teammate_name: None,
-        creator_team_name: None,
-        creator_agent_id: None,
         // Deprecated call param — ignored; Plan comes from frontmatter above.
         mode: None,
-        isolation: None,
-        cwd: None,
-        worktree: None,
-        fork_context_messages: None,
-        instruction_context: None,
-        fork_parent_system_prompt: None,
-        fork_prompt_policy: None,
-        fork_custom_system_prompt: None,
-        fork_append_system_prompt: None,
-        fork_role_system_prompt: None,
-        schema: None,
-        structured_output_mode: Default::default(),
-        structured_output_parse_retries: 0,
-        effort: None,
-        tool_use_id: None,
-        system_prompt_override: None,
-        system_prompt_addendum: None,
-        additional_disallowed_tools: Vec::new(),
-        depth: 0,
-        origin_session_id: None,
-        parent_model_override: None,
-        parent_model_profile_override: None,
-        forked_skill_name: None,
-        forked_skill_attribution: None,
-        forked_skill_effort: None,
-        forked_skill_identity: None,
-        frozen_command_denies: Vec::new(),
-        resumed_history: None,
-        max_turns_override: None,
-        max_output_tokens_per_turn: None,
-        max_input_bytes_per_turn: None,
-        query_source_label: None,
-        correlation_id: None,
-        model_attempt: None,
-        handback_opt_in: false,
-        parent_permission_mode: None,
-        handback_enabled: None,
-        handback_ends_turn_enabled: None,
-        restored_handback_state: None,
-        restored_handback_history: Vec::new(),
-        restore_handback_start: None,
+        ..minimal_spawn_request("go")
     };
 
     let ctx = spawner
@@ -6330,78 +5507,15 @@ async fn build_subagent_context_plan_mode_narrows_advertised_schemas() {
 /// `persistent=false` (the one-shot `spawn` path) keeps both `false`.
 #[tokio::test]
 async fn build_subagent_context_threads_persistent_flag() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool);
     let req = SubagentSpawnRequest {
-        agent_spawn_token: None,
-        stop_hook_scope: Default::default(),
-        agent_spawn_provenance: Default::default(),
-        teammate_color: None,
-        subagent_type: "general-purpose".to_string(),
-        prompt: "go".into(),
-        parent_native_query_depth: None,
-        observer: None,
-        context_paths: vec![],
-        description: None,
-        model: None,
-        model_profile: None,
         run_in_background: true,
-        name: None,
-        team_name: None,
-        creator_teammate_name: None,
-        creator_team_name: None,
-        creator_agent_id: None,
-        mode: None,
-        isolation: None,
-        cwd: None,
-        worktree: None,
-        fork_context_messages: None,
-        instruction_context: None,
-        fork_parent_system_prompt: None,
-        fork_prompt_policy: None,
-        fork_custom_system_prompt: None,
-        fork_append_system_prompt: None,
-        fork_role_system_prompt: None,
-        schema: None,
-        structured_output_mode: Default::default(),
-        structured_output_parse_retries: 0,
-        effort: None,
-        tool_use_id: None,
-        system_prompt_override: None,
-        system_prompt_addendum: None,
-        additional_disallowed_tools: Vec::new(),
-        depth: 0,
-        origin_session_id: None,
-        parent_model_override: None,
-        parent_model_profile_override: None,
-        forked_skill_name: None,
-        forked_skill_attribution: None,
-        forked_skill_effort: None,
-        forked_skill_identity: None,
-        frozen_command_denies: Vec::new(),
-        resumed_history: None,
-        max_turns_override: None,
-        max_output_tokens_per_turn: None,
-        max_input_bytes_per_turn: None,
-        query_source_label: None,
-        correlation_id: None,
-        model_attempt: None,
-        handback_opt_in: false,
-        parent_permission_mode: None,
-        handback_enabled: None,
-        handback_ends_turn_enabled: None,
-        restored_handback_state: None,
-        restored_handback_history: Vec::new(),
-        restore_handback_start: None,
-    };
-    let mk_inherit = || SubagentInheritance {
-        tool_invoker: Arc::new(DummyInvoker),
-        budget: Arc::new(DummyBudget),
+        ..minimal_spawn_request("go")
     };
 
     let persistent = spawner
-        .build_subagent_context(&req, mk_inherit(), true)
+        .build_subagent_context(&req, dummy_inherit(), true)
         .await
         .expect("persistent context should build")
         .0;
@@ -6415,7 +5529,7 @@ async fn build_subagent_context_threads_persistent_flag() {
     );
 
     let one_shot = spawner
-        .build_subagent_context(&req, mk_inherit(), false)
+        .build_subagent_context(&req, dummy_inherit(), false)
         .await
         .expect("one-shot context should build")
         .0;
@@ -6441,14 +5555,7 @@ async fn build_subagent_context_copies_structured_output_parse_retries() {
         ..Default::default()
     };
     let context = spawner
-        .build_subagent_context(
-            &request,
-            SubagentInheritance {
-                tool_invoker: Arc::new(DummyInvoker),
-                budget: Arc::new(DummyBudget),
-            },
-            false,
-        )
+        .build_subagent_context(&request, dummy_inherit(), false)
         .await
         .unwrap()
         .0;
@@ -6462,78 +5569,16 @@ async fn build_subagent_context_copies_structured_output_parse_retries() {
 /// `fusion-panel` can never be matched back to a run or panel index.
 #[tokio::test]
 async fn build_subagent_context_copies_correlation_id() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool);
     let req = SubagentSpawnRequest {
-        agent_spawn_token: None,
-        stop_hook_scope: Default::default(),
-        agent_spawn_provenance: Default::default(),
-        teammate_color: None,
-        subagent_type: "general-purpose".to_string(),
-        prompt: "go".into(),
-        parent_native_query_depth: None,
-        observer: None,
-        context_paths: vec![],
-        description: None,
-        model: None,
-        model_profile: None,
         run_in_background: true,
-        name: None,
-        team_name: None,
-        creator_teammate_name: None,
-        creator_team_name: None,
-        creator_agent_id: None,
-        mode: None,
-        isolation: None,
-        cwd: None,
-        worktree: None,
-        fork_context_messages: None,
-        instruction_context: None,
-        fork_parent_system_prompt: None,
-        fork_prompt_policy: None,
-        fork_custom_system_prompt: None,
-        fork_append_system_prompt: None,
-        fork_role_system_prompt: None,
-        schema: None,
-        structured_output_mode: Default::default(),
-        structured_output_parse_retries: 0,
-        effort: None,
-        tool_use_id: None,
-        system_prompt_override: None,
-        system_prompt_addendum: None,
-        additional_disallowed_tools: Vec::new(),
-        depth: 0,
-        origin_session_id: None,
-        parent_model_override: None,
-        parent_model_profile_override: None,
-        forked_skill_name: None,
-        forked_skill_attribution: None,
-        forked_skill_effort: None,
-        forked_skill_identity: None,
-        frozen_command_denies: Vec::new(),
-        resumed_history: None,
-        max_turns_override: None,
-        max_output_tokens_per_turn: None,
-        max_input_bytes_per_turn: None,
-        query_source_label: None,
         correlation_id: Some("fu_abc123:p0".into()),
-        model_attempt: None,
-        handback_opt_in: false,
-        parent_permission_mode: None,
-        handback_enabled: None,
-        handback_ends_turn_enabled: None,
-        restored_handback_state: None,
-        restored_handback_history: Vec::new(),
-        restore_handback_start: None,
-    };
-    let mk_inherit = || SubagentInheritance {
-        tool_invoker: Arc::new(DummyInvoker),
-        budget: Arc::new(DummyBudget),
+        ..minimal_spawn_request("go")
     };
 
     let ctx = spawner
-        .build_subagent_context(&req, mk_inherit(), false)
+        .build_subagent_context(&req, dummy_inherit(), false)
         .await
         .expect("context should build")
         .0;
@@ -6737,8 +5782,7 @@ async fn session_retarget_pins_real_child_transcripts_and_allocation_ownership()
 
 #[tokio::test]
 async fn workflow_transcript_override_stays_pinned_across_session_retarget() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let active_dir = Arc::new(Mutex::new(std::path::PathBuf::from(
         "/sessions/a/subagents",
     )));
@@ -6789,71 +5833,10 @@ async fn spawn_persistent_cancellation_cleans_up_runner_started_during_allocate(
     let spawner = Arc::new(test_spawner(pool.clone()));
 
     let req = SubagentSpawnRequest {
-        agent_spawn_token: None,
-        stop_hook_scope: Default::default(),
-        agent_spawn_provenance: Default::default(),
-        teammate_color: None,
-        subagent_type: "general-purpose".to_string(),
-        prompt: "go".into(),
-        parent_native_query_depth: None,
-        observer: None,
-        context_paths: vec![],
-        description: None,
-        model: None,
-        model_profile: None,
         run_in_background: true,
-        name: None,
-        team_name: None,
-        creator_teammate_name: None,
-        creator_team_name: None,
-        creator_agent_id: None,
-        mode: None,
-        isolation: None,
-        cwd: None,
-        worktree: None,
-        fork_context_messages: None,
-        instruction_context: None,
-        fork_parent_system_prompt: None,
-        fork_prompt_policy: None,
-        fork_custom_system_prompt: None,
-        fork_append_system_prompt: None,
-        fork_role_system_prompt: None,
-        schema: None,
-        structured_output_mode: Default::default(),
-        structured_output_parse_retries: 0,
-        effort: None,
-        tool_use_id: None,
-        system_prompt_override: None,
-        system_prompt_addendum: None,
-        additional_disallowed_tools: Vec::new(),
-        depth: 0,
-        origin_session_id: None,
-        parent_model_override: None,
-        parent_model_profile_override: None,
-        forked_skill_name: None,
-        forked_skill_attribution: None,
-        forked_skill_effort: None,
-        forked_skill_identity: None,
-        frozen_command_denies: Vec::new(),
-        resumed_history: None,
-        max_turns_override: None,
-        max_output_tokens_per_turn: None,
-        max_input_bytes_per_turn: None,
-        query_source_label: None,
-        correlation_id: None,
-        model_attempt: None,
-        handback_opt_in: false,
-        parent_permission_mode: None,
-        handback_enabled: None,
-        handback_ends_turn_enabled: None,
-        restored_handback_state: None,
-        restored_handback_history: Vec::new(),
-        restore_handback_start: None,
+        ..minimal_spawn_request("go")
     };
-    let inherit = SubagentInheritance {
-        tool_invoker: Arc::new(DummyInvoker),
-        budget: Arc::new(DummyBudget),
-    };
+    let inherit = dummy_inherit();
 
     let spawner_for_task = spawner.clone();
     let launch = tokio::spawn(async move { spawner_for_task.spawn_persistent(req, inherit).await });
@@ -6924,21 +5907,11 @@ async fn build_subagent_context_announces_env_in_messages_nonfork_only() {
             true
         }
 
-        async fn stream(
-            &self,
-            request: crate::api::SubagentApiRequest,
-        ) -> Result<
-            futures::stream::BoxStream<
-                'static,
-                Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-            >,
-            llm_runtime::LlmError,
-        > {
+        async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
             PendingModel.stream(request).await
         }
     }
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     // A renderer that echoes the resolved model id into a sentinel block.
     let spawner = test_spawner(pool)
         // Opus 5 accepts Native mid-conversation system context; Opus 4.8
@@ -6957,75 +5930,10 @@ async fn build_subagent_context_announces_env_in_messages_nonfork_only() {
                 }
             },
         ));
-    let mk_inherit = || SubagentInheritance {
-        tool_invoker: Arc::new(DummyInvoker),
-        budget: Arc::new(DummyBudget),
-    };
-    let mut req = SubagentSpawnRequest {
-        agent_spawn_token: None,
-        stop_hook_scope: Default::default(),
-        agent_spawn_provenance: Default::default(),
-        teammate_color: None,
-        subagent_type: "general-purpose".to_string(),
-        prompt: "go".into(),
-        parent_native_query_depth: None,
-        observer: None,
-        context_paths: vec![],
-        description: None,
-        model: None,
-        model_profile: None,
-        run_in_background: false,
-        name: None,
-        team_name: None,
-        creator_teammate_name: None,
-        creator_team_name: None,
-        creator_agent_id: None,
-        mode: None,
-        isolation: None,
-        cwd: None,
-        worktree: None,
-        fork_context_messages: None,
-        instruction_context: None,
-        fork_parent_system_prompt: None,
-        fork_prompt_policy: None,
-        fork_custom_system_prompt: None,
-        fork_append_system_prompt: None,
-        fork_role_system_prompt: None,
-        schema: None,
-        structured_output_mode: Default::default(),
-        structured_output_parse_retries: 0,
-        effort: None,
-        tool_use_id: None,
-        system_prompt_override: None,
-        system_prompt_addendum: None,
-        additional_disallowed_tools: Vec::new(),
-        depth: 0,
-        origin_session_id: None,
-        parent_model_override: None,
-        parent_model_profile_override: None,
-        forked_skill_name: None,
-        forked_skill_attribution: None,
-        forked_skill_effort: None,
-        forked_skill_identity: None,
-        frozen_command_denies: Vec::new(),
-        resumed_history: None,
-        max_turns_override: None,
-        max_output_tokens_per_turn: None,
-        max_input_bytes_per_turn: None,
-        query_source_label: None,
-        correlation_id: None,
-        model_attempt: None,
-        handback_opt_in: false,
-        parent_permission_mode: None,
-        handback_enabled: None,
-        handback_ends_turn_enabled: None,
-        restored_handback_state: None,
-        restored_handback_history: Vec::new(),
-        restore_handback_start: None,
-    };
+    let mut req = minimal_spawn_request("go");
 
     let ctx = spawner
-        .build_subagent_context(&req, mk_inherit(), false)
+        .build_subagent_context(&req, dummy_inherit(), false)
         .await
         .expect("context should build")
         .0;
@@ -7055,7 +5963,7 @@ async fn build_subagent_context_announces_env_in_messages_nonfork_only() {
     let mut wt_req = req.clone();
     wt_req.cwd = Some("/repo/.lingxi/worktrees/agent-x".to_string());
     let wt_ctx = spawner
-        .build_subagent_context(&wt_req, mk_inherit(), false)
+        .build_subagent_context(&wt_req, dummy_inherit(), false)
         .await
         .expect("worktree cwd context should build")
         .0;
@@ -7083,7 +5991,7 @@ async fn build_subagent_context_announces_env_in_messages_nonfork_only() {
     req.fork_parent_system_prompt = Some("PARENT VERBATIM".to_string().into());
     req.fork_prompt_policy = ctx.prompt_policy.as_ref().map(|policy| policy.metadata());
     let fork_ctx = spawner
-        .build_subagent_context(&req, mk_inherit(), false)
+        .build_subagent_context(&req, dummy_inherit(), false)
         .await
         .expect("fork context should build")
         .0;
@@ -7124,24 +6032,12 @@ async fn child_prompt_policy_uses_its_actual_route_and_trusted_owner_mode() {
                 profile,
             ))
         }
-        async fn stream(
-            &self,
-            request: crate::api::SubagentApiRequest,
-        ) -> Result<
-            futures::stream::BoxStream<
-                'static,
-                Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-            >,
-            llm_runtime::LlmError,
-        > {
+        async fn stream(&self, request: crate::api::SubagentApiRequest) -> TestStreamResult {
             PendingModel.stream(request).await
         }
     }
     for mode in [ConversationMode::Chat, ConversationMode::Code] {
-        let pool = Arc::new(StateMachinePool::new(
-            Arc::new(MockRuntimeSpawner::default()),
-            4,
-        ));
+        let pool = test_pool();
         let spawner = test_spawner(pool)
             .with_default_model("shared-model")
             .with_api_client(Arc::new(ChildRoutePolicyApi))
@@ -7212,71 +6108,13 @@ async fn build_subagent_context_preserves_spawn_name_and_team() {
     let pool = Arc::new(StateMachinePool::new(runtime, 1));
     let spawner = test_spawner(pool);
     let request = SubagentSpawnRequest {
-        agent_spawn_token: None,
-        stop_hook_scope: Default::default(),
-        agent_spawn_provenance: Default::default(),
-        teammate_color: None,
-        subagent_type: "general-purpose".to_string(),
-        prompt: "go".into(),
-        parent_native_query_depth: None,
-        observer: None,
-        context_paths: vec![],
-        description: None,
-        model: None,
-        model_profile: None,
         run_in_background: true,
         name: Some("researcher".to_string()),
         team_name: Some("alpha".to_string()),
-        creator_teammate_name: None,
-        creator_team_name: None,
-        creator_agent_id: None,
-        mode: None,
-        isolation: None,
-        cwd: None,
-        worktree: None,
-        fork_context_messages: None,
-        instruction_context: None,
-        fork_parent_system_prompt: None,
-        fork_prompt_policy: None,
-        fork_custom_system_prompt: None,
-        fork_append_system_prompt: None,
-        fork_role_system_prompt: None,
-        schema: None,
-        structured_output_mode: Default::default(),
-        structured_output_parse_retries: 0,
-        effort: None,
-        tool_use_id: None,
-        system_prompt_override: None,
-        system_prompt_addendum: None,
-        additional_disallowed_tools: Vec::new(),
         depth: 1,
-        origin_session_id: None,
-        parent_model_override: None,
-        parent_model_profile_override: None,
-        forked_skill_name: None,
-        forked_skill_attribution: None,
-        forked_skill_effort: None,
-        forked_skill_identity: None,
-        frozen_command_denies: Vec::new(),
-        resumed_history: None,
-        max_turns_override: None,
-        max_output_tokens_per_turn: None,
-        max_input_bytes_per_turn: None,
-        query_source_label: None,
-        correlation_id: None,
-        model_attempt: None,
-        handback_opt_in: false,
-        parent_permission_mode: None,
-        handback_enabled: None,
-        handback_ends_turn_enabled: None,
-        restored_handback_state: None,
-        restored_handback_history: Vec::new(),
-        restore_handback_start: None,
+        ..minimal_spawn_request("go")
     };
-    let inherit = SubagentInheritance {
-        tool_invoker: Arc::new(DummyInvoker),
-        budget: Arc::new(DummyBudget),
-    };
+    let inherit = dummy_inherit();
 
     let ctx = spawner
         .build_subagent_context(&request, inherit, true)
@@ -7509,8 +6347,7 @@ fn short_input_hint_truncates_long_first_string() {
 
 #[tokio::test]
 async fn resolve_selection_builtin_is_built_in_and_source() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool);
     let meta = spawner.resolve_selection("Explore", None, None).await;
     assert_eq!(meta.agent_type, "Explore");
@@ -7520,8 +6357,7 @@ async fn resolve_selection_builtin_is_built_in_and_source() {
 
 #[tokio::test]
 async fn resolve_selection_uses_explicit_profile_for_model_aliases() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = multi_profile_spawner(pool, "parent-a", "a");
     let concrete = spawner
         .resolve_selection("general-purpose", Some("gpt-model"), Some("openai"))
@@ -7539,8 +6375,7 @@ async fn resolve_selection_uses_explicit_profile_for_model_aliases() {
 
 #[tokio::test]
 async fn resolve_selection_catalog_project_source_mapped() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let mut def = agent_def(AgentToolPolicy::All {
         use_exact_tools: false,
     });
@@ -7559,8 +6394,7 @@ async fn resolve_selection_catalog_project_source_mapped() {
 async fn resolve_selection_surfaces_only_valid_observer_specs() {
     let _guard = crate::observer::observer_env_lock().lock().unwrap();
     std::env::set_var("LINGXI_CODE_EXPERIMENTAL_OBSERVER_AGENTS", "1");
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
 
     let mut reviewer = agent_def(AgentToolPolicy::All {
         use_exact_tools: false,
@@ -7665,10 +6499,7 @@ async fn real_spawn_paths_feed_observer_sidecars_without_changing_child_result()
     }
     let _guard = crate::observer::observer_env_lock().lock().unwrap();
     std::env::set_var("LINGXI_CODE_EXPERIMENTAL_OBSERVER_AGENTS", "1");
-    let pool = Arc::new(StateMachinePool::new(
-        Arc::new(MockRuntimeSpawner::default()),
-        4,
-    ));
+    let pool = test_pool();
     let mut reviewer = agent_def(AgentToolPolicy::All {
         use_exact_tools: false,
     });
@@ -7804,8 +6635,7 @@ async fn resolve_selection_strips_observer_when_experimental_gate_is_off() {
     std::env::remove_var("LINGXI_DISABLE_BACKGROUND_TASKS");
     std::env::remove_var("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS");
 
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
 
     let mut reviewer = agent_def(AgentToolPolicy::All {
         use_exact_tools: false,
@@ -7917,8 +6747,7 @@ async fn remote_agent_unavailable_rejects_direct_persistent_and_restored_spawns(
 
 #[tokio::test]
 async fn resolve_selection_surfaces_definition_isolation() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let mut def = agent_def(AgentToolPolicy::All {
         use_exact_tools: false,
     });
@@ -7938,8 +6767,7 @@ async fn resolve_selection_surfaces_definition_isolation() {
 
 #[tokio::test]
 async fn register_name_resolve_round_trip() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool);
     let id = AgentId::new();
     assert_eq!(spawner.resolve_name("worker-x").await, None);
@@ -7951,72 +6779,13 @@ async fn register_name_resolve_round_trip() {
 
 #[tokio::test]
 async fn spawn_async_default_returns_internal_error() {
-    let runtime = Arc::new(MockRuntimeSpawner::default());
-    let pool = Arc::new(StateMachinePool::new(runtime, 4));
+    let pool = test_pool();
     let spawner = test_spawner(pool);
     let invoker: Arc<dyn ToolInvoker> = Arc::new(DummyInvoker);
     let budget: Arc<dyn BudgetEnforcerHandle> = Arc::new(DummyBudget);
     let req = SubagentSpawnRequest {
-        agent_spawn_token: None,
-        stop_hook_scope: Default::default(),
-        agent_spawn_provenance: Default::default(),
-        teammate_color: None,
-        subagent_type: "general-purpose".into(),
-        prompt: "go".into(),
-        parent_native_query_depth: None,
-        observer: None,
-        context_paths: vec![],
-        description: None,
-        model: None,
-        model_profile: None,
         run_in_background: true,
-        name: None,
-        team_name: None,
-        creator_teammate_name: None,
-        creator_team_name: None,
-        creator_agent_id: None,
-        mode: None,
-        isolation: None,
-        cwd: None,
-        worktree: None,
-        fork_context_messages: None,
-        instruction_context: None,
-        fork_parent_system_prompt: None,
-        fork_prompt_policy: None,
-        fork_custom_system_prompt: None,
-        fork_append_system_prompt: None,
-        fork_role_system_prompt: None,
-        schema: None,
-        structured_output_mode: Default::default(),
-        structured_output_parse_retries: 0,
-        effort: None,
-        tool_use_id: None,
-        system_prompt_override: None,
-        system_prompt_addendum: None,
-        additional_disallowed_tools: Vec::new(),
-        depth: 0,
-        origin_session_id: None,
-        parent_model_override: None,
-        parent_model_profile_override: None,
-        forked_skill_name: None,
-        forked_skill_attribution: None,
-        forked_skill_effort: None,
-        forked_skill_identity: None,
-        frozen_command_denies: Vec::new(),
-        resumed_history: None,
-        max_turns_override: None,
-        max_output_tokens_per_turn: None,
-        max_input_bytes_per_turn: None,
-        query_source_label: None,
-        correlation_id: None,
-        model_attempt: None,
-        handback_opt_in: false,
-        parent_permission_mode: None,
-        handback_enabled: None,
-        handback_ends_turn_enabled: None,
-        restored_handback_state: None,
-        restored_handback_history: Vec::new(),
-        restore_handback_start: None,
+        ..minimal_spawn_request("go")
     };
     let err = spawner
         .spawn_async(
@@ -8083,16 +6852,7 @@ impl lingxi_core::host::subagent_spawn::SubagentStopHookFirer for CapturedStopOw
 struct TerminalFailureApi;
 #[async_trait]
 impl crate::api::SubagentApiClient for TerminalFailureApi {
-    async fn stream(
-        &self,
-        _: crate::api::SubagentApiRequest,
-    ) -> Result<
-        futures::stream::BoxStream<
-            'static,
-            Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-        >,
-        llm_runtime::LlmError,
-    > {
+    async fn stream(&self, _: crate::api::SubagentApiRequest) -> TestStreamResult {
         Err(llm_runtime::LlmError::InvalidRequest {
             message: "terminal child provider failure".into(),
         })
@@ -8144,7 +6904,7 @@ async fn persistent_forwarder_owns_completed_failed_and_resumed_turns_but_never_
                 calls: AtomicUsize::new(0),
             }),
             "failed" => Arc::new(TerminalFailureApi),
-            _ => Arc::new(HangingApi),
+            _ => Arc::new(PendingModel),
         };
         let dir = tempfile::tempdir().unwrap();
         let spawner = test_spawner(Arc::new(StateMachinePool::new(

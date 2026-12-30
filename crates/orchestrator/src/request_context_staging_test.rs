@@ -352,61 +352,16 @@ impl Tool for SkillListingGateTool {
         self.name
     }
 
-    fn input_schema(&self) -> &Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<Utf16JsonProjection> =
-            once_cell::sync::Lazy::new(|| {
-                tool_api::tool_trait::generated_builtin_result(
-                    &serde_json::json!({ "type": "object", "properties": {} }),
-                )
-            });
-        &SCHEMA
-    }
+    crate::test_tool::schema!({"type": "object", "properties": {}});
 
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-
-    fn is_concurrency_safe(&self, _input: &Utf16JsonProjection) -> bool {
-        true
-    }
-
-    fn is_read_only(&self, _input: &Utf16JsonProjection) -> bool {
-        true
-    }
-
-    async fn validate_input(
-        &self,
-        _input: &Utf16JsonProjection,
-        _ctx: &ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
+    crate::test_tool::metadata!(max_chars = 1024, concurrent = true, read_only = true);
 
     async fn check_permissions(
         &self,
         _input: &Utf16JsonProjection,
         _ctx: &ToolUseContext,
     ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other {
-                reason: "test fixture".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: permission::result::PermissionMetadata::default(),
-        }
+        crate::test_tool::allow("test fixture")
     }
 
     async fn description(
@@ -987,14 +942,11 @@ fn ordinary_regular_prompt_persists_common_ingress_without_fallback_context() {
             ..Default::default()
         };
         config.query_source = "test".into();
-        let orch = ConversationOrchestrator::new(
+        let orch = crate::test_session::new(
             config,
             Arc::new(MockApiClient::new(vec![response])),
             Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             cwd,
         )
         .with_jsonl_writer(Arc::new(JsonlWriter::new(
@@ -1930,14 +1882,11 @@ fn prompt_ingress_mods_screen_request_copies_and_re_resolve_after_cold_resume() 
         };
         let api = Arc::new(MockApiClient::new(vec![response(), response()]));
         let writer = Arc::new(JsonlWriter::new(transcript.clone(), filesystem.clone()));
-        let orch = ConversationOrchestrator::new(
+        let orch = crate::test_session::new(
             config.clone(),
             api.clone(),
             Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             cwd.clone(),
         )
         .with_session_id(session_id)

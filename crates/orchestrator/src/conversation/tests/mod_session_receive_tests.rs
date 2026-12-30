@@ -41,17 +41,8 @@ async fn uds_receive_gate_queues_rewrite_once_and_skips_consumed_delivery() {
 
     let mut registry = hooks::HookRegistry::new();
     registry.set_mod_host(host);
-    let orch = ConversationOrchestrator::new(
-        crate::OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(tool_api::registry::ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        dir.path().to_path_buf(),
-    )
-    .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
+    let orch = crate::test_session::empty(dir.path().to_path_buf())
+        .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
     let session_id = lingxi_core::host::OrchestratorHandle::current_session_id(&orch)
         .await
         .as_uuid()
@@ -226,48 +217,39 @@ async fn mid_turn_peer_arrivals_are_screened_before_joining_with_human_input() {
     .unwrap();
     let mut registry = hooks::HookRegistry::new();
     registry.set_mod_host(host);
-    let orch = ConversationOrchestrator::new(
-        crate::OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(tool_api::registry::ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        dir.path().to_path_buf(),
-    )
-    .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)))
-    .with_mid_turn_input(Arc::new(ReceivedMidTurnBatch(std::sync::Mutex::new(Some(
-        vec![
-            MidTurnInput {
-                text: source_text("hello"),
-                images: Vec::new(),
-                origin_kind: Some("peer"),
-                projected_content: None,
-                source_message_uuid: None,
-                queue_delivery: None,
-                pending_prompt_identity: None,
-            },
-            MidTurnInput {
-                text: source_text("muted"),
-                images: Vec::new(),
-                origin_kind: Some("peer"),
-                projected_content: None,
-                source_message_uuid: None,
-                queue_delivery: None,
-                pending_prompt_identity: None,
-            },
-            MidTurnInput {
-                text: source_text("human"),
-                images: Vec::new(),
-                origin_kind: None,
-                projected_content: None,
-                source_message_uuid: None,
-                queue_delivery: None,
-                pending_prompt_identity: None,
-            },
-        ],
-    )))));
+    let orch = crate::test_session::empty(dir.path().to_path_buf())
+        .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)))
+        .with_mid_turn_input(Arc::new(ReceivedMidTurnBatch(std::sync::Mutex::new(Some(
+            vec![
+                MidTurnInput {
+                    text: source_text("hello"),
+                    images: Vec::new(),
+                    origin_kind: Some("peer"),
+                    projected_content: None,
+                    source_message_uuid: None,
+                    queue_delivery: None,
+                    pending_prompt_identity: None,
+                },
+                MidTurnInput {
+                    text: source_text("muted"),
+                    images: Vec::new(),
+                    origin_kind: Some("peer"),
+                    projected_content: None,
+                    source_message_uuid: None,
+                    queue_delivery: None,
+                    pending_prompt_identity: None,
+                },
+                MidTurnInput {
+                    text: source_text("human"),
+                    images: Vec::new(),
+                    origin_kind: None,
+                    projected_content: None,
+                    source_message_uuid: None,
+                    queue_delivery: None,
+                    pending_prompt_identity: None,
+                },
+            ],
+        )))));
 
     assert!(orch.drain_mid_turn_input().await.unwrap());
     let session = orch.session.lock().await;
@@ -311,17 +293,8 @@ async fn session_receive_only_persists_the_first_core_delivery() {
 
     let mut registry = hooks::HookRegistry::new();
     registry.set_mod_host(host);
-    let orch = ConversationOrchestrator::new(
-        crate::OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(tool_api::registry::ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        dir.path().to_path_buf(),
-    )
-    .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
+    let orch = crate::test_session::empty(dir.path().to_path_buf())
+        .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
 
     assert!(
         orch.screen_mod_session_receive_source(&source_text("raw"), "peer")

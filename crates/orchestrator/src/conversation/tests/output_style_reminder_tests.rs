@@ -24,14 +24,11 @@ const LEARNING_REMINDER: &str = "<system-reminder>\nLearning output style is act
 
 #[tokio::test]
 async fn plan_attachment_precedes_output_style_in_outgoing_order() {
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         config_with_style("Explanatory"),
         Arc::new(MockApiClient::new(vec![])),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     );
     {
@@ -59,14 +56,11 @@ async fn plan_attachment_precedes_output_style_in_outgoing_order() {
 
 #[tokio::test]
 async fn live_settings_refresh_can_clear_the_boot_output_style() {
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         config_with_style("Explanatory"),
         Arc::new(MockApiClient::new(vec![])),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     );
 
@@ -115,14 +109,11 @@ async fn mod_attachment_rewrites_the_outgoing_style_reminder_and_caches_by_messa
 
     let mut registry = hooks::HookRegistry::new();
     registry.set_mod_host(host.clone());
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         config_with_style("Explanatory"),
         Arc::new(MockApiClient::new(vec![])),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         dir.path().to_path_buf(),
     )
     .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
@@ -201,14 +192,11 @@ async fn mod_attachment_rewrites_the_outgoing_style_reminder_and_caches_by_messa
 
     let mut registry = hooks::HookRegistry::new();
     registry.set_mod_host(host);
-    let learning = ConversationOrchestrator::new(
+    let learning = crate::test_session::new(
         config_with_style("Learning"),
         Arc::new(MockApiClient::new(vec![])),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         dir.path().to_path_buf(),
     )
     .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
@@ -397,14 +385,11 @@ fn assert_normal_empty_context(
 
 #[tokio::test]
 async fn builder_emits_byte_exact_explanatory_reminder() {
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         config_with_style("Explanatory"),
         Arc::new(MockApiClient::new(vec![])),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     );
     let msg = orch
@@ -422,14 +407,11 @@ async fn builder_emits_byte_exact_explanatory_reminder() {
 
 #[tokio::test]
 async fn builder_emits_byte_exact_learning_reminder() {
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         config_with_style("Learning"),
         Arc::new(MockApiClient::new(vec![])),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     );
     assert_eq!(
@@ -452,14 +434,11 @@ async fn builder_returns_none_for_default_and_unknown_styles() {
             }),
             ..OrchestratorConfig::default()
         };
-        let orch = ConversationOrchestrator::new(
+        let orch = crate::test_session::new(
             cfg,
             Arc::new(MockApiClient::new(vec![])),
             Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             std::env::temp_dir(),
         );
         assert!(
@@ -472,14 +451,11 @@ async fn builder_returns_none_for_default_and_unknown_styles() {
 // ----- CLI-1: `/output-style` switches take effect on the NEXT turn ---------
 
 fn orch_with(cfg: OrchestratorConfig) -> ConversationOrchestrator {
-    ConversationOrchestrator::new(
+    crate::test_session::new(
         cfg,
         Arc::new(MockApiClient::new(vec![])),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     )
 }
@@ -656,14 +632,11 @@ async fn batched_active_style_appends_transient_reminder_not_persisted() {
         Some("end_turn"),
     );
     let api = Arc::new(MockApiClient::new(vec![resp]));
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         config_with_style("Explanatory"),
         api.clone(),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         dir.path().to_path_buf(),
     )
     .with_jsonl_writer(writer);

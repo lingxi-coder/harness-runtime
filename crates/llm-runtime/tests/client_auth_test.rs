@@ -99,39 +99,15 @@ async fn chatgpt_oauth_injects_bearer_and_account_id_headers() {
     }
 
     let client = ModelRuntime::from_config(ClientConfig {
-        providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::OpenAI,
-            profile_name: "p".to_string(),
-            base_url: "https://chatgpt.com/backend-api".to_string(),
-            protocol: ProtocolFamily::OpenAiResponses,
-            auth: AuthStrategy::ChatGptOAuth,
-            credential: CredentialConfig::HostManaged {
+        providers: vec![profile(
+            ProviderId::OpenAI,
+            ProtocolFamily::OpenAiResponses,
+            "https://chatgpt.com/backend-api",
+            AuthStrategy::ChatGptOAuth,
+            CredentialConfig::HostManaged {
                 id: "chatgpt-oauth".to_string(),
             },
-            models: vec![ModelProfile {
-                display_model: "p-model".to_string(),
-                request_model: "p-model".to_string(),
-                billing_model: "p-model".to_string(),
-                aliases: vec![],
-                description: None,
-                metadata: Default::default(),
-                capabilities: Capabilities {
-                    streaming: true,
-                    tools: true,
-                    ..Default::default()
-                },
-            }],
-            pricing: PricingConfig::default(),
-            signing: None,
-            azure: None,
-            supports_websockets: false,
-            supports_websocket_compression: false,
-            websocket_connect_timeout_ms: None,
-            vision_delegate: None,
-            connection: Default::default(),
-        }],
+        )],
     })
     .expect("client")
     .with_credential_provider(Arc::new(ChatGptStore));
@@ -436,42 +412,18 @@ async fn sigv4_without_signing_config_fails_at_prepare() {
 
     // Build a profile with AwsSigV4 auth but NO signing config.
     let client = ModelRuntime::from_config(ClientConfig {
-        providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::BedrockClaude,
-            profile_name: "p".to_string(),
-            base_url: "https://bedrock-runtime.us-east-1.amazonaws.com".to_string(),
-            // AzureOpenAi would fail at codec build; use AnthropicMessages to
-            // get past codec construction and hit the auth path.
-            protocol: ProtocolFamily::AnthropicMessages,
-            auth: AuthStrategy::AwsSigV4,
-            credential: CredentialConfig::HostManaged {
-                id: "bedrock-key".to_string(),
-            },
-            models: vec![ModelProfile {
-                display_model: "p-model".to_string(),
-                request_model: "p-model".to_string(),
-                billing_model: "p-model".to_string(),
-                aliases: vec![],
-                description: None,
-                metadata: Default::default(),
-                capabilities: Capabilities {
-                    streaming: true,
-                    tools: true,
-                    ..Default::default()
+        providers: vec![
+            // Use AnthropicMessages so the missing signing config fails during authentication, after codec construction.
+            profile(
+                ProviderId::BedrockClaude,
+                ProtocolFamily::AnthropicMessages,
+                "https://bedrock-runtime.us-east-1.amazonaws.com",
+                AuthStrategy::AwsSigV4,
+                CredentialConfig::HostManaged {
+                    id: "bedrock-key".to_string(),
                 },
-            }],
-            pricing: PricingConfig::default(),
-            // No signing config → must fail at prepare() with InvalidRequest.
-            signing: None,
-            azure: None,
-            supports_websockets: false,
-            supports_websocket_compression: false,
-            websocket_connect_timeout_ms: None,
-            vision_delegate: None,
-            connection: Default::default(),
-        }],
+            ),
+        ],
     })
     .expect("client")
     .with_credential_provider(Arc::new(SigV4Store));
@@ -523,41 +475,20 @@ async fn azure_token_injects_api_key_header() {
     // Build an Azure OpenAI profile with AzureToken auth.
     let client = ModelRuntime::from_config(ClientConfig {
         providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::OpenAICompatible {
-                name: "azure".to_string(),
-            },
-            profile_name: "p".to_string(),
-            base_url: "https://myresource.openai.azure.com".to_string(),
-            protocol: ProtocolFamily::AzureOpenAi,
-            auth: AuthStrategy::AzureToken,
-            credential: CredentialConfig::Env {
-                var: "LLM_CLIENT_AUTH_TEST_AZURE".to_string(),
-            },
-            models: vec![ModelProfile {
-                display_model: "p-model".to_string(),
-                request_model: "p-model".to_string(),
-                billing_model: "p-model".to_string(),
-                aliases: vec![],
-                description: None,
-                metadata: Default::default(),
-                capabilities: Capabilities {
-                    streaming: true,
-                    tools: true,
-                    ..Default::default()
-                },
-            }],
-            pricing: PricingConfig::default(),
-            signing: None,
             azure: Some(AzureConfig {
                 api_version: "2024-02-01".to_string(),
             }),
-            supports_websockets: false,
-            supports_websocket_compression: false,
-            websocket_connect_timeout_ms: None,
-            vision_delegate: None,
-            connection: Default::default(),
+            ..profile(
+                ProviderId::OpenAICompatible {
+                    name: "azure".to_string(),
+                },
+                ProtocolFamily::AzureOpenAi,
+                "https://myresource.openai.azure.com",
+                AuthStrategy::AzureToken,
+                CredentialConfig::Env {
+                    var: "LLM_CLIENT_AUTH_TEST_AZURE".to_string(),
+                },
+            )
         }],
     })
     .expect("client");
@@ -767,40 +698,19 @@ async fn sigv4_null_body_content_sha256_via_client() {
 
     let client = ModelRuntime::from_config(ClientConfig {
         providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::BedrockClaude,
-            profile_name: "p".to_string(),
-            base_url: "https://bedrock-runtime.us-east-1.amazonaws.com".to_string(),
-            protocol: ProtocolFamily::AnthropicMessages,
-            auth: AuthStrategy::AwsSigV4,
-            credential: CredentialConfig::HostManaged {
-                id: "k".to_string(),
-            },
-            models: vec![ModelProfile {
-                display_model: "p-model".to_string(),
-                request_model: "p-model".to_string(),
-                billing_model: "p-model".to_string(),
-                aliases: vec![],
-                description: None,
-                metadata: Default::default(),
-                capabilities: Capabilities {
-                    streaming: true,
-                    tools: true,
-                    ..Default::default()
-                },
-            }],
-            pricing: PricingConfig::default(),
             signing: Some(SigningConfig {
                 region: "us-east-1".to_string(),
                 service: "bedrock".to_string(),
             }),
-            azure: None,
-            supports_websockets: false,
-            supports_websocket_compression: false,
-            websocket_connect_timeout_ms: None,
-            vision_delegate: None,
-            connection: Default::default(),
+            ..profile(
+                ProviderId::BedrockClaude,
+                ProtocolFamily::AnthropicMessages,
+                "https://bedrock-runtime.us-east-1.amazonaws.com",
+                AuthStrategy::AwsSigV4,
+                CredentialConfig::HostManaged {
+                    id: "k".to_string(),
+                },
+            )
         }],
     })
     .expect("client")
@@ -909,40 +819,19 @@ async fn sigv4_exact_authorization_header_with_fixed_clock() {
     // Build an AnthropicMessages client with AwsSigV4 auth.
     let client = ModelRuntime::from_config(ClientConfig {
         providers: vec![ProviderProfile {
-            wire_profile: None,
-            regions: lingxi_llm_client::protocol::Region::all(),
-            provider_id: ProviderId::BedrockClaude,
-            profile_name: "p".to_string(),
-            base_url: "https://bedrock-runtime.us-east-1.amazonaws.com".to_string(),
-            protocol: ProtocolFamily::AnthropicMessages,
-            auth: AuthStrategy::AwsSigV4,
-            credential: CredentialConfig::HostManaged {
-                id: "k".to_string(),
-            },
-            models: vec![ModelProfile {
-                display_model: "p-model".to_string(),
-                request_model: "p-model".to_string(),
-                billing_model: "p-model".to_string(),
-                aliases: vec![],
-                description: None,
-                metadata: Default::default(),
-                capabilities: Capabilities {
-                    streaming: true,
-                    tools: true,
-                    ..Default::default()
-                },
-            }],
-            pricing: PricingConfig::default(),
             signing: Some(SigningConfig {
                 region: "us-east-1".to_string(),
                 service: "bedrock".to_string(),
             }),
-            azure: None,
-            supports_websockets: false,
-            supports_websocket_compression: false,
-            websocket_connect_timeout_ms: None,
-            vision_delegate: None,
-            connection: Default::default(),
+            ..profile(
+                ProviderId::BedrockClaude,
+                ProtocolFamily::AnthropicMessages,
+                "https://bedrock-runtime.us-east-1.amazonaws.com",
+                AuthStrategy::AwsSigV4,
+                CredentialConfig::HostManaged {
+                    id: "k".to_string(),
+                },
+            )
         }],
     })
     .expect("client")

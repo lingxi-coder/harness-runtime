@@ -1,6 +1,9 @@
 //! Trailing tests extracted from executor.rs.
 
 use super::*;
+use lingxi_core::host::sandbox::{SandboxCapability, SandboxedTag};
+use lingxi_core::host::{RuntimeError, SandboxPolicy, SandboxedCommand};
+use mobile_linux_api::{ProcessOutput, SandboxBackend};
 
 fn hook_json(source: &str) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
     lingxi_core::types::utf16_json::Utf16JsonProjection::parse(source)
@@ -22,6 +25,153 @@ fn hook_json_field<'a>(
     value
         .get_property(key)
         .unwrap_or_else(|| panic!("missing JSON member {key}"))
+}
+
+struct UnusedHttp;
+#[async_trait]
+impl HttpTransport for UnusedHttp {
+    async fn request(
+        &self,
+        _req: lingxi_core::types::HttpRequest,
+    ) -> Result<lingxi_core::types::HttpResponse, lingxi_core::host::HttpError> {
+        Err(lingxi_core::host::HttpError::InvalidRequest(
+            "unused".into(),
+        ))
+    }
+    async fn stream_sse(
+        &self,
+        _req: lingxi_core::types::HttpRequest,
+    ) -> Result<lingxi_core::host::http::SseStream, lingxi_core::host::HttpError> {
+        Err(lingxi_core::host::HttpError::InvalidRequest(
+            "unused".into(),
+        ))
+    }
+}
+
+struct UnusedRuntime;
+#[async_trait]
+impl RuntimeSpawner for UnusedRuntime {
+    async fn spawn(
+        &self,
+        _name: &str,
+        _task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
+    ) -> Result<lingxi_core::host::BackgroundTaskHandle, RuntimeError> {
+        Err(RuntimeError::Internal("unused".into()))
+    }
+    async fn sleep(&self, _duration: Duration) {}
+    async fn cancel(
+        &self,
+        _handle: &lingxi_core::host::BackgroundTaskHandle,
+    ) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+}
+
+struct StubSandbox;
+
+#[async_trait]
+impl Sandbox for StubSandbox {
+    fn is_available(&self) -> bool {
+        true
+    }
+    fn backend(&self) -> SandboxBackend {
+        SandboxBackend::None
+    }
+    fn prepare(
+        &self,
+        cmd: ProcessCommand,
+        _policy: &SandboxPolicy,
+    ) -> Result<SandboxedCommand, lingxi_core::host::SandboxError> {
+        Ok(SandboxedCommand::__new_sandboxed(
+            cmd,
+            SandboxedTag::BypassAuditedWithReason {
+                reason: "test".into(),
+            },
+        ))
+    }
+    fn bypass_with_audit(&self, cmd: ProcessCommand, reason: &str) -> SandboxedCommand {
+        SandboxedCommand::__new_sandboxed(
+            cmd,
+            SandboxedTag::BypassAuditedWithReason {
+                reason: reason.into(),
+            },
+        )
+    }
+    async fn probe_capability(&self) -> SandboxCapability {
+        SandboxCapability {
+            available: true,
+            reason: None,
+            features: lingxi_core::host::SandboxFeatures::default(),
+        }
+    }
+}
+
+fn pre_event() -> HookEvent {
+    HookEvent::PreToolUse {
+        tool_name: "Bash".into(),
+        tool_input: hook_json(r#"{"command":"ls"}"#),
+        tool_use_id: lingxi_core::types::ToolUseId::new(),
+    }
+}
+
+#[derive(Default)]
+struct ProgressObserver {
+    events: std::sync::Mutex<Vec<(bool, String, Option<String>)>>,
+}
+
+#[async_trait]
+impl lingxi_core::host::OutputStream for ProgressObserver {
+    async fn emit_text(&self, _text: &lingxi_core::types::utf16_json::Utf16JsonProjection) {}
+
+    async fn emit_tool_call(
+        &self,
+        _id: &lingxi_core::types::ToolUseId,
+        _tool: &str,
+        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
+    ) {
+    }
+
+    async fn emit_tool_result(
+        &self,
+        _id: &lingxi_core::types::ToolUseId,
+        _tool: &str,
+        _model_text: &lingxi_core::types::utf16_json::Utf16JsonProjection,
+        _result: &lingxi_core::types::utf16_json::Utf16JsonProjection,
+        _mcp_meta: Option<&lingxi_core::types::utf16_json::Utf16JsonProjection>,
+    ) {
+    }
+
+    async fn emit_end_turn(&self, _stop_reason: &str, _cost: &lingxi_core::host::CostSnapshot) {}
+
+    async fn emit_hook_progress_started(
+        &self,
+        progress_id: &str,
+        _hook_name: &str,
+        _hook_event: &str,
+        status_message: Option<&str>,
+    ) {
+        self.events.lock().unwrap().push((
+            true,
+            progress_id.to_string(),
+            status_message.map(str::to_owned),
+        ));
+    }
+
+    async fn emit_hook_progress_finished(&self, progress_id: &str) {
+        self.events
+            .lock()
+            .unwrap()
+            .push((false, progress_id.to_string(), None));
+    }
+}
+
+fn output(stdout: &str, stderr: &str, exit_code: i32) -> ProcessOutput {
+    ProcessOutput {
+        stdout: stdout.into(),
+        stderr: stderr.into(),
+        exit_code,
+        timed_out: false,
+    }
 }
 
 #[cfg(test)]
@@ -169,50 +319,8 @@ mod session_end_batch_deadline_tests {
     use crate::events::{HookEvent, HookEventType};
     use crate::registry::{HookContext, HookRegistry};
     use crate::response::{HookOutcome, HookResult};
-    use lingxi_core::host::RuntimeError;
     use lingxi_core::types::HookId;
     use std::sync::atomic::{AtomicBool, Ordering};
-
-    /// `HttpTransport` stub — the Builtin arm never touches HTTP.
-    struct UnusedHttp;
-    #[async_trait]
-    impl HttpTransport for UnusedHttp {
-        async fn request(
-            &self,
-            _req: lingxi_core::types::HttpRequest,
-        ) -> Result<lingxi_core::types::HttpResponse, lingxi_core::host::HttpError> {
-            Err(lingxi_core::host::HttpError::InvalidRequest(
-                "unused".into(),
-            ))
-        }
-        async fn stream_sse(
-            &self,
-            _req: lingxi_core::types::HttpRequest,
-        ) -> Result<lingxi_core::host::http::SseStream, lingxi_core::host::HttpError> {
-            Err(lingxi_core::host::HttpError::InvalidRequest(
-                "unused".into(),
-            ))
-        }
-    }
-
-    struct UnusedRuntime;
-    #[async_trait]
-    impl RuntimeSpawner for UnusedRuntime {
-        async fn spawn(
-            &self,
-            _name: &str,
-            _task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-        ) -> Result<lingxi_core::host::BackgroundTaskHandle, RuntimeError> {
-            Err(RuntimeError::Internal("unused".into()))
-        }
-        async fn sleep(&self, _duration: Duration) {}
-        async fn cancel(
-            &self,
-            _handle: &lingxi_core::host::BackgroundTaskHandle,
-        ) -> Result<(), RuntimeError> {
-            Ok(())
-        }
-    }
 
     /// A builtin handler that sleeps `delay`, then flips `ran` and returns
     /// success. If the batch deadline cuts it off, the sleep is cancelled and
@@ -373,11 +481,9 @@ mod command_arm_tests {
     use crate::definition::{HookExecutor as DefHookExecutor, HookSource};
     use crate::events::{HookEvent, HookEventType, PromptExpansionType};
     use crate::response::HookDecision;
-    use lingxi_core::host::sandbox::{SandboxCapability, SandboxedTag};
-    use lingxi_core::host::{ProcessHandle, RuntimeError, SandboxPolicy, SandboxedCommand};
+    use lingxi_core::host::{ProcessHandle, SandboxedCommand};
     use lingxi_core::types::{HookId, ToolUseId};
     use mobile_linux_api::ProcessOutput;
-    use mobile_linux_api::SandboxBackend;
 
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -449,100 +555,6 @@ mod command_arm_tests {
         }
     }
 
-    /// Minimal `Sandbox` that mints a `SandboxedCommand` via the documented
-    /// external-impl seam (`__new_sandboxed`) so the runner has something to
-    /// accept. No real isolation — adequate for unit-testing the arm's
-    /// output-mapping logic.
-    struct StubSandbox;
-
-    #[async_trait]
-    impl Sandbox for StubSandbox {
-        fn is_available(&self) -> bool {
-            true
-        }
-        fn backend(&self) -> SandboxBackend {
-            SandboxBackend::None
-        }
-        fn prepare(
-            &self,
-            cmd: ProcessCommand,
-            _policy: &SandboxPolicy,
-        ) -> Result<SandboxedCommand, lingxi_core::host::SandboxError> {
-            Ok(SandboxedCommand::__new_sandboxed(
-                cmd,
-                SandboxedTag::BypassAuditedWithReason {
-                    reason: "test".into(),
-                },
-            ))
-        }
-        fn bypass_with_audit(&self, cmd: ProcessCommand, reason: &str) -> SandboxedCommand {
-            SandboxedCommand::__new_sandboxed(
-                cmd,
-                SandboxedTag::BypassAuditedWithReason {
-                    reason: reason.into(),
-                },
-            )
-        }
-        async fn probe_capability(&self) -> SandboxCapability {
-            SandboxCapability {
-                available: true,
-                reason: None,
-                features: lingxi_core::host::SandboxFeatures::default(),
-            }
-        }
-    }
-
-    /// `RuntimeSpawner` stub — the runtime arm is never exercised here.
-    struct UnusedRuntime;
-    #[async_trait]
-    impl RuntimeSpawner for UnusedRuntime {
-        async fn spawn(
-            &self,
-            _name: &str,
-            _task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-        ) -> Result<lingxi_core::host::BackgroundTaskHandle, RuntimeError> {
-            Err(RuntimeError::Internal("unused".into()))
-        }
-        async fn sleep(&self, _duration: Duration) {}
-        async fn cancel(
-            &self,
-            _handle: &lingxi_core::host::BackgroundTaskHandle,
-        ) -> Result<(), RuntimeError> {
-            Ok(())
-        }
-    }
-
-    /// `HttpTransport` stub — the HTTP arm is never exercised here.
-    struct UnusedHttp;
-    #[async_trait]
-    impl HttpTransport for UnusedHttp {
-        async fn request(
-            &self,
-            _req: lingxi_core::types::HttpRequest,
-        ) -> Result<lingxi_core::types::HttpResponse, lingxi_core::host::HttpError> {
-            Err(lingxi_core::host::HttpError::InvalidRequest(
-                "unused".into(),
-            ))
-        }
-        async fn stream_sse(
-            &self,
-            _req: lingxi_core::types::HttpRequest,
-        ) -> Result<lingxi_core::host::http::SseStream, lingxi_core::host::HttpError> {
-            Err(lingxi_core::host::HttpError::InvalidRequest(
-                "unused".into(),
-            ))
-        }
-    }
-
-    fn output(stdout: &str, stderr: &str, exit_code: i32) -> ProcessOutput {
-        ProcessOutput {
-            stdout: stdout.into(),
-            stderr: stderr.into(),
-            exit_code,
-            timed_out: false,
-        }
-    }
-
     fn command_hook() -> HookDefinition {
         HookDefinition {
             id: HookId::new(),
@@ -569,22 +581,10 @@ mod command_arm_tests {
         }
     }
 
-    fn pre_event() -> HookEvent {
-        HookEvent::PreToolUse {
-            tool_name: "Bash".into(),
-            tool_input: hook_json(r#"{"command":"ls"}"#),
-            tool_use_id: ToolUseId::new(),
-        }
-    }
-
     /// Build an executor whose registry already holds a single Command hook
     /// matching `PreToolUse`, with the supplied runner + stub sandbox wired.
     fn executor_with(process: Arc<dyn ProcessRunner>) -> HookExecutorImpl {
-        let mut registry = HookRegistry::new();
-        registry.register(command_hook());
-        let reg = Arc::new(RwLock::new(registry));
-        HookExecutorImpl::new(reg, Arc::new(UnusedHttp), Arc::new(UnusedRuntime))
-            .with_process_runner(process, Arc::new(StubSandbox))
+        executor_with_hook(command_hook(), process)
     }
 
     struct IdleBlockingRunner {
@@ -1693,11 +1693,7 @@ mod command_arm_tests {
 
     /// Executor wired with a Command hook subscribed to `event`.
     fn executor_for(event: HookEventType, process: Arc<dyn ProcessRunner>) -> HookExecutorImpl {
-        let mut registry = HookRegistry::new();
-        registry.register(command_hook_for(event));
-        let reg = Arc::new(RwLock::new(registry));
-        HookExecutorImpl::new(reg, Arc::new(UnusedHttp), Arc::new(UnusedRuntime))
-            .with_process_runner(process, Arc::new(StubSandbox))
+        executor_with_hook(command_hook_for(event), process)
     }
 
     /// Dispatch `event` through a Command hook and return the stdin the child
@@ -3025,19 +3021,17 @@ mod async_path_tests {
     //! instead of being awaited: `execute` returns immediately, the hook can
     //! NEVER contribute a `Block` to the aggregate, and a `blocking == true`
     //! hook still runs synchronously (the regression guard).
+    use super::output as out;
     use super::*;
     use crate::async_registry::AsyncHookRegistry;
     use crate::attachment::HookAttachmentSink;
     use crate::definition::{HookExecutor as DefHookExecutor, HookSource};
     use crate::events::{HookEvent, HookEventType};
     use crate::response::HookDecision;
-    use lingxi_core::host::sandbox::{SandboxCapability, SandboxedTag};
     use lingxi_core::host::{
-        BackgroundTaskHandle, ProcessHandle, RuntimeError, RuntimeSpawner, SandboxPolicy,
-        SandboxedCommand,
+        BackgroundTaskHandle, ProcessHandle, RuntimeError, RuntimeSpawner, SandboxedCommand,
     };
-    use lingxi_core::types::{HookId, ToolUseId};
-    use mobile_linux_api::SandboxBackend;
+    use lingxi_core::types::HookId;
     use mobile_linux_api::{ProcessError, ProcessOutput};
     use std::collections::HashMap;
     use std::future::Future;
@@ -3135,76 +3129,6 @@ mod async_path_tests {
         }
     }
 
-    /// Minimal sandbox that mints a `SandboxedCommand` via the external-impl seam.
-    struct StubSandbox;
-    #[async_trait]
-    impl Sandbox for StubSandbox {
-        fn is_available(&self) -> bool {
-            true
-        }
-        fn backend(&self) -> SandboxBackend {
-            SandboxBackend::None
-        }
-        fn prepare(
-            &self,
-            cmd: ProcessCommand,
-            _policy: &SandboxPolicy,
-        ) -> Result<SandboxedCommand, lingxi_core::host::SandboxError> {
-            Ok(SandboxedCommand::__new_sandboxed(
-                cmd,
-                SandboxedTag::BypassAuditedWithReason {
-                    reason: "test".into(),
-                },
-            ))
-        }
-        fn bypass_with_audit(&self, cmd: ProcessCommand, reason: &str) -> SandboxedCommand {
-            SandboxedCommand::__new_sandboxed(
-                cmd,
-                SandboxedTag::BypassAuditedWithReason {
-                    reason: reason.into(),
-                },
-            )
-        }
-        async fn probe_capability(&self) -> SandboxCapability {
-            SandboxCapability {
-                available: true,
-                reason: None,
-                features: lingxi_core::host::SandboxFeatures::default(),
-            }
-        }
-    }
-
-    /// `HttpTransport` stub — never exercised by these Command-arm tests.
-    struct UnusedHttp;
-    #[async_trait]
-    impl HttpTransport for UnusedHttp {
-        async fn request(
-            &self,
-            _req: lingxi_core::types::HttpRequest,
-        ) -> Result<lingxi_core::types::HttpResponse, lingxi_core::host::HttpError> {
-            Err(lingxi_core::host::HttpError::InvalidRequest(
-                "unused".into(),
-            ))
-        }
-        async fn stream_sse(
-            &self,
-            _req: lingxi_core::types::HttpRequest,
-        ) -> Result<lingxi_core::host::http::SseStream, lingxi_core::host::HttpError> {
-            Err(lingxi_core::host::HttpError::InvalidRequest(
-                "unused".into(),
-            ))
-        }
-    }
-
-    fn out(stdout: &str, stderr: &str, exit_code: i32) -> ProcessOutput {
-        ProcessOutput {
-            stdout: stdout.into(),
-            stderr: stderr.into(),
-            exit_code,
-            timed_out: false,
-        }
-    }
-
     /// A Command hook with the supplied `blocking` flag, subscribed to `PreToolUse`.
     fn command_hook(blocking: bool) -> HookDefinition {
         command_hook_with_priority(blocking, 0)
@@ -3277,14 +3201,6 @@ mod async_path_tests {
         }
         fn is_available(&self) -> bool {
             true
-        }
-    }
-
-    fn pre_event() -> HookEvent {
-        HookEvent::PreToolUse {
-            tool_name: "Bash".into(),
-            tool_input: hook_json(r#"{"command":"ls"}"#),
-            tool_use_id: ToolUseId::new(),
         }
     }
 
@@ -3888,57 +3804,6 @@ mod async_path_tests {
         }
     }
 
-    #[derive(Default)]
-    struct AsyncProgressObserver {
-        events: StdMutex<Vec<(bool, String)>>,
-    }
-
-    #[async_trait]
-    impl lingxi_core::host::OutputStream for AsyncProgressObserver {
-        async fn emit_text(&self, _text: &lingxi_core::types::utf16_json::Utf16JsonProjection) {}
-
-        async fn emit_tool_call(
-            &self,
-            _id: &lingxi_core::types::ToolUseId,
-            _tool: &str,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) {
-        }
-
-        async fn emit_tool_result(
-            &self,
-            _id: &lingxi_core::types::ToolUseId,
-            _tool: &str,
-            _model_text: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _result: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _mcp_meta: Option<&lingxi_core::types::utf16_json::Utf16JsonProjection>,
-        ) {
-        }
-
-        async fn emit_end_turn(&self, _stop_reason: &str, _cost: &lingxi_core::host::CostSnapshot) {
-        }
-
-        async fn emit_hook_progress_started(
-            &self,
-            progress_id: &str,
-            _hook_name: &str,
-            _hook_event: &str,
-            _status_message: Option<&str>,
-        ) {
-            self.events
-                .lock()
-                .unwrap()
-                .push((true, progress_id.to_string()));
-        }
-
-        async fn emit_hook_progress_finished(&self, progress_id: &str) {
-            self.events
-                .lock()
-                .unwrap()
-                .push((false, progress_id.to_string()));
-        }
-    }
-
     /// A Command hook that prints the runtime `{"async":true}` marker contributes
     /// NO synchronous decision (it never blocks the turn), and its eventual
     /// post-marker output folds back on the async registry's completion channel —
@@ -4021,7 +3886,7 @@ mod async_path_tests {
         let (tx, mut rx) = mpsc::channel(4);
         let async_reg = Arc::new(AsyncHookRegistry::new(runtime, tx));
         let runner = DeferredMarkerRunner::new(Duration::from_secs(30));
-        let observer = Arc::new(AsyncProgressObserver::default());
+        let observer = Arc::new(ProgressObserver::default());
 
         let mut registry = HookRegistry::new();
         registry.register(command_hook(true));
@@ -4250,102 +4115,6 @@ mod once_and_status_message_tests {
     use crate::events::{HookEvent, HookEventType};
     use lingxi_core::types::{HookId, ToolUseId};
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::Mutex;
-
-    #[derive(Default)]
-    struct ProgressObserver {
-        events: Mutex<Vec<(bool, String, Option<String>)>>,
-    }
-
-    #[async_trait]
-    impl lingxi_core::host::OutputStream for ProgressObserver {
-        async fn emit_text(&self, _text: &lingxi_core::types::utf16_json::Utf16JsonProjection) {}
-
-        async fn emit_tool_call(
-            &self,
-            _id: &lingxi_core::types::ToolUseId,
-            _tool: &str,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) {
-        }
-
-        async fn emit_tool_result(
-            &self,
-            _id: &lingxi_core::types::ToolUseId,
-            _tool: &str,
-            _model_text: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _result: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _mcp_meta: Option<&lingxi_core::types::utf16_json::Utf16JsonProjection>,
-        ) {
-        }
-
-        async fn emit_end_turn(&self, _stop_reason: &str, _cost: &lingxi_core::host::CostSnapshot) {
-        }
-
-        async fn emit_hook_progress_started(
-            &self,
-            progress_id: &str,
-            _hook_name: &str,
-            _hook_event: &str,
-            status_message: Option<&str>,
-        ) {
-            self.events.lock().unwrap().push((
-                true,
-                progress_id.to_string(),
-                status_message.map(str::to_owned),
-            ));
-        }
-
-        async fn emit_hook_progress_finished(&self, progress_id: &str) {
-            self.events
-                .lock()
-                .unwrap()
-                .push((false, progress_id.to_string(), None));
-        }
-    }
-
-    /// `HttpTransport` stub — never exercised by these Builtin-arm tests.
-    struct UnusedHttp;
-    #[async_trait]
-    impl HttpTransport for UnusedHttp {
-        async fn request(
-            &self,
-            _req: lingxi_core::types::HttpRequest,
-        ) -> Result<lingxi_core::types::HttpResponse, lingxi_core::host::HttpError> {
-            Err(lingxi_core::host::HttpError::InvalidRequest(
-                "unused".into(),
-            ))
-        }
-        async fn stream_sse(
-            &self,
-            _req: lingxi_core::types::HttpRequest,
-        ) -> Result<lingxi_core::host::http::SseStream, lingxi_core::host::HttpError> {
-            Err(lingxi_core::host::HttpError::InvalidRequest(
-                "unused".into(),
-            ))
-        }
-    }
-
-    /// `RuntimeSpawner` stub — backgrounding is never exercised here.
-    struct UnusedRuntime;
-    #[async_trait]
-    impl RuntimeSpawner for UnusedRuntime {
-        async fn spawn(
-            &self,
-            _name: &str,
-            _task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-        ) -> Result<lingxi_core::host::BackgroundTaskHandle, lingxi_core::host::RuntimeError>
-        {
-            Err(lingxi_core::host::RuntimeError::Internal("unused".into()))
-        }
-        async fn sleep(&self, _duration: Duration) {}
-        async fn cancel(
-            &self,
-            _handle: &lingxi_core::host::BackgroundTaskHandle,
-        ) -> Result<(), lingxi_core::host::RuntimeError> {
-            Ok(())
-        }
-    }
 
     /// A builtin handler that counts invocations and returns a fixed outcome,
     /// so a test can prove a `once` hook ran exactly N times.
@@ -4369,14 +4138,6 @@ mod once_and_status_message_tests {
         }
         fn id(&self) -> &str {
             &self.id
-        }
-    }
-
-    fn pre_event() -> HookEvent {
-        HookEvent::PreToolUse {
-            tool_name: "Bash".into(),
-            tool_input: hook_json(r#"{"command":"ls"}"#),
-            tool_use_id: ToolUseId::new(),
         }
     }
 
@@ -4948,7 +4709,7 @@ mod once_and_status_message_tests {
 mod http_agent_dispatch_tests {
     use super::*;
     use crate::definition::{HookExecutor as DefHookExecutor, HookSource};
-    use crate::events::{HookEvent, HookEventType};
+    use crate::events::HookEventType;
     use crate::response::HookDecision;
     use lingxi_core::host::budget::{BudgetEnforcerHandle, BudgetError};
     use lingxi_core::host::subagent_spawn::{
@@ -4958,29 +4719,8 @@ mod http_agent_dispatch_tests {
     use lingxi_core::host::tool_invoker::{
         SubagentInvocationContext, ToolInvoker, ToolInvokerError,
     };
-    use lingxi_core::types::{HookId, HttpResponse, ToolUseId};
+    use lingxi_core::types::{HookId, HttpResponse};
     use std::sync::Mutex;
-
-    /// `RuntimeSpawner` stub — never exercised by these tests.
-    struct UnusedRuntime;
-    #[async_trait]
-    impl RuntimeSpawner for UnusedRuntime {
-        async fn spawn(
-            &self,
-            _name: &str,
-            _task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-        ) -> Result<lingxi_core::host::BackgroundTaskHandle, lingxi_core::host::RuntimeError>
-        {
-            Err(lingxi_core::host::RuntimeError::Internal("unused".into()))
-        }
-        async fn sleep(&self, _duration: Duration) {}
-        async fn cancel(
-            &self,
-            _handle: &lingxi_core::host::BackgroundTaskHandle,
-        ) -> Result<(), lingxi_core::host::RuntimeError> {
-            Ok(())
-        }
-    }
 
     /// `HttpTransport` mock that records each request and returns a canned body
     /// — so a test can prove the HTTP arm reached it with the right URL.
@@ -5010,14 +4750,6 @@ mod http_agent_dispatch_tests {
             Err(lingxi_core::host::HttpError::InvalidRequest(
                 "unused".into(),
             ))
-        }
-    }
-
-    fn pre_event() -> HookEvent {
-        HookEvent::PreToolUse {
-            tool_name: "Bash".into(),
-            tool_input: hook_json(r#"{"command":"ls"}"#),
-            tool_use_id: ToolUseId::new(),
         }
     }
 
@@ -5112,28 +4844,6 @@ mod http_agent_dispatch_tests {
         SubagentInheritance {
             tool_invoker: Arc::new(InertInvoker),
             budget: Arc::new(InertBudget),
-        }
-    }
-
-    /// `HttpTransport` stub — never exercised by the agent test.
-    struct UnusedHttp;
-    #[async_trait]
-    impl HttpTransport for UnusedHttp {
-        async fn request(
-            &self,
-            _req: lingxi_core::types::HttpRequest,
-        ) -> Result<HttpResponse, lingxi_core::host::HttpError> {
-            Err(lingxi_core::host::HttpError::InvalidRequest(
-                "unused".into(),
-            ))
-        }
-        async fn stream_sse(
-            &self,
-            _req: lingxi_core::types::HttpRequest,
-        ) -> Result<lingxi_core::host::http::SseStream, lingxi_core::host::HttpError> {
-            Err(lingxi_core::host::HttpError::InvalidRequest(
-                "unused".into(),
-            ))
         }
     }
 
@@ -5359,49 +5069,6 @@ mod prompt_dispatch_tests {
     use lingxi_core::types::utf16_json::Utf16JsonProjection;
     use lingxi_core::types::{HookId, SessionId, ToolUseId};
     use std::sync::Mutex;
-
-    /// `RuntimeSpawner` stub — never exercised by these tests.
-    struct UnusedRuntime;
-    #[async_trait]
-    impl RuntimeSpawner for UnusedRuntime {
-        async fn spawn(
-            &self,
-            _name: &str,
-            _task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-        ) -> Result<lingxi_core::host::BackgroundTaskHandle, lingxi_core::host::RuntimeError>
-        {
-            Err(lingxi_core::host::RuntimeError::Internal("unused".into()))
-        }
-        async fn sleep(&self, _duration: Duration) {}
-        async fn cancel(
-            &self,
-            _handle: &lingxi_core::host::BackgroundTaskHandle,
-        ) -> Result<(), lingxi_core::host::RuntimeError> {
-            Ok(())
-        }
-    }
-
-    /// `HttpTransport` stub — never exercised by these tests.
-    struct UnusedHttp;
-    #[async_trait]
-    impl HttpTransport for UnusedHttp {
-        async fn request(
-            &self,
-            _req: lingxi_core::types::HttpRequest,
-        ) -> Result<lingxi_core::types::HttpResponse, lingxi_core::host::HttpError> {
-            Err(lingxi_core::host::HttpError::InvalidRequest(
-                "unused".into(),
-            ))
-        }
-        async fn stream_sse(
-            &self,
-            _req: lingxi_core::types::HttpRequest,
-        ) -> Result<lingxi_core::host::http::SseStream, lingxi_core::host::HttpError> {
-            Err(lingxi_core::host::HttpError::InvalidRequest(
-                "unused".into(),
-            ))
-        }
-    }
 
     /// `HookPromptRunner` mock that records the request and returns a canned
     /// body — so a test can prove the Prompt arm reached it with the

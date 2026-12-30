@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex as SyncMutex;
 use tool_api::progress::ToolProgressSender;
 use tool_api::registry::ToolRegistry;
-use tool_api::tool_trait::{DescriptionOptions, PromptOptions, ToolStaticContext, ValidationError};
+use tool_api::tool_trait::{DescriptionOptions, PromptOptions, ToolStaticContext};
 
 const MODEL: &str = "native-test-model";
 const PNG: &str =
@@ -369,29 +369,11 @@ impl Tool for Computer {
             });
         &SCHEMA
     }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        use tool_api::tool_trait::{
-            ToolInputRepairMetadata, ToolInputRepairSchema, ToolInputSchemaProvenance,
-        };
-
-        ToolInputRepairMetadata::Known {
-            schema: ToolInputRepairSchema::Advertised,
-            schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-    fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024 * 1024
-    }
-    fn is_concurrency_safe(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        false
-    }
-    fn is_read_only(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        false
-    }
+    crate::test_tool::metadata!(
+        max_chars = 1024 * 1024,
+        concurrent = false,
+        read_only = false
+    );
     fn native_computer_capabilities(&self) -> Option<ComputerCapabilities> {
         use ComputerOperationKind::*;
         Some(ComputerCapabilities {
@@ -534,13 +516,6 @@ impl Tool for Computer {
         self.ready.store(false, Ordering::SeqCst);
         Ok(())
     }
-    async fn validate_input(
-        &self,
-        _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _: &ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
     async fn check_permissions(
         &self,
         _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
@@ -616,59 +591,17 @@ impl Tool for Other {
     fn name(&self) -> &str {
         self.0
     }
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<lingxi_core::types::utf16_json::Utf16JsonProjection> =
-            once_cell::sync::Lazy::new(|| {
-                tool_api::tool_trait::generated_builtin_schema(&json!({"type":"object"}))
-            });
-        &SCHEMA
-    }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        use tool_api::tool_trait::{
-            ToolInputRepairMetadata, ToolInputRepairSchema, ToolInputSchemaProvenance,
-        };
-
-        ToolInputRepairMetadata::Known {
-            schema: ToolInputRepairSchema::Advertised,
-            schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-    fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-        true
-    }
+    crate::test_tool::schema!({"type": "object"});
+    crate::test_tool::metadata!(max_chars = 1024, concurrent = true, read_only = true);
     fn is_mcp(&self) -> bool {
         self.1
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    fn is_read_only(&self, _: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    async fn validate_input(
-        &self,
-        _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _: &ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
     }
     async fn check_permissions(
         &self,
         _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         _: &ToolUseContext,
     ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other {
-                reason: "fixture read".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: Default::default(),
-        }
+        crate::test_tool::allow("fixture read")
     }
     async fn description(
         &self,

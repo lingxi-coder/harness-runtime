@@ -29,8 +29,7 @@ use tool_api::context::ToolUseContext;
 use tool_api::progress::ToolProgressSender;
 use tool_api::tool_trait::{
     generated_builtin_result, generated_builtin_schema, DescriptionOptions, PromptOptions, Tool,
-    ToolCallResult, ToolError, ToolInputRepairMetadata, ToolInputRepairSchema,
-    ToolInputSchemaProvenance, ToolStaticContext,
+    ToolCallResult, ToolError,
 };
 
 use crate::test_support::{MockOutputStream, StaticMemoryProvider};
@@ -183,24 +182,12 @@ impl Tool for DeferredTool {
     fn input_schema(&self) -> &Utf16JsonProjection {
         &self.schema
     }
-    fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-        ToolInputRepairMetadata::Known {
-            schema: ToolInputRepairSchema::Advertised,
-            schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-    fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-        true
-    }
+    crate::test_tool::metadata!(max_chars = 4096);
     fn is_mcp(&self) -> bool {
         true
     }
     fn should_defer(&self) -> bool {
         true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        4096
     }
     fn is_concurrency_safe(&self, _: &Utf16JsonProjection) -> bool {
         false
@@ -213,14 +200,7 @@ impl Tool for DeferredTool {
         _: &Utf16JsonProjection,
         _: &ToolUseContext,
     ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other {
-                reason: "fixture defers authority to the host gate".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: Default::default(),
-        }
+        crate::test_tool::allow("fixture defers authority to the host gate")
     }
     async fn description(&self, _: &Utf16JsonProjection, _: &DescriptionOptions) -> String {
         self.description.into()

@@ -1,8 +1,5 @@
 use super::*;
-use crate::test_support::{
-    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
-};
-use crate::OrchestratorConfig;
+use crate::test_support::MockOutputStream;
 use lingxi_core::types::utf16_json::Utf16JsonProjection as Source;
 use lingxi_core::types::{ContentBlock, DocumentSource, ImageSource, MessageId, ToolUseId};
 use platform_posix::fs::PosixFileSystem;
@@ -66,14 +63,9 @@ async fn build_orchestrator(
         path.to_path_buf(),
         Arc::new(PosixFileSystem::new(root.to_path_buf())),
     ));
-    let orchestrator = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
+    let orchestrator = crate::test_session::with_tools(
         Arc::new(tool_api::registry::ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         output.clone(),
-        Arc::new(StaticMemoryProvider::empty()),
         root.to_path_buf(),
     )
     .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)))
@@ -718,17 +710,7 @@ async fn skill_companion_registers_only_the_accepted_durable_body_and_cold_resto
     let (messages, _) =
         session::jsonl::build_conversation_chain(&loaded, &session_id.as_uuid().to_string());
     compaction::invoked_skills::reset_for_test();
-    let cold = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(tool_api::registry::ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        root.path().to_path_buf(),
-    )
-    .with_session_id(session_id);
+    let cold = crate::test_session::empty(root.path().to_path_buf()).with_session_id(session_id);
     cold.restore_captured_session_history(
         session_id.as_uuid(),
         &messages,
@@ -1075,17 +1057,7 @@ async fn skill_tool_reinvocation_commits_only_accepted_body_under_publication_fe
         let (messages, _) =
             session::jsonl::build_conversation_chain(&loaded, &sid.as_uuid().to_string());
         compaction::invoked_skills::reset_for_test();
-        let cold = ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
-            Arc::new(tool_api::ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
-            root.path().to_path_buf(),
-        )
-        .with_session_id(sid);
+        let cold = crate::test_session::empty(root.path().to_path_buf()).with_session_id(sid);
         cold.restore_captured_session_history(
             sid.as_uuid(),
             &messages,

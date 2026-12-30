@@ -1,8 +1,5 @@
 use super::*;
-use crate::test_support::{
-    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
-};
-use crate::OrchestratorConfig;
+use crate::test_support::MockOutputStream;
 use platform_posix::fs::PosixFileSystem;
 use std::sync::Arc;
 use tool_api::registry::ToolRegistry;
@@ -31,16 +28,7 @@ mod tool_frame_ordering_tests {
     use super::*;
 
     fn orch_for_frames(output: Arc<MockOutputStream>) -> ConversationOrchestrator {
-        ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
-            Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            output,
-            Arc::new(StaticMemoryProvider::empty()),
-            std::env::temp_dir(),
-        )
+        crate::test_session::with_tools(Arc::new(ToolRegistry::new()), output, std::env::temp_dir())
     }
 
     fn result_ids(events: &[lingxi_core::host::orchestrator::OutputEvent]) -> Vec<String> {
@@ -489,17 +477,7 @@ fn orch_with_writer(dir: &std::path::Path, path: std::path::PathBuf) -> Conversa
     let fs: Arc<dyn lingxi_core::host::FileSystem> =
         Arc::new(PosixFileSystem::new(dir.to_path_buf()));
     let writer = Arc::new(session::jsonl::writer::JsonlWriter::new(path, fs));
-    ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        dir.to_path_buf(),
-    )
-    .with_jsonl_writer(writer)
+    crate::test_session::empty(dir.to_path_buf()).with_jsonl_writer(writer)
 }
 
 #[tokio::test]

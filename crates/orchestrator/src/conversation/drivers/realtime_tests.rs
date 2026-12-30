@@ -1,11 +1,5 @@
 use super::*;
-use crate::test_support::{
-    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
-};
-use crate::OrchestratorConfig;
 use lingxi_core::types::{ContentBlock, ConversationMessage, MessageId, ToolUseId};
-use std::sync::Arc;
-use tool_api::registry::ToolRegistry;
 
 #[test]
 fn playback_ack_commits_once_and_interrupt_discards_unheard_transcripts() {
@@ -44,16 +38,7 @@ fn playback_ack_commits_once_and_interrupt_discards_unheard_transcripts() {
 
 #[tokio::test]
 async fn media_handoff_commit_matches_successful_json_tool_result_text() {
-    let orchestrator = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(Vec::new())),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::env::temp_dir(),
-    );
+    let orchestrator = crate::test_session::empty(std::env::temp_dir());
     let assistant_message_id = MessageId::new();
     let merged_assistant_message_id = MessageId::new();
     assert_ne!(assistant_message_id, merged_assistant_message_id);
@@ -211,17 +196,8 @@ async fn realtime_preparation_uses_restored_fixed_behavior() {
     use lingxi_core::host::session_context::ConversationMode;
 
     let orchestrator = ConversationOrchestrator::into_shared(
-        ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(Vec::new())),
-            Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
-            std::env::temp_dir(),
-        )
-        .with_conversation_mode(ConversationMode::Chat),
+        crate::test_session::empty(std::env::temp_dir())
+            .with_conversation_mode(ConversationMode::Chat),
     );
     let old_id = MessageId::new();
     let user_id = MessageId::new();

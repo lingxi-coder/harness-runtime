@@ -12,7 +12,7 @@ async fn recorded_prompt_scopes_audio_to_one_main_projection() {
         "https://generativelanguage.googleapis.com",
         "fixture",
         "gemini-fixture",
-        FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+        FakeTransport::successful(),
     );
     let mut bytes = b"RIFF&\x00\x00\x00WAVEfmt ".to_vec();
     for n in [16u32, 65537, 16000, 32000, 1048578] {
@@ -125,7 +125,7 @@ fn scoped_team_media_reaches_only_the_authorized_source_in_the_main_request() {
         "https://generativelanguage.googleapis.com",
         "fixture",
         "gemini-fixture",
-        FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+        FakeTransport::successful(),
     )
     .with_scoped_user_media(Some((source, media.into())));
     for (query_source, current, expected) in [
@@ -191,7 +191,7 @@ fn scoped_team_media_keeps_current_files_when_an_older_pdf_would_exceed_gemini_b
         "https://generativelanguage.googleapis.com",
         "fixture",
         "gemini-fixture",
-        FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+        FakeTransport::successful(),
     )
     .with_scoped_user_media(Some((source, media.into())));
 
@@ -1094,7 +1094,7 @@ async fn main_request_preserves_source_thinking_type_before_wire_projection() {
             "https://api.anthropic.com",
             "native",
             "claude-opus-4-6",
-            FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+            FakeTransport::successful(),
         )
         .with_thinking(thinking);
         let mut main = MessagesCreateRequest::new(
@@ -1201,7 +1201,7 @@ fn main_request_retains_scalar_shape_sources_through_adjacent_user_merge() {
         "https://api.anthropic.com",
         "native",
         "claude-opus-4-6",
-        FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+        FakeTransport::successful(),
     );
     let scalar = MessageId::new();
     let array = MessageId::new();

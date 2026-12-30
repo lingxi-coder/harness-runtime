@@ -1372,14 +1372,11 @@ async fn reset_after_async_hook_prompt_preparation_blocks_main_request_dispatch(
         dispatched: std::sync::atomic::AtomicBool::new(false),
     });
     let orch = ConversationOrchestrator::into_shared(
-        ConversationOrchestrator::new(
+        crate::test_session::new(
             OrchestratorConfig::default(),
             api.clone(),
             Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             std::env::temp_dir(),
         )
         .with_async_hook_responses(Arc::new(GuardedRewakeResponses {
@@ -1986,17 +1983,7 @@ async fn system_prompt_reflects_session_cwd_swap() {
     // attachment must show the swapped primary working directory.
     let boot_cwd = std::path::PathBuf::from("/tmp/lingxi-session-cwd-boot-fixture");
     let session_cwd = tool_api::SessionCwd::new(boot_cwd.clone(), vec![boot_cwd.clone()]);
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        boot_cwd.clone(),
-    )
-    .with_session_cwd(session_cwd.clone());
+    let orch = crate::test_session::empty(boot_cwd.clone()).with_session_cwd(session_cwd.clone());
 
     let before_rows = orch.environment_prompt_ingress_attachments().await;
     let before_row = before_rows.first().expect("boot environment attachment");
@@ -2040,16 +2027,7 @@ async fn system_prompt_reflects_session_cwd_swap() {
 async fn system_prompt_cwd_stays_at_boot_cwd_when_never_swapped() {
     // A caller without a shared SessionCwd override announces its boot cwd.
     let boot_cwd = std::path::PathBuf::from("/tmp/lingxi-session-cwd-inert-fixture");
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        boot_cwd.clone(),
-    );
+    let orch = crate::test_session::empty(boot_cwd.clone());
 
     let rows = orch.environment_prompt_ingress_attachments().await;
     let environment = rows.first().expect("boot environment attachment");
@@ -2085,17 +2063,8 @@ async fn git_status_stays_frozen_after_session_cwd_swap() {
     init_repo(worktree.path(), "worktree-only.txt");
 
     let session_cwd = tool_api::SessionCwd::new(boot.path().to_path_buf(), Vec::new());
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        boot.path().to_path_buf(),
-    )
-    .with_session_cwd(session_cwd.clone());
+    let orch =
+        crate::test_session::empty(boot.path().to_path_buf()).with_session_cwd(session_cwd.clone());
 
     let before = orch.context_announcement_messages().await;
     let before_context = orch
@@ -2219,14 +2188,11 @@ async fn streaming_turn_aborts_pending_startup_prewarm_before_opening_stream() {
 #[tokio::test]
 async fn host_shutdown_joins_blocked_startup_prewarm_and_rejects_late_registration() {
     let api = Arc::new(BlockingPrewarmApiClient::new());
-    let orch = ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
+    let orch = ConversationOrchestrator::into_shared(crate::test_session::new(
         OrchestratorConfig::default(),
         api.clone(),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     ));
     let weak = Arc::downgrade(&orch);
@@ -2261,14 +2227,11 @@ async fn host_shutdown_joins_blocked_startup_prewarm_and_rejects_late_registrati
 #[tokio::test]
 async fn clear_session_aborts_startup_prewarm_and_closes_responses_websocket_session() {
     let api = Arc::new(MockApiClient::new(vec![]));
-    let orch = Arc::new(ConversationOrchestrator::new(
+    let orch = Arc::new(crate::test_session::new(
         OrchestratorConfig::default(),
         api.clone(),
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     ));
 
@@ -2932,14 +2895,9 @@ async fn rewake_end_events(output: &MockOutputStream) -> Vec<String> {
 async fn the_task_notification_rewake_precheck_emits_its_end_turn() {
     // Cancelled: returns Cancelled AND still emits, unlike the main entry.
     let output = Arc::new(MockOutputStream::new());
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
+    let orch = crate::test_session::with_tools(
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         output.clone(),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     );
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -2959,14 +2917,9 @@ async fn the_task_notification_rewake_precheck_emits_its_end_turn() {
 
     // Nothing pending and not cancelled: EndTurn, and the same emit.
     let output = Arc::new(MockOutputStream::new());
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
+    let orch = crate::test_session::with_tools(
         Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         output.clone(),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     );
     let outcome = orch

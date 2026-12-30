@@ -20,57 +20,29 @@
 //!    break the (best-effort) fire helper.
 //! 4. No `SessionEnd` hook registered ⇒ firing is a strict no-op (nothing
 //!    observed), so a session with no session-lifecycle hooks is unaffected.
+#[path = "common/session_hook.rs"]
+mod session_hook;
+use session_hook::{load_session_mod, orch_with, with_session_mod};
+#[path = "common/builtin_hook.rs"]
+mod builtin_hook;
+use builtin_hook::builtin_hook;
+#[path = "common/unused_host.rs"]
+mod unused_host;
+use unused_host::{UnusedHttp, UnusedRuntime};
+
 use async_trait::async_trait;
-use hooks::definition::{HookDefinition, HookExecutor as DefHookExecutor, HookSource};
 use hooks::events::{HookEvent, HookEventType};
 use hooks::executor::BuiltinHookHandler;
 use hooks::registry::{HookContext, HookRegistry};
 use hooks::response::{HookOutcome, HookResult};
 use hooks::HookExecutorImpl;
-use lingxi_core::host::{HttpError, HttpTransport, RuntimeError, RuntimeSpawner};
-use lingxi_core::types::{HookId, HttpRequest, HttpResponse};
 use orchestrator::test_support::{
     MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
 };
 use orchestrator::{ConversationOrchestrator, OrchestratorConfig};
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use tokio::sync::RwLock;
 use tool_api::registry::ToolRegistry;
-
-// ---- unused HTTP / Runtime stubs (Builtin hooks never touch them) ----
-struct UnusedHttp;
-#[async_trait]
-impl HttpTransport for UnusedHttp {
-    async fn request(&self, _req: HttpRequest) -> Result<HttpResponse, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-    async fn stream_sse(
-        &self,
-        _req: HttpRequest,
-    ) -> Result<lingxi_core::host::http::SseStream, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-}
-struct UnusedRuntime;
-#[async_trait]
-impl RuntimeSpawner for UnusedRuntime {
-    async fn spawn(
-        &self,
-        _name: &str,
-        _task: Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-    ) -> Result<lingxi_core::host::BackgroundTaskHandle, RuntimeError> {
-        Err(RuntimeError::Internal("unused".into()))
-    }
-    async fn sleep(&self, _d: Duration) {}
-    async fn cancel(
-        &self,
-        _h: &lingxi_core::host::BackgroundTaskHandle,
-    ) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-}
 
 /// Records the `reason` of every `SessionEnd` event it sees so the test can
 /// assert exactly which one fired (a pass-through observer — no decision).
@@ -113,41 +85,6 @@ impl BuiltinHookHandler for FailingHandler {
             response: None,
         }
     }
-}
-
-fn builtin_hook(handler_id: &str, event_type: HookEventType) -> HookDefinition {
-    HookDefinition {
-        id: HookId::new(),
-        name: handler_id.into(),
-        events: vec![event_type],
-        if_condition: None,
-        executor: DefHookExecutor::Builtin {
-            handler_id: handler_id.into(),
-        },
-        source: HookSource::Settings(lingxi_core::types::SettingsScope::User),
-        blocking: true,
-        timeout: None,
-        priority: 0,
-        once: false,
-        status_message: None,
-        async_rewake: false,
-        async_timeout: None,
-        rewake_message: None,
-        on_failure: None,
-    }
-}
-
-fn orch_with(hooks: Arc<HookExecutorImpl>) -> ConversationOrchestrator {
-    ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(ToolRegistry::new()),
-        hooks,
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::env::temp_dir(),
-    )
 }
 
 #[tokio::test]
@@ -193,38 +130,8 @@ async fn mod_session_end_receives_resume_identity_at_teardown() {
         "#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "end-mod",
-        dir.path(),
-        &module,
-        lingxi_core::types::utf16_json::Utf16JsonProjection::from_serde_value(&serde_json::json!(
-            {}
-        ))
-        .expect("generated Mod options are representable"),
-    )
-    .await
-    .unwrap();
-    let mut registry = HookRegistry::new();
-    registry.set_mod_host(host);
-    let registry = Arc::new(RwLock::new(registry));
-    let exec = Arc::new(HookExecutorImpl::new(
-        registry.clone(),
-        Arc::new(UnusedHttp),
-        Arc::new(UnusedRuntime),
-    ));
-    let output = Arc::new(MockOutputStream::new());
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(ToolRegistry::new()),
-        exec,
-        Arc::new(NoOpPermissionGate),
-        output.clone(),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::env::temp_dir(),
-    )
-    .with_hook_registry(registry);
+    let host = load_session_mod("end-mod", &dir, &module).await;
+    let (orch, output) = with_session_mod(host);
     orch.fire_session_end("prompt_input_exit").await;
     orch.fire_session_end("other").await;
     let logs: Vec<_> = output
@@ -272,18 +179,7 @@ async fn mod_state_resets_on_session_end_and_clear_with_monotonic_versions() {
     "#,
     )
     .unwrap();
-    let host = hooks::mods::ModHost::start(None).await.unwrap();
-    host.load(
-        "state-end",
-        dir.path(),
-        &module,
-        lingxi_core::types::utf16_json::Utf16JsonProjection::from_serde_value(&serde_json::json!(
-            {}
-        ))
-        .expect("generated Mod options are representable"),
-    )
-    .await
-    .unwrap();
+    let host = load_session_mod("state-end", &dir, &module).await;
     let mut registry = HookRegistry::new();
     registry.set_mod_host(host.clone());
     let registry = Arc::new(RwLock::new(registry));

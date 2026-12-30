@@ -21,13 +21,7 @@ async fn ptl_response_surfaces_context_overflow_with_gap() {
     let adapter = make_adapter(transport);
 
     let result = adapter
-        .messages_create(crate::MessagesCreateRequest::new(
-            "claude-sonnet-4-20250514",
-            None,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ))
+        .messages_create(empty_request("claude-sonnet-4-20250514"))
         .await;
 
     match classified_error(&result) {
@@ -56,13 +50,7 @@ async fn repeated_identical_non_stream_overflow_stops_after_one_adjustment() {
     let adapter = make_adapter(transport.clone())
         .with_thinking(crate::model::thinking::ThinkingConfig::Disabled);
 
-    let mut request = crate::MessagesCreateRequest::new(
-        "claude-sonnet-4-20250514",
-        None,
-        None,
-        Vec::new(),
-        Vec::new(),
-    );
+    let mut request = empty_request("claude-sonnet-4-20250514");
     request.opts.max_output_tokens = Some(32_000);
     let result = adapter.messages_create(request).await;
 

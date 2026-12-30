@@ -63,8 +63,6 @@ mod tests {
     use tool_api::registry::ToolRegistry;
     use tool_api::tool_trait::{
         DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError,
-        ToolInputRepairMetadata, ToolInputRepairSchema, ToolInputSchemaProvenance,
-        ToolStaticContext, ValidationError,
     };
 
     trait IntoTestToolInput {
@@ -115,32 +113,72 @@ mod tests {
         };
     }
 
-    /// Build an orchestrator with an EMPTY tool registry. Used to exercise the
-    /// unknown-tool short-circuit path.
-    fn orch_empty() -> ConversationOrchestrator {
-        ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
-            Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
+    async fn empty_history_executor(orch: &ConversationOrchestrator) -> StreamingToolExecutor<'_> {
+        StreamingToolExecutor::try_new(orch, Vec::new(), 0)
+            .await
+            .unwrap()
+    }
+
+    impl StreamingToolExecutor<'_> {
+        async fn drain_with_timeout(&mut self) -> Option<usize> {
+            tokio::time::timeout(std::time::Duration::from_secs(5), self.drain_one())
+                .await
+                .unwrap()
+        }
+
+        async fn add_empty_tool(&mut self, id: ToolUseId, name: &str, assistant_id: MessageId) {
+            self.add_tool(
+                id,
+                name.into(),
+                project_test_tool_input(json!({})),
+                None,
+                assistant_id,
+            )
+            .await;
+        }
+    }
+
+    async fn cancellable_executor<'a>(
+        orch: &'a ConversationOrchestrator,
+        user_cancel: &tokio_util::sync::CancellationToken,
+    ) -> StreamingToolExecutor<'a> {
+        StreamingToolExecutor::try_new_with_user_cancel(orch, Vec::new(), 0, user_cancel.clone())
+            .await
+            .unwrap()
+    }
+
+    fn orch_with_registry(registry: ToolRegistry) -> ConversationOrchestrator {
+        crate::test_session::with_tools(
+            Arc::new(registry),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         )
     }
 
+    /// Build an orchestrator with an EMPTY tool registry. Used to exercise the
+    /// unknown-tool short-circuit path.
+    fn orch_empty() -> ConversationOrchestrator {
+        crate::test_session::empty(PathBuf::from("/tmp"))
+    }
+
     fn background_context_orch(sink: Arc<MockOutputStream>) -> Arc<ConversationOrchestrator> {
-        ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
+        ConversationOrchestrator::into_shared(crate::test_session::with_tools(
             Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             sink,
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         ))
+    }
+
+    fn successful_tool_result() -> ToolCallResult {
+        ToolCallResult {
+            data: source_json!({ "content": "ok" }),
+            model_content: None,
+            new_messages: vec![],
+            context_modifier: None,
+            is_error: false,
+            mcp_meta: None,
+            subagent_hooks_fired: false,
+        }
     }
 
     /// A minimal concurrency-safe tool for the "known tool" path test.
@@ -154,56 +192,15 @@ mod tests {
         fn name(&self) -> &str {
             "SafeTool"
         }
-        fn input_schema(&self) -> &Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<Utf16JsonProjection> =
-                once_cell::sync::Lazy::new(|| {
-                    Utf16JsonProjection::from_serde_value(
-                        &json!({ "type": "object", "properties": {} }),
-                    )
-                    .unwrap()
-                });
-            &SCHEMA
-        }
+        crate::test_tool::schema!({"type": "object", "properties": {}});
 
-        fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-            ToolInputRepairMetadata::Known {
-                schema: ToolInputRepairSchema::Advertised,
-                schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(&self, _input: &Utf16JsonProjection) -> bool {
-            true
-        }
-        fn is_read_only(&self, _input: &Utf16JsonProjection) -> bool {
-            true
-        }
-        async fn validate_input(
-            &self,
-            _input: &Utf16JsonProjection,
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
+        crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
         async fn check_permissions(
             &self,
             _input: &Utf16JsonProjection,
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -224,16 +221,7 @@ mod tests {
             if let Some(call_entries) = &self.call_entries {
                 call_entries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
-            Ok(ToolCallResult {
-                data: source_json!({ "content": "ok" }),
-
-                model_content: None,
-                new_messages: vec![],
-                context_modifier: None,
-                is_error: false,
-                mcp_meta: None,
-                subagent_hooks_fired: false,
-            })
+            Ok(successful_tool_result())
         }
     }
 
@@ -253,39 +241,10 @@ mod tests {
         fn name(&self) -> &str {
             "ModOutcome"
         }
-        fn input_schema(&self) -> &Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<Utf16JsonProjection> =
-                once_cell::sync::Lazy::new(|| source_json!({"type":"object","properties":{}}));
-            &SCHEMA
-        }
-        fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-            ToolInputRepairMetadata::Known {
-                schema: ToolInputRepairSchema::Advertised,
-                schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
+        crate::test_tool::schema!({"type": "object", "properties": {}});
+        crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
         fn persistence_threshold(&self) -> Option<usize> {
             Some(64 * 1024)
-        }
-        fn is_read_only(&self, _input: &Utf16JsonProjection) -> bool {
-            true
-        }
-        fn is_concurrency_safe(&self, _input: &Utf16JsonProjection) -> bool {
-            true
-        }
-        async fn validate_input(
-            &self,
-            _input: &Utf16JsonProjection,
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
         }
         async fn check_permissions(
             &self,
@@ -313,14 +272,7 @@ mod tests {
                     metadata: Default::default(),
                 };
             }
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: Default::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -400,14 +352,9 @@ mod tests {
         }));
         let sink = Arc::new(MockOutputStream::new());
         let orch = ConversationOrchestrator::into_shared(
-            ConversationOrchestrator::new(
-                OrchestratorConfig::default(),
-                Arc::new(MockApiClient::new(vec![])),
+            crate::test_session::with_tools(
                 Arc::new(tools),
-                noop_hook_executor(),
-                Arc::new(NoOpPermissionGate),
                 sink.clone(),
-                Arc::new(StaticMemoryProvider::empty()),
                 dir.path().to_path_buf(),
             )
             .with_hook_registry(Arc::new(tokio::sync::RwLock::new(hooks))),
@@ -457,9 +404,7 @@ mod tests {
             let (_dir, orch, sink, calls) =
                 mod_outcome_fixture(&format!("const core = await next(e); {answer}")).await;
             let id = ToolUseId::new();
-            let mut executor = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-                .await
-                .unwrap();
+            let mut executor = empty_history_executor(&orch).await;
             executor
                 .add_tool(
                     id.clone(),
@@ -469,12 +414,7 @@ mod tests {
                     MessageId::new(),
                 )
                 .await;
-            assert_eq!(
-                tokio::time::timeout(std::time::Duration::from_secs(5), executor.drain_one())
-                    .await
-                    .unwrap(),
-                Some(0)
-            );
+            assert_eq!(executor.drain_with_timeout().await, Some(0));
             let results = executor.take_newly_completed();
             assert_eq!(results.len(), 1);
             assert_eq!(
@@ -532,24 +472,11 @@ mod tests {
             ))
             .await;
             let id = ToolUseId::new();
-            let mut executor = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-                .await
-                .unwrap();
+            let mut executor = empty_history_executor(&orch).await;
             executor
-                .add_tool(
-                    id.clone(),
-                    "ModOutcome".into(),
-                    source_json!({}),
-                    None,
-                    MessageId::new(),
-                )
+                .add_empty_tool(id.clone(), "ModOutcome", MessageId::new())
                 .await;
-            assert_eq!(
-                tokio::time::timeout(std::time::Duration::from_secs(5), executor.drain_one())
-                    .await
-                    .unwrap(),
-                Some(0)
-            );
+            assert_eq!(executor.drain_with_timeout().await, Some(0));
             let results = executor.take_newly_completed();
             assert_eq!(results.len(), 1);
             assert_eq!(
@@ -598,17 +525,9 @@ mod tests {
         )
         .await;
         let id = ToolUseId::new();
-        let mut executor = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut executor = empty_history_executor(&orch).await;
         executor
-            .add_tool(
-                id.clone(),
-                "ModOutcome".into(),
-                source_json!({}),
-                None,
-                MessageId::new(),
-            )
+            .add_empty_tool(id.clone(), "ModOutcome", MessageId::new())
             .await;
         tokio::time::timeout(std::time::Duration::from_secs(5), gate.entered.notified())
             .await
@@ -623,12 +542,7 @@ mod tests {
             "the first physical call still counts as entered"
         );
         gate.release.notify_one();
-        assert_eq!(
-            tokio::time::timeout(std::time::Duration::from_secs(5), executor.drain_one())
-                .await
-                .unwrap(),
-            Some(0)
-        );
+        assert_eq!(executor.drain_with_timeout().await, Some(0));
         assert_eq!(
             calls.load(std::sync::atomic::Ordering::SeqCst),
             1,
@@ -649,24 +563,11 @@ mod tests {
             mod_outcome_fixture("const core = await next(e); return {...core,result:'rewritten'};")
                 .await;
         let id = ToolUseId::new();
-        let mut executor = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut executor = empty_history_executor(&orch).await;
         executor
-            .add_tool(
-                id.clone(),
-                "ModOutcome".into(),
-                source_json!({}),
-                None,
-                MessageId::new(),
-            )
+            .add_empty_tool(id.clone(), "ModOutcome", MessageId::new())
             .await;
-        assert_eq!(
-            tokio::time::timeout(std::time::Duration::from_secs(5), executor.drain_one())
-                .await
-                .unwrap(),
-            Some(0)
-        );
+        assert_eq!(executor.drain_with_timeout().await, Some(0));
         let results = executor.take_newly_completed();
         assert_eq!(results.len(), 1);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -765,6 +666,28 @@ mod tests {
         }
     }
 
+    fn session_builtin_hook(name: &str, event: hooks::HookEventType) -> hooks::HookDefinition {
+        hooks::HookDefinition {
+            id: lingxi_core::types::HookId::new(),
+            name: name.into(),
+            events: vec![event],
+            if_condition: None,
+            executor: hooks::definition::HookExecutor::Builtin {
+                handler_id: name.into(),
+            },
+            source: hooks::definition::HookSource::Session,
+            blocking: true,
+            timeout: None,
+            priority: 0,
+            once: false,
+            status_message: None,
+            async_rewake: false,
+            async_timeout: None,
+            rewake_message: None,
+            on_failure: None,
+        }
+    }
+
     async fn mod_publication_effects_fixture(
         tool: &str,
         body: &str,
@@ -813,45 +736,15 @@ mod tests {
         mod_registry.set_mod_host(host);
 
         let mut hook_registry = hooks::HookRegistry::new();
-        hook_registry.register(hooks::HookDefinition {
-            id: lingxi_core::types::HookId::new(),
-            name: "per-run-post-context".into(),
-            events: vec![hooks::HookEventType::PostToolUse],
-            if_condition: None,
-            executor: hooks::definition::HookExecutor::Builtin {
-                handler_id: "per-run-post-context".into(),
-            },
-            source: hooks::definition::HookSource::Session,
-            blocking: true,
-            timeout: None,
-            priority: 0,
-            once: false,
-            status_message: None,
-            async_rewake: false,
-            async_timeout: None,
-            rewake_message: None,
-            on_failure: None,
-        });
+        hook_registry.register(session_builtin_hook(
+            "per-run-post-context",
+            hooks::HookEventType::PostToolUse,
+        ));
         if pre_defer {
-            hook_registry.register(hooks::HookDefinition {
-                id: lingxi_core::types::HookId::new(),
-                name: "per-run-pre-defer".into(),
-                events: vec![hooks::HookEventType::PreToolUse],
-                if_condition: None,
-                executor: hooks::definition::HookExecutor::Builtin {
-                    handler_id: "per-run-pre-defer".into(),
-                },
-                source: hooks::definition::HookSource::Session,
-                blocking: true,
-                timeout: None,
-                priority: 0,
-                once: false,
-                status_message: None,
-                async_rewake: false,
-                async_timeout: None,
-                rewake_message: None,
-                on_failure: None,
-            });
+            hook_registry.register(session_builtin_hook(
+                "per-run-pre-defer",
+                hooks::HookEventType::PreToolUse,
+            ));
         }
         let post_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let pre_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -967,9 +860,7 @@ mod tests {
             )
             .await;
             let id = ToolUseId::from("toolu_selected_output");
-            let mut executor = StreamingToolExecutor::try_new(&fixture.orch, Vec::new(), 0)
-                .await
-                .unwrap();
+            let mut executor = empty_history_executor(&fixture.orch).await;
             executor
                 .add_tool(
                     id.clone(),
@@ -979,12 +870,7 @@ mod tests {
                     MessageId::new(),
                 )
                 .await;
-            assert_eq!(
-                tokio::time::timeout(std::time::Duration::from_secs(5), executor.drain_one())
-                    .await
-                    .unwrap(),
-                Some(0)
-            );
+            assert_eq!(executor.drain_with_timeout().await, Some(0));
             let results = executor.take_newly_completed();
             assert_eq!(results.len(), 1);
             assert_eq!(
@@ -1083,24 +969,11 @@ mod tests {
                 .history
                 .push(assistant.clone());
             fixture.orch.persist_message_to_jsonl(&assistant).await;
-            let mut executor = StreamingToolExecutor::try_new(&fixture.orch, Vec::new(), 0)
-                .await
-                .unwrap();
+            let mut executor = empty_history_executor(&fixture.orch).await;
             executor
-                .add_tool(
-                    id.clone(),
-                    "ModOutcome".into(),
-                    source_json!({}),
-                    None,
-                    assistant_id,
-                )
+                .add_empty_tool(id.clone(), "ModOutcome", assistant_id)
                 .await;
-            assert_eq!(
-                tokio::time::timeout(std::time::Duration::from_secs(5), executor.drain_one())
-                    .await
-                    .unwrap(),
-                Some(0)
-            );
+            assert_eq!(executor.drain_with_timeout().await, Some(0));
             let results = executor.take_newly_completed();
             assert_eq!(results.len(), 1);
             assert_eq!(results[0].block.is_none(), selected_attempt.is_some());
@@ -1566,24 +1439,11 @@ mod tests {
         let fixture =
             mod_publication_effects_fixture_with_defer("ModOutcome", "return await next(e);", true)
                 .await;
-        let mut executor = StreamingToolExecutor::try_new(&fixture.orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut executor = empty_history_executor(&fixture.orch).await;
         executor
-            .add_tool(
-                ToolUseId::new(),
-                "ModOutcome".into(),
-                source_json!({}),
-                None,
-                MessageId::new(),
-            )
+            .add_empty_tool(ToolUseId::new(), "ModOutcome", MessageId::new())
             .await;
-        assert_eq!(
-            tokio::time::timeout(std::time::Duration::from_secs(5), executor.drain_one())
-                .await
-                .unwrap(),
-            Some(0)
-        );
+        assert_eq!(executor.drain_with_timeout().await, Some(0));
         let results = executor.take_newly_completed();
         assert_eq!(results.len(), 1);
         assert!(results[0].block.is_none());
@@ -1659,12 +1519,7 @@ mod tests {
                 .await
                 .unwrap();
             add_end_tool_with_request_history(&mut executor, history).await;
-            assert_eq!(
-                tokio::time::timeout(std::time::Duration::from_secs(5), executor.drain_one())
-                    .await
-                    .unwrap(),
-                Some(0)
-            );
+            assert_eq!(executor.drain_with_timeout().await, Some(0));
             let results = executor.take_newly_completed();
             assert_eq!(
                 fixture.post_calls.load(std::sync::atomic::Ordering::SeqCst),
@@ -1709,12 +1564,7 @@ mod tests {
                 .await
                 .unwrap();
             add_end_tool_with_request_history(&mut executor, history).await;
-            assert_eq!(
-                tokio::time::timeout(std::time::Duration::from_secs(5), executor.drain_one())
-                    .await
-                    .unwrap(),
-                Some(0)
-            );
+            assert_eq!(executor.drain_with_timeout().await, Some(0));
             let mut results = executor.take_newly_completed();
             assert_eq!(
                 fixture.post_calls.load(std::sync::atomic::Ordering::SeqCst),
@@ -1786,24 +1636,11 @@ mod tests {
             ),
         ] {
             let fixture = mod_publication_effects_fixture("ModOutcome", body).await;
-            let mut executor = StreamingToolExecutor::try_new(&fixture.orch, Vec::new(), 0)
-                .await
-                .unwrap();
+            let mut executor = empty_history_executor(&fixture.orch).await;
             executor
-                .add_tool(
-                    ToolUseId::new(),
-                    "ModOutcome".into(),
-                    source_json!({}),
-                    None,
-                    MessageId::new(),
-                )
+                .add_empty_tool(ToolUseId::new(), "ModOutcome", MessageId::new())
                 .await;
-            assert_eq!(
-                tokio::time::timeout(std::time::Duration::from_secs(5), executor.drain_one())
-                    .await
-                    .unwrap(),
-                Some(0)
-            );
+            assert_eq!(executor.drain_with_timeout().await, Some(0));
             let results = executor.take_newly_completed();
             assert_eq!(
                 fixture.post_calls.load(std::sync::atomic::Ordering::SeqCst),
@@ -1912,24 +1749,11 @@ mod tests {
     #[tokio::test]
     async fn streaming_mod_cancelled_result_cannot_publish_hook_attachments_on_cold_resume() {
         let fixture = mod_publication_effects_fixture("ModOutcome", "return await next(e);").await;
-        let mut executor = StreamingToolExecutor::try_new(&fixture.orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut executor = empty_history_executor(&fixture.orch).await;
         executor
-            .add_tool(
-                ToolUseId::new(),
-                "ModOutcome".into(),
-                source_json!({}),
-                None,
-                MessageId::new(),
-            )
+            .add_empty_tool(ToolUseId::new(), "ModOutcome", MessageId::new())
             .await;
-        assert_eq!(
-            tokio::time::timeout(std::time::Duration::from_secs(5), executor.drain_one())
-                .await
-                .unwrap(),
-            Some(0)
-        );
+        assert_eq!(executor.drain_with_timeout().await, Some(0));
         let results = executor.take_newly_completed();
         assert_eq!(
             fixture.post_calls.load(std::sync::atomic::Ordering::SeqCst),
@@ -1995,6 +1819,19 @@ mod tests {
         verbose: bool,
     }
 
+    fn context_recording_registry(
+        return_context_layer: bool,
+    ) -> (ToolRegistry, W1ContextRecordingTool) {
+        let mut registry = ToolRegistry::new();
+        let recorder = W1ContextRecordingTool {
+            return_context_layer,
+            ..Default::default()
+        };
+        registry.register_builtin(Arc::new(recorder.clone()));
+        (registry, recorder)
+    }
+
+    #[derive(Clone, Default)]
     struct W1ContextRecordingTool {
         captured: Arc<Mutex<Vec<CapturedW1Context>>>,
         first_started: Arc<Notify>,
@@ -2031,29 +1868,9 @@ mod tests {
             "DetachedContinuation"
         }
 
-        fn input_schema(&self) -> &Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<Utf16JsonProjection> =
-                once_cell::sync::Lazy::new(|| {
-                    Utf16JsonProjection::from_serde_value(&json!({ "type": "object" })).unwrap()
-                });
-            &SCHEMA
-        }
+        crate::test_tool::schema!({"type": "object"});
 
-        fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-            ToolInputRepairMetadata::Known {
-                schema: ToolInputRepairSchema::Advertised,
-                schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
-
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-
-        fn max_result_size_chars(&self) -> usize {
-            1024
-        }
+        crate::test_tool::metadata!(max_chars = 1024);
 
         fn is_concurrency_safe(&self, input: &Utf16JsonProjection) -> bool {
             input.at_pointer("/safe").and_then(|value| value.as_bool()) == Some(true)
@@ -2063,29 +1880,13 @@ mod tests {
             true
         }
 
-        async fn validate_input(
-            &self,
-            _input: &Utf16JsonProjection,
-
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
-
         async fn check_permissions(
             &self,
             _input: &Utf16JsonProjection,
 
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "detached continuation test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("detached continuation test")
         }
 
         async fn description(
@@ -2188,41 +1989,15 @@ mod tests {
         fn name(&self) -> &str {
             "W1Capture"
         }
-        fn input_schema(&self) -> &Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<Utf16JsonProjection> =
-                once_cell::sync::Lazy::new(|| {
-                    Utf16JsonProjection::from_serde_value(&json!({ "type": "object" })).unwrap()
-                });
-            &SCHEMA
-        }
+        crate::test_tool::schema!({"type": "object"});
 
-        fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-            ToolInputRepairMetadata::Known {
-                schema: ToolInputRepairSchema::Advertised,
-                schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::metadata!(max_chars = 1024);
 
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024
-        }
         fn is_concurrency_safe(&self, input: &Utf16JsonProjection) -> bool {
             input.at_pointer("/hold").and_then(|value| value.as_bool()) != Some(true)
         }
         fn is_read_only(&self, _input: &Utf16JsonProjection) -> bool {
             true
-        }
-        async fn validate_input(
-            &self,
-            _input: &Utf16JsonProjection,
-
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
         }
         async fn check_permissions(
             &self,
@@ -2230,14 +2005,7 @@ mod tests {
 
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -2371,46 +2139,9 @@ mod tests {
             "ProgressFlood"
         }
 
-        fn input_schema(&self) -> &Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<Utf16JsonProjection> =
-                once_cell::sync::Lazy::new(|| {
-                    Utf16JsonProjection::from_serde_value(&json!({ "type": "object" })).unwrap()
-                });
-            &SCHEMA
-        }
+        crate::test_tool::schema!({"type": "object"});
 
-        fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-            ToolInputRepairMetadata::Known {
-                schema: ToolInputRepairSchema::Advertised,
-                schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
-
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-
-        fn max_result_size_chars(&self) -> usize {
-            1024
-        }
-
-        fn is_concurrency_safe(&self, _input: &Utf16JsonProjection) -> bool {
-            true
-        }
-
-        fn is_read_only(&self, _input: &Utf16JsonProjection) -> bool {
-            true
-        }
-
-        async fn validate_input(
-            &self,
-            _input: &Utf16JsonProjection,
-
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
+        crate::test_tool::metadata!(max_chars = 1024, concurrent = true, read_only = true);
 
         async fn check_permissions(
             &self,
@@ -2418,14 +2149,7 @@ mod tests {
 
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "progress-reset regression".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("progress-reset regression")
         }
 
         async fn description(
@@ -2564,14 +2288,9 @@ mod tests {
             blocked_send_finished: Arc::clone(&blocked_send_finished),
             release: Arc::new(Mutex::new(Some(release_rx))),
         }) as Arc<dyn Tool>);
-        let orch = ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
+        let orch = ConversationOrchestrator::into_shared(crate::test_session::with_tools(
             Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             sink.clone(),
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         ));
         ProgressFloodFixture {
@@ -2600,46 +2319,9 @@ mod tests {
             "ParkedPermission"
         }
 
-        fn input_schema(&self) -> &Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<Utf16JsonProjection> =
-                once_cell::sync::Lazy::new(|| {
-                    Utf16JsonProjection::from_serde_value(&json!({ "type": "object" })).unwrap()
-                });
-            &SCHEMA
-        }
+        crate::test_tool::schema!({"type": "object"});
 
-        fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-            ToolInputRepairMetadata::Known {
-                schema: ToolInputRepairSchema::Advertised,
-                schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
-
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-
-        fn max_result_size_chars(&self) -> usize {
-            1024
-        }
-
-        fn is_concurrency_safe(&self, _input: &Utf16JsonProjection) -> bool {
-            true
-        }
-
-        fn is_read_only(&self, _input: &Utf16JsonProjection) -> bool {
-            true
-        }
-
-        async fn validate_input(
-            &self,
-            _input: &Utf16JsonProjection,
-
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
+        crate::test_tool::metadata!(max_chars = 1024, concurrent = true, read_only = true);
 
         async fn check_permissions(
             &self,
@@ -2659,24 +2341,10 @@ mod tests {
                     std::sync::atomic::Ordering::SeqCst,
                 );
                 self.first_permission_finished.notify_one();
-                return permission::PermissionResult::Allow {
-                    reason: permission::PermissionDecisionReason::Other {
-                        reason: "scheduler reset".into(),
-                    },
-                    updated_input: None,
-                    update_destination: None,
-                    metadata: permission::result::PermissionMetadata::default(),
-                };
+                return crate::test_tool::allow("scheduler reset");
             }
 
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
 
         async fn description(
@@ -2720,29 +2388,9 @@ mod tests {
             "ActorQueue"
         }
 
-        fn input_schema(&self) -> &Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<Utf16JsonProjection> =
-                once_cell::sync::Lazy::new(|| {
-                    Utf16JsonProjection::from_serde_value(&json!({ "type": "object" })).unwrap()
-                });
-            &SCHEMA
-        }
+        crate::test_tool::schema!({"type": "object"});
 
-        fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-            ToolInputRepairMetadata::Known {
-                schema: ToolInputRepairSchema::Advertised,
-                schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
-
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-
-        fn max_result_size_chars(&self) -> usize {
-            1024
-        }
+        crate::test_tool::metadata!(max_chars = 1024);
 
         fn is_concurrency_safe(&self, input: &Utf16JsonProjection) -> bool {
             input.at_pointer("/safe").and_then(|value| value.as_bool()) == Some(true)
@@ -2752,29 +2400,13 @@ mod tests {
             true
         }
 
-        async fn validate_input(
-            &self,
-            _input: &Utf16JsonProjection,
-
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
-
         async fn check_permissions(
             &self,
             _input: &Utf16JsonProjection,
 
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "actor queue test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("actor queue test")
         }
 
         async fn description(
@@ -2845,16 +2477,7 @@ mod tests {
             started,
             releases: Arc::new(Mutex::new(releases)),
         }));
-        let orch = ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(Vec::new())),
-            Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
-            PathBuf::from("/tmp"),
-        ));
+        let orch = ConversationOrchestrator::into_shared(orch_with_registry(registry));
         (orch, started_rx, release_senders)
     }
 
@@ -2898,45 +2521,13 @@ mod tests {
             &SCHEMA
         }
 
-        fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-            ToolInputRepairMetadata::Known {
-                schema: ToolInputRepairSchema::Advertised,
-                schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(&self, _input: &Utf16JsonProjection) -> bool {
-            true
-        }
-        fn is_read_only(&self, _input: &Utf16JsonProjection) -> bool {
-            true
-        }
-        async fn validate_input(
-            &self,
-            _input: &Utf16JsonProjection,
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
+        crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
         async fn check_permissions(
             &self,
             _input: &Utf16JsonProjection,
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -2954,16 +2545,7 @@ mod tests {
             _ctx: ToolUseContext,
             _tx: ToolProgressSender,
         ) -> Result<ToolCallResult, ToolError> {
-            Ok(ToolCallResult {
-                data: source_json!({ "content": "ok" }),
-
-                model_content: None,
-                new_messages: vec![],
-                context_modifier: None,
-                is_error: false,
-                mcp_meta: None,
-                subagent_hooks_fired: false,
-            })
+            Ok(successful_tool_result())
         }
     }
 
@@ -2971,16 +2553,7 @@ mod tests {
     fn orch_with_safe_tool() -> ConversationOrchestrator {
         let mut registry = ToolRegistry::new();
         registry.register_builtin(Arc::new(SafeTool::default()) as Arc<dyn Tool>);
-        ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
-            Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
-            PathBuf::from("/tmp"),
-        )
+        orch_with_registry(registry)
     }
 
     struct FixedPostToolContextHook;
@@ -3060,25 +2633,10 @@ mod tests {
 
     fn post_tool_context_hook_executor() -> Arc<hooks::executor::HookExecutorImpl> {
         let mut registry = hooks::HookRegistry::new();
-        registry.register(hooks::HookDefinition {
-            id: lingxi_core::types::HookId::new(),
-            name: "post-tool-context".into(),
-            events: vec![hooks::HookEventType::PostToolUse],
-            if_condition: None,
-            executor: hooks::definition::HookExecutor::Builtin {
-                handler_id: "post-tool-context".into(),
-            },
-            source: hooks::definition::HookSource::Session,
-            blocking: true,
-            timeout: None,
-            priority: 0,
-            once: false,
-            status_message: None,
-            async_rewake: false,
-            async_timeout: None,
-            rewake_message: None,
-            on_failure: None,
-        });
+        registry.register(session_builtin_hook(
+            "post-tool-context",
+            hooks::HookEventType::PostToolUse,
+        ));
         let mut executor = hooks::executor::HookExecutorImpl::new(
             Arc::new(tokio::sync::RwLock::new(registry)),
             Arc::new(UnusedHookHttp),
@@ -3279,6 +2837,29 @@ mod tests {
         )
     }
 
+    fn async_post_hook_orch(
+        streaming_api: Arc<dyn crate::StreamingApiClient>,
+        hook_executor: Arc<hooks::executor::HookExecutorImpl>,
+        provider: Arc<TestAsyncHookResponses>,
+    ) -> Arc<ConversationOrchestrator> {
+        let mut tools = ToolRegistry::new();
+        tools.register_builtin(Arc::new(SafeTool::default()) as Arc<dyn Tool>);
+        ConversationOrchestrator::into_shared(
+            ConversationOrchestrator::new_with_streaming(
+                OrchestratorConfig::default(),
+                Arc::new(MockApiClient::new(vec![])),
+                streaming_api,
+                Arc::new(tools),
+                hook_executor,
+                Arc::new(NoOpPermissionGate),
+                Arc::new(MockOutputStream::new()),
+                Arc::new(StaticMemoryProvider::empty()),
+                PathBuf::from("/tmp"),
+            )
+            .with_async_hook_responses(provider),
+        )
+    }
+
     #[tokio::test]
     async fn accepted_async_post_hook_rewakes_after_normal_executor_close() {
         let (
@@ -3299,23 +2880,7 @@ mod tests {
             crate::test_support_stream::message_delta_stop("end_turn"),
             message_stop(),
         ]]));
-        let streaming_api: Arc<dyn crate::StreamingApiClient> = streaming.clone();
-        let mut tools = ToolRegistry::new();
-        tools.register_builtin(Arc::new(SafeTool::default()) as Arc<dyn Tool>);
-        let orch = ConversationOrchestrator::into_shared(
-            ConversationOrchestrator::new_with_streaming(
-                OrchestratorConfig::default(),
-                Arc::new(MockApiClient::new(vec![])),
-                streaming_api,
-                Arc::new(tools),
-                hook_executor,
-                Arc::new(NoOpPermissionGate),
-                Arc::new(MockOutputStream::new()),
-                Arc::new(StaticMemoryProvider::empty()),
-                PathBuf::from("/tmp"),
-            )
-            .with_async_hook_responses(provider.clone()),
-        );
+        let orch = async_post_hook_orch(streaming.clone(), hook_executor, provider.clone());
 
         // Model the originating turn holding the gate while its W1 executor
         // closes. The async completion is then consumed by the production
@@ -3426,23 +2991,7 @@ mod tests {
             delayed_async_post_tool_hook();
         let provider = Arc::new(TestAsyncHookResponses::default());
         let streaming = Arc::new(MockStreamingApiClient::empty());
-        let streaming_api: Arc<dyn crate::StreamingApiClient> = streaming.clone();
-        let mut tools = ToolRegistry::new();
-        tools.register_builtin(Arc::new(SafeTool::default()) as Arc<dyn Tool>);
-        let orch = ConversationOrchestrator::into_shared(
-            ConversationOrchestrator::new_with_streaming(
-                OrchestratorConfig::default(),
-                Arc::new(MockApiClient::new(vec![])),
-                streaming_api,
-                Arc::new(tools),
-                hook_executor,
-                Arc::new(NoOpPermissionGate),
-                Arc::new(MockOutputStream::new()),
-                Arc::new(StaticMemoryProvider::empty()),
-                PathBuf::from("/tmp"),
-            )
-            .with_async_hook_responses(provider.clone()),
-        );
+        let orch = async_post_hook_orch(streaming.clone(), hook_executor, provider.clone());
         let original_session = orch.session.lock().await.session_id;
         let mut executor = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
             .await
@@ -3581,32 +3130,15 @@ mod tests {
         let mut registry = ToolRegistry::new();
         registry.register_builtin(Arc::new(SafeTool::default()) as Arc<dyn Tool>);
         registry.register_builtin(Arc::new(StrictSchemaSafeTool) as Arc<dyn Tool>);
-        ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
-            Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
-            PathBuf::from("/tmp"),
-        )
+        orch_with_registry(registry)
     }
 
     #[tokio::test]
     async fn add_unknown_tool_completes_immediately_with_wrapper() {
         let orch = ConversationOrchestrator::into_shared(orch_empty());
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
-        exec.add_tool(
-            ToolUseId::new(),
-            "Nope".into(),
-            project_test_tool_input(json!({})),
-            None,
-            MessageId::new(),
-        )
-        .await;
+        let mut exec = empty_history_executor(&orch).await;
+        exec.add_empty_tool(ToolUseId::new(), "Nope", MessageId::new())
+            .await;
         let t = &exec.tools[0];
         assert_eq!(t.status, ToolStatus::Completed);
         assert!(t.is_concurrency_safe);
@@ -3775,18 +3307,9 @@ mod tests {
         for name in names {
             registry.register_builtin(Arc::new(SafeToolNamed::new(name)) as Arc<dyn Tool>);
         }
-        ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
-            Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
-            PathBuf::from("/tmp"),
-        )
-        .with_coordinator_simple_mode_for_test(false)
-        .with_coordinator_pool_for_test(false, &[])
+        orch_with_registry(registry)
+            .with_coordinator_simple_mode_for_test(false)
+            .with_coordinator_pool_for_test(false, &[])
     }
 
     #[test]
@@ -3804,18 +3327,10 @@ mod tests {
     #[tokio::test]
     async fn observing_completed_actor_keeps_its_dispatch_payload_for_tn() {
         let orch = ConversationOrchestrator::into_shared(orch_with_safe_tool());
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut exec = empty_history_executor(&orch).await;
         let id = ToolUseId::new();
-        exec.add_tool(
-            id.clone(),
-            "SafeTool".into(),
-            project_test_tool_input(json!({})),
-            None,
-            MessageId::new(),
-        )
-        .await;
+        exec.add_empty_tool(id.clone(), "SafeTool", MessageId::new())
+            .await;
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
             exec.scheduler.wait_for_progress(),
@@ -3848,17 +3363,9 @@ mod tests {
             orch_with_named_tools(&["Agent", "Read"])
                 .with_coordinator_mode(Arc::new(StubCoordinatorMode { enabled: false })),
         );
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
-        exec.add_tool(
-            ToolUseId::new(),
-            "Read".into(),
-            project_test_tool_input(json!({})),
-            None,
-            MessageId::new(),
-        )
-        .await;
+        let mut exec = empty_history_executor(&orch).await;
+        exec.add_empty_tool(ToolUseId::new(), "Read", MessageId::new())
+            .await;
         assert_eq!(exec.tools[0].resolved_tool.as_ref().unwrap().name(), "Read");
         let results = exec.run_to_completion().await.unwrap();
         assert_eq!(results.len(), exec.tools.len());
@@ -3877,17 +3384,9 @@ mod tests {
                 .with_coordinator_mode(Arc::new(StubCoordinatorMode { enabled: true }))
                 .with_coordinator_simple_mode_for_test(true),
         );
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
-        exec.add_tool(
-            ToolUseId::new(),
-            "Read".into(),
-            project_test_tool_input(json!({})),
-            None,
-            MessageId::new(),
-        )
-        .await;
+        let mut exec = empty_history_executor(&orch).await;
+        exec.add_empty_tool(ToolUseId::new(), "Read", MessageId::new())
+            .await;
         assert_eq!(exec.tools[0].status, ToolStatus::Completed);
         let ContentBlock::ToolResult { content, .. } = exec.tools[0].result.as_ref().unwrap()
         else {
@@ -3907,17 +3406,9 @@ mod tests {
             orch_with_named_tools(&["Agent", "Read"])
                 .with_coordinator_mode(Arc::new(StubCoordinatorMode { enabled: true })),
         );
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
-        exec.add_tool(
-            ToolUseId::new(),
-            "Read".into(),
-            project_test_tool_input(json!({})),
-            None,
-            MessageId::new(),
-        )
-        .await;
+        let mut exec = empty_history_executor(&orch).await;
+        exec.add_empty_tool(ToolUseId::new(), "Read", MessageId::new())
+            .await;
         let t = &exec.tools[0];
         assert_eq!(t.status, ToolStatus::Completed);
         let ContentBlock::ToolResult {
@@ -3932,6 +3423,35 @@ mod tests {
             Some(
                 "<tool_use_error>Error: No such tool available: Read. Read is not available to you as the coordinator \u{2014} run it from a worker via the Agent tool instead.</tool_use_error>"
             )
+        );
+    }
+
+    async fn assert_coordinator_tools_available(
+        orch: &ConversationOrchestrator,
+        names: &[&'static str],
+    ) {
+        let mut exec = empty_history_executor(orch).await;
+        for &name in names {
+            exec.add_empty_tool(ToolUseId::new(), name, MessageId::new())
+                .await;
+            assert_eq!(
+                exec.tools
+                    .last()
+                    .unwrap()
+                    .resolved_tool
+                    .as_ref()
+                    .unwrap()
+                    .name(),
+                name
+            );
+        }
+        let results = exec.run_to_completion().await.unwrap();
+        assert_eq!(results.len(), exec.tools.len());
+        assert!(
+            results.iter().all(|block| matches!(block,
+                ContentBlock::ToolResult { is_error, .. } if !is_error.unwrap_or(false)
+            )),
+            "every available tool completes successfully through the owned actor"
         );
     }
 
@@ -3955,37 +3475,7 @@ mod tests {
                     &["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"],
                 ),
         );
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
-        for name in names {
-            exec.add_tool(
-                ToolUseId::new(),
-                name.into(),
-                project_test_tool_input(json!({})),
-                None,
-                MessageId::new(),
-            )
-            .await;
-            assert_eq!(
-                exec.tools
-                    .last()
-                    .unwrap()
-                    .resolved_tool
-                    .as_ref()
-                    .unwrap()
-                    .name(),
-                name
-            );
-        }
-        let results = exec.run_to_completion().await.unwrap();
-        assert_eq!(results.len(), exec.tools.len());
-        assert!(
-            results.iter().all(|block| matches!(block,
-                ContentBlock::ToolResult { is_error, .. } if !is_error.unwrap_or(false)
-            )),
-            "every available tool completes successfully through the owned actor"
-        );
+        assert_coordinator_tools_available(&orch, &names).await;
     }
 
     #[tokio::test]
@@ -4001,37 +3491,7 @@ mod tests {
             orch_with_named_tools(&names)
                 .with_coordinator_mode(Arc::new(StubCoordinatorMode { enabled: true })),
         );
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
-        for name in names {
-            exec.add_tool(
-                ToolUseId::new(),
-                name.into(),
-                project_test_tool_input(json!({})),
-                None,
-                MessageId::new(),
-            )
-            .await;
-            assert_eq!(
-                exec.tools
-                    .last()
-                    .unwrap()
-                    .resolved_tool
-                    .as_ref()
-                    .unwrap()
-                    .name(),
-                name
-            );
-        }
-        let results = exec.run_to_completion().await.unwrap();
-        assert_eq!(results.len(), exec.tools.len());
-        assert!(
-            results.iter().all(|block| matches!(block,
-                ContentBlock::ToolResult { is_error, .. } if !is_error.unwrap_or(false)
-            )),
-            "every available tool completes successfully through the owned actor"
-        );
+        assert_coordinator_tools_available(&orch, &names).await;
     }
 
     #[test]
@@ -4162,56 +3622,15 @@ mod tests {
         fn family_parent_tool_name(&self) -> Option<&str> {
             self.parent
         }
-        fn input_schema(&self) -> &Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<Utf16JsonProjection> =
-                once_cell::sync::Lazy::new(|| {
-                    Utf16JsonProjection::from_serde_value(
-                        &json!({ "type": "object", "properties": {} }),
-                    )
-                    .unwrap()
-                });
-            &SCHEMA
-        }
+        crate::test_tool::schema!({"type": "object", "properties": {}});
 
-        fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-            ToolInputRepairMetadata::Known {
-                schema: ToolInputRepairSchema::Advertised,
-                schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
-        fn is_concurrency_safe(&self, _input: &Utf16JsonProjection) -> bool {
-            true
-        }
-        fn is_read_only(&self, _input: &Utf16JsonProjection) -> bool {
-            true
-        }
-        async fn validate_input(
-            &self,
-            _input: &Utf16JsonProjection,
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
+        crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
         async fn check_permissions(
             &self,
             _input: &Utf16JsonProjection,
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -4229,33 +3648,16 @@ mod tests {
             _ctx: ToolUseContext,
             _tx: ToolProgressSender,
         ) -> Result<ToolCallResult, ToolError> {
-            Ok(ToolCallResult {
-                data: source_json!({ "content": "ok" }),
-
-                model_content: None,
-                new_messages: vec![],
-                context_modifier: None,
-                is_error: false,
-                mcp_meta: None,
-                subagent_hooks_fired: false,
-            })
+            Ok(successful_tool_result())
         }
     }
 
     #[tokio::test]
     async fn add_known_concurrency_safe_tool_starts_at_admission() {
         let orch = ConversationOrchestrator::into_shared(orch_with_safe_tool());
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
-        exec.add_tool(
-            ToolUseId::new(),
-            "SafeTool".into(),
-            project_test_tool_input(json!({})),
-            None,
-            MessageId::new(),
-        )
-        .await;
+        let mut exec = empty_history_executor(&orch).await;
+        exec.add_empty_tool(ToolUseId::new(), "SafeTool", MessageId::new())
+            .await;
         let t = &exec.tools[0];
         assert_eq!(t.status, ToolStatus::Executing);
         assert!(t.is_concurrency_safe);
@@ -4266,17 +3668,9 @@ mod tests {
     async fn malformed_input_is_concurrency_unsafe() {
         let orch = ConversationOrchestrator::into_shared(orch_with_safe_and_strict_schema_tool());
         let a = MessageId::new();
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
-        exec.add_tool(
-            ToolUseId::new(),
-            "StrictSchemaSafeTool".into(),
-            project_test_tool_input(json!({})),
-            None,
-            a,
-        )
-        .await;
+        let mut exec = empty_history_executor(&orch).await;
+        exec.add_empty_tool(ToolUseId::new(), "StrictSchemaSafeTool", a)
+            .await;
 
         assert!(!exec.tools[0].is_concurrency_safe);
         assert_eq!(exec.tools[0].status, ToolStatus::Executing);
@@ -4322,48 +3716,15 @@ mod tests {
             &SCHEMA
         }
 
-        fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-            ToolInputRepairMetadata::Known {
-                schema: ToolInputRepairSchema::Advertised,
-                schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
+        crate::test_tool::metadata!(max_chars = 1024, concurrent = false, read_only = false);
 
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024
-        }
-        fn is_concurrency_safe(&self, _input: &Utf16JsonProjection) -> bool {
-            false
-        }
-        fn is_read_only(&self, _input: &Utf16JsonProjection) -> bool {
-            false
-        }
-        async fn validate_input(
-            &self,
-            _input: &Utf16JsonProjection,
-
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
         async fn check_permissions(
             &self,
             _input: &Utf16JsonProjection,
 
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -4485,9 +3846,7 @@ mod tests {
     #[tokio::test]
     async fn actor_starts_safe_prefix_then_respects_unsafe_barrier() {
         let (orch, mut started, mut releases) = actor_queue_orch(&["A", "B"]);
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut exec = empty_history_executor(&orch).await;
         let assistant = MessageId::new();
         add_actor_queue_call(&mut exec, "A", true, true, assistant).await;
         assert_eq!(next_actor_start(&mut started).await, "A");
@@ -4516,9 +3875,7 @@ mod tests {
     #[tokio::test]
     async fn actor_starts_safe_calls_concurrently() {
         let (orch, mut started, mut releases) = actor_queue_orch(&["A", "B"]);
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut exec = empty_history_executor(&orch).await;
         let assistant = MessageId::new();
         add_actor_queue_call(&mut exec, "A", true, true, assistant).await;
         add_actor_queue_call(&mut exec, "B", true, true, assistant).await;
@@ -4543,9 +3900,7 @@ mod tests {
     #[tokio::test]
     async fn actor_unsafe_call_blocks_following_safe_call() {
         let (orch, mut started, mut releases) = actor_queue_orch(&["A"]);
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut exec = empty_history_executor(&orch).await;
         let assistant = MessageId::new();
         add_actor_queue_call(&mut exec, "A", false, true, assistant).await;
         assert_eq!(next_actor_start(&mut started).await, "A");
@@ -4565,9 +3920,7 @@ mod tests {
     #[tokio::test]
     async fn discard_prevents_queued_tool_from_entering_w1() {
         let (orch, mut started, _releases) = actor_queue_orch(&["A"]);
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut exec = empty_history_executor(&orch).await;
         let assistant = MessageId::new();
         add_actor_queue_call(&mut exec, "A", false, true, assistant).await;
         assert_eq!(next_actor_start(&mut started).await, "A");
@@ -4587,9 +3940,7 @@ mod tests {
     #[tokio::test]
     async fn actor_safe_prefix_and_unsafe_suffix_keep_registration_order() {
         let (orch, mut started, mut releases) = actor_queue_orch(&["A", "B", "C"]);
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut exec = empty_history_executor(&orch).await;
         let assistant = MessageId::new();
         add_actor_queue_call(&mut exec, "A", true, true, assistant).await;
         add_actor_queue_call(&mut exec, "B", true, true, assistant).await;
@@ -4621,9 +3972,7 @@ mod tests {
     #[tokio::test]
     async fn actor_promotes_safe_calls_after_unsafe_call_finishes() {
         let (orch, mut started, mut releases) = actor_queue_orch(&["A", "B", "C"]);
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut exec = empty_history_executor(&orch).await;
         let assistant = MessageId::new();
         add_actor_queue_call(&mut exec, "A", false, true, assistant).await;
         assert_eq!(next_actor_start(&mut started).await, "A");
@@ -4690,9 +4039,7 @@ mod tests {
             .collect::<Vec<_>>();
         let held_refs = held.iter().map(String::as_str).collect::<Vec<_>>();
         let (orch, mut started, mut releases) = actor_queue_orch(&held_refs);
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut exec = empty_history_executor(&orch).await;
         let assistant = MessageId::new();
         for index in 0..30 {
             let step = format!("step-{index}");
@@ -4776,9 +4123,7 @@ mod tests {
 
         let held = vec!["step-0", "step-1", "step-2"];
         let (orch, mut started, mut releases) = actor_queue_orch(&held);
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut exec = empty_history_executor(&orch).await;
         let assistant = MessageId::new();
         for index in 0..10 {
             let step = format!("step-{index}");
@@ -4828,9 +4173,7 @@ mod tests {
         let _clear = Clear;
 
         let (orch, mut started, mut releases) = actor_queue_orch(&["A", "B", "C"]);
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut exec = empty_history_executor(&orch).await;
         let assistant = MessageId::new();
         add_actor_queue_call(&mut exec, "A", true, true, assistant).await;
         add_actor_queue_call(&mut exec, "B", true, true, assistant).await;
@@ -4870,9 +4213,7 @@ mod tests {
     #[tokio::test]
     async fn add_unknown_tool_sets_provider_id_on_result() {
         let orch = ConversationOrchestrator::into_shared(orch_empty());
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut exec = empty_history_executor(&orch).await;
         exec.add_tool(
             ToolUseId::new(),
             "Ghost".into(),
@@ -4920,90 +4261,47 @@ mod tests {
 
     #[test]
     fn tool_description_priority_and_truncation() {
+        fn description_tool(
+            name: &str,
+            input: serde_json::Value,
+            is_concurrency_safe: bool,
+        ) -> TrackedTool {
+            TrackedTool {
+                id: ToolUseId::new(),
+                name: name.into(),
+                input: project_test_tool_input(input),
+                provider_id: None,
+                assistant_id: MessageId::new(),
+                resolved_tool: None,
+                status: ToolStatus::Queued,
+                is_concurrency_safe,
+                result: None,
+                result_siblings: Vec::new(),
+                prevent_continuation: false,
+                injected: Vec::new(),
+                modifiers: Vec::new(),
+                post_tool_batch_calls: Vec::new(),
+                publications: Vec::new(),
+                refusal_call_boundary: None,
+            }
+        }
+
         // command field, > 40 chars → truncate to 40 + ellipsis.
         let long = "x".repeat(45);
-        let t = TrackedTool {
-            id: ToolUseId::new(),
-            name: "Bash".into(),
-            input: project_test_tool_input(json!({ "command": long })),
-            provider_id: None,
-            assistant_id: MessageId::new(),
-            resolved_tool: None,
-            status: ToolStatus::Queued,
-            is_concurrency_safe: false,
-            result: None,
-            result_siblings: Vec::new(),
-            prevent_continuation: false,
-            injected: Vec::new(),
-            modifiers: Vec::new(),
-            post_tool_batch_calls: Vec::new(),
-            publications: Vec::new(),
-            refusal_call_boundary: None,
-        };
+        let t = description_tool("Bash", json!({ "command": long }), false);
         let desc = tool_description(&t);
         assert_eq!(desc, format!("Bash({}\u{2026})", "x".repeat(40)));
 
         // file_path fallback (no command), short → no truncation.
-        let t = TrackedTool {
-            id: ToolUseId::new(),
-            name: "Read".into(),
-            input: project_test_tool_input(json!({ "file_path": "/tmp/a.txt" })),
-            provider_id: None,
-            assistant_id: MessageId::new(),
-            resolved_tool: None,
-            status: ToolStatus::Queued,
-            is_concurrency_safe: true,
-            result: None,
-            result_siblings: Vec::new(),
-            prevent_continuation: false,
-            injected: Vec::new(),
-            modifiers: Vec::new(),
-            post_tool_batch_calls: Vec::new(),
-            publications: Vec::new(),
-            refusal_call_boundary: None,
-        };
+        let t = description_tool("Read", json!({ "file_path": "/tmp/a.txt" }), true);
         assert_eq!(tool_description(&t), "Read(/tmp/a.txt)");
 
         // pattern fallback.
-        let t = TrackedTool {
-            id: ToolUseId::new(),
-            name: "Grep".into(),
-            input: project_test_tool_input(json!({ "pattern": "foo" })),
-            provider_id: None,
-            assistant_id: MessageId::new(),
-            resolved_tool: None,
-            status: ToolStatus::Queued,
-            is_concurrency_safe: true,
-            result: None,
-            result_siblings: Vec::new(),
-            prevent_continuation: false,
-            injected: Vec::new(),
-            modifiers: Vec::new(),
-            post_tool_batch_calls: Vec::new(),
-            publications: Vec::new(),
-            refusal_call_boundary: None,
-        };
+        let t = description_tool("Grep", json!({ "pattern": "foo" }), true);
         assert_eq!(tool_description(&t), "Grep(foo)");
 
         // empty input → bare name.
-        let t = TrackedTool {
-            id: ToolUseId::new(),
-            name: "SafeTool".into(),
-            input: project_test_tool_input(json!({})),
-            provider_id: None,
-            assistant_id: MessageId::new(),
-            resolved_tool: None,
-            status: ToolStatus::Queued,
-            is_concurrency_safe: true,
-            result: None,
-            result_siblings: Vec::new(),
-            prevent_continuation: false,
-            injected: Vec::new(),
-            modifiers: Vec::new(),
-            post_tool_batch_calls: Vec::new(),
-            publications: Vec::new(),
-            refusal_call_boundary: None,
-        };
+        let t = description_tool("SafeTool", json!({}), true);
         assert_eq!(tool_description(&t), "SafeTool");
     }
 
@@ -5017,25 +4315,9 @@ mod tests {
     async fn take_newly_completed_returns_results_in_received_order() {
         let orch = ConversationOrchestrator::into_shared(orch_with_safe_tool());
         let a = MessageId::new();
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
-        exec.add_tool(
-            ToolUseId::new(),
-            "SafeTool".into(),
-            project_test_tool_input(json!({})),
-            None,
-            a,
-        )
-        .await;
-        exec.add_tool(
-            ToolUseId::new(),
-            "SafeTool".into(),
-            project_test_tool_input(json!({})),
-            None,
-            a,
-        )
-        .await;
+        let mut exec = empty_history_executor(&orch).await;
+        exec.add_empty_tool(ToolUseId::new(), "SafeTool", a).await;
+        exec.add_empty_tool(ToolUseId::new(), "SafeTool", a).await;
 
         while !exec.inflight_is_empty() {
             exec.drain_one().await;
@@ -5059,9 +4341,7 @@ mod tests {
     async fn terminal_model_error_keeps_finished_results_and_synthesizes_unmatched_without_queueing(
     ) {
         let (orch, mut started, mut releases) = actor_queue_orch(&["executing-at-error"]);
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut exec = empty_history_executor(&orch).await;
         let assistant_id = MessageId::new();
         let completed_id = ToolUseId::from("completed-before-error");
         let queued_id = ToolUseId::from("queued-at-error");
@@ -5156,17 +4436,9 @@ mod tests {
     #[tokio::test]
     async fn take_newly_completed_yields_unknown_tool_after_actor_scan() {
         let orch = ConversationOrchestrator::into_shared(orch_empty());
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
-        exec.add_tool(
-            ToolUseId::new(),
-            "NoSuchTool".into(),
-            project_test_tool_input(json!({})),
-            None,
-            MessageId::new(),
-        )
-        .await;
+        let mut exec = empty_history_executor(&orch).await;
+        exec.add_empty_tool(ToolUseId::new(), "NoSuchTool", MessageId::new())
+            .await;
         assert_eq!(exec.drain_ready().await, 1);
         assert_eq!(exec.tools[0].status, ToolStatus::Completed);
 
@@ -5200,9 +4472,7 @@ mod tests {
     #[tokio::test]
     async fn take_newly_completed_stops_at_executing_exclusive_tool() {
         let (orch, mut started, mut releases) = actor_queue_orch(&["exclusive"]);
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut exec = empty_history_executor(&orch).await;
         let assistant = MessageId::new();
         let first_id = ToolUseId::new();
         let exclusive_id = ToolUseId::new();
@@ -5234,14 +4504,8 @@ mod tests {
             ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id.as_str() == first_id.as_str()
         ));
 
-        exec.add_tool(
-            tail_id.clone(),
-            "UnknownTail".into(),
-            project_test_tool_input(json!({})),
-            None,
-            assistant,
-        )
-        .await;
+        exec.add_empty_tool(tail_id.clone(), "UnknownTail", assistant)
+            .await;
         assert_eq!(exec.tools[1].status, ToolStatus::Executing);
         assert_eq!(exec.tools[2].status, ToolStatus::Completed);
         assert_eq!(exec.drain_ready().await, 0);
@@ -5265,9 +4529,7 @@ mod tests {
     #[tokio::test]
     async fn take_newly_completed_skips_executing_safe_and_emits_later_completed() {
         let (orch, mut started, mut releases) = actor_queue_orch(&["safe-running"]);
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut exec = empty_history_executor(&orch).await;
         let assistant = MessageId::new();
         let running_id = ToolUseId::new();
         let completed_id = ToolUseId::new();
@@ -5338,30 +4600,9 @@ mod tests {
         fn is_mcp(&self) -> bool {
             self.is_mcp
         }
-        fn input_schema(&self) -> &Utf16JsonProjection {
-            static SCHEMA: once_cell::sync::Lazy<Utf16JsonProjection> =
-                once_cell::sync::Lazy::new(|| {
-                    Utf16JsonProjection::from_serde_value(
-                        &json!({ "type": "object", "properties": {} }),
-                    )
-                    .unwrap()
-                });
-            &SCHEMA
-        }
+        crate::test_tool::schema!({"type": "object", "properties": {}});
 
-        fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-            ToolInputRepairMetadata::Known {
-                schema: ToolInputRepairSchema::Advertised,
-                schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-                exempt_top_level_keys: None,
-            }
-        }
-        fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-            true
-        }
-        fn max_result_size_chars(&self) -> usize {
-            1024 * 1024
-        }
+        crate::test_tool::metadata!(max_chars = 1024 * 1024);
         fn is_concurrency_safe(&self, _input: &Utf16JsonProjection) -> bool {
             self.concurrency_safe
         }
@@ -5374,26 +4615,12 @@ mod tests {
         ) -> tool_api::tool_trait::InterruptBehavior {
             tool_api::tool_trait::InterruptBehavior::Cancel
         }
-        async fn validate_input(
-            &self,
-            _input: &Utf16JsonProjection,
-            _ctx: &ToolUseContext,
-        ) -> Result<(), ValidationError> {
-            Ok(())
-        }
         async fn check_permissions(
             &self,
             _input: &Utf16JsonProjection,
             _ctx: &ToolUseContext,
         ) -> permission::PermissionResult {
-            permission::PermissionResult::Allow {
-                reason: permission::PermissionDecisionReason::Other {
-                    reason: "test".into(),
-                },
-                updated_input: None,
-                update_destination: None,
-                metadata: permission::result::PermissionMetadata::default(),
-            }
+            crate::test_tool::allow("test")
         }
         async fn description(
             &self,
@@ -5437,6 +4664,22 @@ mod tests {
         }
     }
 
+    fn cancellation_registry(
+        started: &Arc<Notify>,
+        captured_cancel_tokens: &Arc<Mutex<Vec<tokio_util::sync::CancellationToken>>>,
+        concurrency_safe: bool,
+    ) -> ToolRegistry {
+        let mut registry = ToolRegistry::new();
+        registry.register_builtin(Arc::new(CancelBehaviorTool {
+            name: "CancelTool",
+            is_mcp: false,
+            started: Some(started.clone()),
+            captured_cancel_tokens: Some(captured_cancel_tokens.clone()),
+            concurrency_safe,
+        }));
+        registry
+    }
+
     fn orch_with_cancel_and_block_tools_started(
         cancel_started: Option<Arc<Notify>>,
     ) -> ConversationOrchestrator {
@@ -5467,16 +4710,7 @@ mod tests {
         }) as Arc<dyn Tool>);
         // SafeTool defaults to Block (no interrupt_behavior override).
         registry.register_builtin(Arc::new(SafeTool::default()) as Arc<dyn Tool>);
-        ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
-            Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            output,
-            Arc::new(StaticMemoryProvider::empty()),
-            PathBuf::from("/tmp"),
-        )
+        crate::test_session::with_tools(Arc::new(registry), output, PathBuf::from("/tmp"))
     }
 
     fn orch_with_cancel_and_block_tools() -> ConversationOrchestrator {
@@ -5490,30 +4724,9 @@ mod tests {
         let orch = ConversationOrchestrator::into_shared(orch_with_cancel_and_block_tools());
         let user_cancel = tokio_util::sync::CancellationToken::new();
         let a = MessageId::new();
-        let mut exec = StreamingToolExecutor::try_new_with_user_cancel(
-            &orch,
-            Vec::new(),
-            0,
-            user_cancel.clone(),
-        )
-        .await
-        .unwrap();
-        exec.add_tool(
-            ToolUseId::new(),
-            "CancelTool".into(),
-            project_test_tool_input(json!({})),
-            None,
-            a,
-        )
-        .await;
-        exec.add_tool(
-            ToolUseId::new(),
-            "SafeTool".into(),
-            project_test_tool_input(json!({})),
-            None,
-            a,
-        )
-        .await;
+        let mut exec = cancellable_executor(&orch, &user_cancel).await;
+        exec.add_empty_tool(ToolUseId::new(), "CancelTool", a).await;
+        exec.add_empty_tool(ToolUseId::new(), "SafeTool", a).await;
 
         // Not fired yet → no abort for either.
         assert_eq!(exec.abort_reason_for(0), None);
@@ -5535,22 +4748,8 @@ mod tests {
         let orch = ConversationOrchestrator::into_shared(orch_with_cancel_and_block_tools());
         let user_cancel = tokio_util::sync::CancellationToken::new();
         let a = MessageId::new();
-        let mut exec = StreamingToolExecutor::try_new_with_user_cancel(
-            &orch,
-            Vec::new(),
-            0,
-            user_cancel.clone(),
-        )
-        .await
-        .unwrap();
-        exec.add_tool(
-            ToolUseId::new(),
-            "CancelTool".into(),
-            project_test_tool_input(json!({})),
-            None,
-            a,
-        )
-        .await;
+        let mut exec = cancellable_executor(&orch, &user_cancel).await;
+        exec.add_empty_tool(ToolUseId::new(), "CancelTool", a).await;
 
         user_cancel.cancel();
         exec.apply_abort_to_pending().await;
@@ -5569,23 +4768,10 @@ mod tests {
     async fn interrupted_mcp_tool_uses_the_2_1_246_explicit_error() {
         let orch = ConversationOrchestrator::into_shared(orch_with_cancel_and_block_tools());
         let user_cancel = tokio_util::sync::CancellationToken::new();
-        let mut exec = StreamingToolExecutor::try_new_with_user_cancel(
-            &orch,
-            Vec::new(),
-            0,
-            user_cancel.clone(),
-        )
-        .await
-        .unwrap();
+        let mut exec = cancellable_executor(&orch, &user_cancel).await;
 
-        exec.add_tool(
-            ToolUseId::new(),
-            "McpCancelTool".into(),
-            project_test_tool_input(json!({})),
-            None,
-            MessageId::new(),
-        )
-        .await;
+        exec.add_empty_tool(ToolUseId::new(), "McpCancelTool", MessageId::new())
+            .await;
         user_cancel.cancel();
         exec.apply_abort_to_pending().await;
         exec.run_to_completion().await.unwrap();
@@ -5620,24 +4806,10 @@ mod tests {
         );
         let user_cancel = tokio_util::sync::CancellationToken::new();
         let a = MessageId::new();
-        let mut exec = StreamingToolExecutor::try_new_with_user_cancel(
-            &orch,
-            Vec::new(),
-            0,
-            user_cancel.clone(),
-        )
-        .await
-        .unwrap();
+        let mut exec = cancellable_executor(&orch, &user_cancel).await;
         orch.set_tool_frame_buffering(true).await;
         let tool_id = ToolUseId::new();
-        exec.add_tool(
-            tool_id.clone(),
-            "CancelTool".into(),
-            project_test_tool_input(json!({})),
-            None,
-            a,
-        )
-        .await;
+        exec.add_empty_tool(tool_id.clone(), "CancelTool", a).await;
 
         // Wait for the real Tool::call entry before firing user cancellation.
         started.notified().await;
@@ -5712,36 +4884,11 @@ mod tests {
     async fn discard_cancels_and_tombstones_in_flight_tool() {
         let started = Arc::new(Notify::new());
         let captured_cancel_tokens = Arc::new(Mutex::new(Vec::new()));
-        let mut registry = ToolRegistry::new();
-        registry.register_builtin(Arc::new(CancelBehaviorTool {
-            name: "CancelTool",
-            is_mcp: false,
-            started: Some(started.clone()),
-            captured_cancel_tokens: Some(captured_cancel_tokens.clone()),
-            concurrency_safe: true,
-        }) as Arc<dyn Tool>);
-        let orch = ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
-            Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
-            PathBuf::from("/tmp"),
-        ));
+        let registry = cancellation_registry(&started, &captured_cancel_tokens, true);
+        let orch = ConversationOrchestrator::into_shared(orch_with_registry(registry));
         let a = MessageId::new();
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
-        exec.add_tool(
-            ToolUseId::new(),
-            "CancelTool".into(),
-            project_test_tool_input(json!({})),
-            None,
-            a,
-        )
-        .await;
+        let mut exec = empty_history_executor(&orch).await;
+        exec.add_empty_tool(ToolUseId::new(), "CancelTool", a).await;
 
         // Wait for the real Tool::call entry, then discard while it is in flight.
         started.notified().await;
@@ -5763,14 +4910,7 @@ mod tests {
         let captured = Arc::new(Mutex::new(Vec::new()));
         let queued_safe_call_entries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let captured_cancel_tokens = Arc::new(Mutex::new(Vec::new()));
-        let mut registry = ToolRegistry::new();
-        registry.register_builtin(Arc::new(CancelBehaviorTool {
-            name: "CancelTool",
-            is_mcp: false,
-            started: Some(started.clone()),
-            captured_cancel_tokens: Some(captured_cancel_tokens.clone()),
-            concurrency_safe: false,
-        }) as Arc<dyn Tool>);
+        let mut registry = cancellation_registry(&started, &captured_cancel_tokens, false);
         registry.register_builtin(Arc::new(W1ContextRecordingTool {
             captured: captured.clone(),
             first_started: late_a_started.clone(),
@@ -5781,49 +4921,21 @@ mod tests {
         registry.register_builtin(Arc::new(SafeTool {
             call_entries: Some(queued_safe_call_entries.clone()),
         }) as Arc<dyn Tool>);
-        let orch = ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
-            Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
-            PathBuf::from("/tmp"),
-        ));
+        let orch = ConversationOrchestrator::into_shared(orch_with_registry(registry));
         let user_cancel = tokio_util::sync::CancellationToken::new();
-        let mut exec = StreamingToolExecutor::try_new_with_user_cancel(
-            &orch,
-            Vec::new(),
-            0,
-            user_cancel.clone(),
-        )
-        .await
-        .unwrap();
+        let mut exec = cancellable_executor(&orch, &user_cancel).await;
 
         let yielded_tool_id = ToolUseId::new();
-        exec.add_tool(
-            yielded_tool_id.clone(),
-            "MissingTool".into(),
-            project_test_tool_input(json!({})),
-            None,
-            MessageId::new(),
-        )
-        .await;
+        exec.add_empty_tool(yielded_tool_id.clone(), "MissingTool", MessageId::new())
+            .await;
         assert_eq!(exec.drain_ready().await, 1);
         assert_eq!(exec.take_newly_completed().len(), 1);
 
         // Unknown tools are already Completed, while SafeTool remains Queued.
         // Both must disappear together with the in-flight tool's old result slot.
         let completed_tool_id = ToolUseId::new();
-        exec.add_tool(
-            completed_tool_id.clone(),
-            "MissingTool".into(),
-            project_test_tool_input(json!({})),
-            None,
-            MessageId::new(),
-        )
-        .await;
+        exec.add_empty_tool(completed_tool_id.clone(), "MissingTool", MessageId::new())
+            .await;
         let old_tool_id = ToolUseId::new();
         exec.add_tool(
             old_tool_id.clone(),
@@ -5842,14 +4954,8 @@ mod tests {
             .clone()
             .expect("old W1 receives its generation cancellation token");
         let queued_tool_id = ToolUseId::new();
-        exec.add_tool(
-            queued_tool_id.clone(),
-            "SafeTool".into(),
-            project_test_tool_input(json!({})),
-            None,
-            MessageId::new(),
-        )
-        .await;
+        exec.add_empty_tool(queued_tool_id.clone(), "SafeTool", MessageId::new())
+            .await;
 
         assert_eq!(exec.tools[0].status, ToolStatus::Yielded);
         assert_eq!(exec.tools[1].status, ToolStatus::Completed);
@@ -5918,14 +5024,8 @@ mod tests {
         // A post-hop tool gets a fresh child token. Parent cancellation still
         // reaches it, and it is classified as a user interruption rather than
         // as a stale server-fallback discard.
-        exec.add_tool(
-            ToolUseId::new(),
-            "CancelTool".into(),
-            project_test_tool_input(json!({})),
-            None,
-            MessageId::new(),
-        )
-        .await;
+        exec.add_empty_tool(ToolUseId::new(), "CancelTool", MessageId::new())
+            .await;
         tokio::select! {
             _ = started.notified() => {}
             completed = exec.drain_one() => panic!("new call completed before cancellation: {completed:?}"),
@@ -5960,14 +5060,7 @@ mod tests {
     async fn declined_server_fallback_cancels_started_tool_and_retracts_attempt() {
         let started = Arc::new(Notify::new());
         let captured_cancel_tokens = Arc::new(Mutex::new(Vec::new()));
-        let mut registry = ToolRegistry::new();
-        registry.register_builtin(Arc::new(CancelBehaviorTool {
-            name: "CancelTool",
-            is_mcp: false,
-            started: Some(started.clone()),
-            captured_cancel_tokens: Some(captured_cancel_tokens.clone()),
-            concurrency_safe: false,
-        }) as Arc<dyn Tool>);
+        let registry = cancellation_registry(&started, &captured_cancel_tokens, false);
         let mut config = OrchestratorConfig::default();
         config.server_fallback_regular_available_models = Some(
             lingxi_core::types::utf16_json::Utf16JsonProjection::array(vec![
@@ -5975,25 +5068,15 @@ mod tests {
             ])
             .unwrap(),
         );
-        let orch = ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
+        let orch = ConversationOrchestrator::into_shared(crate::test_session::new(
             config,
             Arc::new(MockApiClient::new(vec![])),
             Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         ));
         let user_cancel = tokio_util::sync::CancellationToken::new();
-        let mut exec = StreamingToolExecutor::try_new_with_user_cancel(
-            &orch,
-            Vec::new(),
-            0,
-            user_cancel.clone(),
-        )
-        .await
-        .unwrap();
+        let mut exec = cancellable_executor(&orch, &user_cancel).await;
 
         let assistant_id = MessageId::new();
         let fallback = HistoryEvent::ServerFallback {
@@ -6104,9 +5187,7 @@ mod tests {
     #[tokio::test]
     async fn has_unfinished_tracks_non_yielded_tools() {
         let (orch, mut started, mut releases) = actor_queue_orch(&["A"]);
-        let mut exec = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut exec = empty_history_executor(&orch).await;
         // No tools at all → nothing unfinished.
         assert!(
             !exec.has_unfinished(),
@@ -6185,9 +5266,7 @@ mod tests {
             Ok(crate::test_support_stream::message_delta_stop("tool_use")),
             Ok(message_stop()),
         ];
-        let mut executor = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut executor = empty_history_executor(&orch).await;
         let (turn, _) = crate::streaming_loop::pump_stream_with_executor_tracked_remaining(
             stream::iter(events).boxed(),
             &output,
@@ -6258,27 +5337,16 @@ mod tests {
 
     #[tokio::test]
     async fn live_stream_tool_context_does_not_cross_assistant_rows() {
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let first_started = Arc::new(Notify::new());
-        let release_first = Arc::new(Notify::new());
-        let mut registry = ToolRegistry::new();
-        registry.register_builtin(Arc::new(W1ContextRecordingTool {
-            captured: captured.clone(),
-            first_started: first_started.clone(),
-            release_first: release_first.clone(),
-            call_returned: Arc::new(Notify::new()),
-            return_context_layer: false,
-        }));
-        let orch = ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
-            Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
-            PathBuf::from("/tmp"),
-        ));
+        let (
+            registry,
+            W1ContextRecordingTool {
+                captured,
+                first_started,
+                release_first,
+                ..
+            },
+        ) = context_recording_registry(false);
+        let orch = ConversationOrchestrator::into_shared(orch_with_registry(registry));
         let query_history = vec![lingxi_core::types::ConversationMessage::user(
             MessageId::new(),
             "frozen before this query".into(),
@@ -6439,15 +5507,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovered_full_row_shares_siblings_and_preserves_content_ordinals() {
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let mut registry = ToolRegistry::new();
-        registry.register_builtin(Arc::new(W1ContextRecordingTool {
-            captured: captured.clone(),
-            first_started: Arc::new(Notify::new()),
-            release_first: Arc::new(Notify::new()),
-            call_returned: Arc::new(Notify::new()),
-            return_context_layer: false,
-        }));
+        let (registry, W1ContextRecordingTool { captured, .. }) = context_recording_registry(false);
         let first_id = "recovered-a";
         let second_id = "recovered-b";
         let recovered = mock_message_response(
@@ -6599,9 +5659,7 @@ mod tests {
         let mut base = orch_with_safe_tool();
         base.output = output.clone();
         let orch = ConversationOrchestrator::into_shared(base);
-        let mut executor = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut executor = empty_history_executor(&orch).await;
         let (turn, _) = crate::streaming_loop::pump_stream_with_executor_tracked_remaining(
             stream::iter(events)
                 .chain(stream::once(provider_wait))
@@ -6665,14 +5723,9 @@ mod tests {
             second_started: second_started.clone(),
             release_second: release_second.clone(),
         }));
-        let orch = ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
+        let orch = ConversationOrchestrator::into_shared(crate::test_session::with_tools(
             Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             output.clone(),
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         ));
         orch.set_tool_frame_buffering(true).await;
@@ -6720,9 +5773,7 @@ mod tests {
             .chain(stream::once(text_delta_after_first_completion))
             .chain(stream::iter(after_gate))
             .boxed();
-        let mut executor = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut executor = empty_history_executor(&orch).await;
         let mut settlement = crate::streaming_loop::StreamToolSettlement::default();
         let (turn, _) = crate::streaming_loop::pump_stream_with_executor_tracked_remaining(
             stream,
@@ -6817,29 +5868,18 @@ mod tests {
 
     #[tokio::test]
     async fn owned_add_reaches_real_tool_call_and_carries_full_context_layer() {
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let first_started = Arc::new(Notify::new());
-        let release_first = Arc::new(Notify::new());
-        let call_returned = Arc::new(Notify::new());
-        let mut registry = ToolRegistry::new();
-        registry.register_builtin(Arc::new(W1ContextRecordingTool {
-            captured: captured.clone(),
-            first_started: first_started.clone(),
-            release_first: release_first.clone(),
-            call_returned: call_returned.clone(),
-            return_context_layer: true,
-        }));
+        let (
+            registry,
+            W1ContextRecordingTool {
+                captured,
+                first_started,
+                release_first,
+                call_returned,
+                ..
+            },
+        ) = context_recording_registry(true);
         let orch = ConversationOrchestrator::into_shared(with_streaming_test_route_resolver(
-            ConversationOrchestrator::new(
-                OrchestratorConfig::default(),
-                Arc::new(MockApiClient::new(vec![])),
-                Arc::new(registry),
-                noop_hook_executor(),
-                Arc::new(NoOpPermissionGate),
-                Arc::new(MockOutputStream::new()),
-                Arc::new(StaticMemoryProvider::empty()),
-                PathBuf::from("/tmp"),
-            ),
+            orch_with_registry(registry),
         ));
         let query_history = vec![lingxi_core::types::ConversationMessage::user(
             MessageId::new(),
@@ -7021,35 +6061,36 @@ mod tests {
         assert_eq!(executor.take_newly_completed().len(), 2);
     }
 
-    #[tokio::test]
-    async fn rebuilt_executor_restores_constructor_context_before_new_layer() {
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let first_started = Arc::new(Notify::new());
-        let release_first = Arc::new(Notify::new());
-        let call_returned = Arc::new(Notify::new());
-        let mut registry = ToolRegistry::new();
-        registry.register_builtin(Arc::new(W1ContextRecordingTool {
-            captured: captured.clone(),
-            first_started: first_started.clone(),
-            release_first: release_first.clone(),
-            call_returned: call_returned.clone(),
-            return_context_layer: true,
-        }));
-        let orch = ConversationOrchestrator::into_shared(with_streaming_test_route_resolver(
-            ConversationOrchestrator::new(
+    fn reset_base_orch(
+        registry: ToolRegistry,
+        sink: Arc<MockOutputStream>,
+    ) -> Arc<ConversationOrchestrator> {
+        ConversationOrchestrator::into_shared(with_streaming_test_route_resolver(
+            crate::test_session::new(
                 OrchestratorConfig {
                     model: "reset-base-model".into(),
                     ..OrchestratorConfig::default()
                 },
                 Arc::new(MockApiClient::new(vec![])),
                 Arc::new(registry),
-                noop_hook_executor(),
-                Arc::new(NoOpPermissionGate),
-                Arc::new(MockOutputStream::new()),
-                Arc::new(StaticMemoryProvider::empty()),
+                sink,
                 PathBuf::from("/tmp"),
             ),
-        ));
+        ))
+    }
+
+    #[tokio::test]
+    async fn rebuilt_executor_restores_constructor_context_before_new_layer() {
+        let (
+            registry,
+            W1ContextRecordingTool {
+                captured,
+                first_started,
+                release_first,
+                ..
+            },
+        ) = context_recording_registry(true);
+        let orch = reset_base_orch(registry, Arc::new(MockOutputStream::new()));
         let query_history = vec![lingxi_core::types::ConversationMessage::user(
             MessageId::new(),
             "constructor history".into(),
@@ -7166,6 +6207,25 @@ mod tests {
         );
     }
 
+    fn fallback_orch(registry: ToolRegistry) -> Arc<ConversationOrchestrator> {
+        ConversationOrchestrator::into_shared(crate::test_session::new(
+            OrchestratorConfig {
+                model: "requested-model".into(),
+                server_fallback_regular_available_models: Some(
+                    lingxi_core::types::utf16_json::Utf16JsonProjection::array(vec![
+                        "fallback-model".into(),
+                    ])
+                    .unwrap(),
+                ),
+                ..OrchestratorConfig::default()
+            },
+            Arc::new(MockApiClient::new(vec![])),
+            Arc::new(registry),
+            Arc::new(MockOutputStream::new()),
+            PathBuf::from("/tmp"),
+        ))
+    }
+
     fn visible_sticky_fallback() -> llm_runtime::history::HistoryServerFallback {
         llm_runtime::history::HistoryServerFallback {
             event:
@@ -7192,28 +6252,8 @@ mod tests {
 
     #[tokio::test]
     async fn no_tool_visible_server_fallback_keeps_the_accepted_session_model() {
-        let orch = ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
-            OrchestratorConfig {
-                model: "requested-model".into(),
-                server_fallback_regular_available_models: Some(
-                    lingxi_core::types::utf16_json::Utf16JsonProjection::array(vec![
-                        "fallback-model".into(),
-                    ])
-                    .unwrap(),
-                ),
-                ..OrchestratorConfig::default()
-            },
-            Arc::new(MockApiClient::new(vec![])),
-            Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
-            PathBuf::from("/tmp"),
-        ));
-        let mut executor = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let orch = fallback_orch(ToolRegistry::new());
+        let mut executor = empty_history_executor(&orch).await;
         assert_eq!(
             executor
                 .observe_server_fallback(&visible_sticky_fallback(), false)
@@ -7235,37 +6275,16 @@ mod tests {
 
     #[tokio::test]
     async fn no_op_model_layer_carries_other_context_without_overwriting_fallback() {
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let first_started = Arc::new(Notify::new());
-        let release_first = Arc::new(Notify::new());
-        let call_returned = Arc::new(Notify::new());
-        let mut registry = ToolRegistry::new();
-        registry.register_builtin(Arc::new(W1ContextRecordingTool {
-            captured: captured.clone(),
-            first_started: first_started.clone(),
-            release_first: release_first.clone(),
-            call_returned,
-            return_context_layer: true,
-        }));
-        let orch = ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
-            OrchestratorConfig {
-                model: "requested-model".into(),
-                server_fallback_regular_available_models: Some(
-                    lingxi_core::types::utf16_json::Utf16JsonProjection::array(vec![
-                        "fallback-model".into(),
-                    ])
-                    .unwrap(),
-                ),
-                ..OrchestratorConfig::default()
+        let (
+            registry,
+            W1ContextRecordingTool {
+                captured,
+                first_started,
+                release_first,
+                ..
             },
-            Arc::new(MockApiClient::new(vec![])),
-            Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
-            PathBuf::from("/tmp"),
-        ));
+        ) = context_recording_registry(true);
+        let orch = fallback_orch(registry);
         let query_history = vec![lingxi_core::types::ConversationMessage::user(
             MessageId::new(),
             "query before fallback".into(),
@@ -7365,25 +6384,9 @@ mod tests {
             observed_models: observed_models.clone(),
             modifier_applications: modifier_applications.clone(),
         }));
-        let orch = ConversationOrchestrator::into_shared(with_streaming_test_route_resolver(
-            ConversationOrchestrator::new(
-                OrchestratorConfig {
-                    model: "reset-base-model".into(),
-                    ..OrchestratorConfig::default()
-                },
-                Arc::new(MockApiClient::new(vec![])),
-                Arc::new(registry),
-                noop_hook_executor(),
-                Arc::new(NoOpPermissionGate),
-                sink.clone(),
-                Arc::new(StaticMemoryProvider::empty()),
-                PathBuf::from("/tmp"),
-            ),
-        ));
+        let orch = reset_base_orch(registry, sink.clone());
         orch.set_tool_frame_buffering(true).await;
-        let mut old_executor = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut old_executor = empty_history_executor(&orch).await;
         let old_id = ToolUseId::new();
         old_executor
             .add_tool(
@@ -7428,9 +6431,7 @@ mod tests {
         );
         assert!(dropped_rx.try_recv().is_err());
 
-        let mut rebuilt_executor = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut rebuilt_executor = empty_history_executor(&orch).await;
         let new_id = ToolUseId::new();
         rebuilt_executor
             .add_tool(
@@ -7545,20 +6546,13 @@ mod tests {
             observed_models,
             modifier_applications: modifier_applications.clone(),
         }));
-        let orch = ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
+        let orch = ConversationOrchestrator::into_shared(crate::test_session::with_tools(
             Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
             sink.clone(),
-            Arc::new(StaticMemoryProvider::empty()),
             PathBuf::from("/tmp"),
         ));
         orch.set_tool_frame_buffering(true).await;
-        let mut executor = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut executor = empty_history_executor(&orch).await;
         let tool_id = ToolUseId::new();
         let dispatch_finished = executor
             .add_tool_observed_dispatch(
@@ -7653,6 +6647,83 @@ mod tests {
         );
     }
 
+    struct TimerSessions {
+        orch: Arc<ConversationOrchestrator>,
+        sink: Arc<MockOutputStream>,
+        fallback_sink: Arc<MockOutputStream>,
+        // The Mod host keeps only a weak reference to the fallback session.
+        _background: Arc<dyn hooks::mods::ModSessionContext>,
+    }
+
+    async fn add_timer_tool(
+        executor: &mut StreamingToolExecutor<'_>,
+        tool_id: ToolUseId,
+        input: serde_json::Value,
+    ) {
+        executor
+            .add_tool(
+                tool_id,
+                "SafeTool".into(),
+                project_test_tool_input(input),
+                None,
+                MessageId::new(),
+            )
+            .await;
+    }
+
+    async fn wait_for_held_timer(
+        sink: &MockOutputStream,
+        expected_plugin: &str,
+        expected_status: &str,
+    ) {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let entered = sink.snapshot().await.iter().any(|event| matches!(
+                    event,
+                    lingxi_core::host::OutputEvent::ModStatus { plugin, text: Some(text) }
+                        if plugin == expected_plugin && text.string_at("") == Some(expected_status)
+                ));
+                if entered {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("clock.after callback entered and is held at its private Promise gate");
+    }
+
+    async fn timer_sessions(host: &Arc<hooks::mods::ModHost>) -> TimerSessions {
+        let mut hook_registry = hooks::HookRegistry::new();
+        hook_registry.set_mod_host(Arc::clone(host));
+        let hook_registry = Arc::new(tokio::sync::RwLock::new(hook_registry));
+        let sink = Arc::new(MockOutputStream::new());
+        let mut tool_registry = ToolRegistry::new();
+        tool_registry.register_builtin(Arc::new(SafeTool::default()) as Arc<dyn Tool>);
+        let orch = ConversationOrchestrator::into_shared(
+            crate::test_session::with_tools(
+                Arc::new(tool_registry),
+                sink.clone(),
+                PathBuf::from("/tmp"),
+            )
+            .with_hook_registry(hook_registry.clone()),
+        );
+        let fallback_sink = Arc::new(MockOutputStream::new());
+        let session: Arc<dyn hooks::mods::ModSessionContext> =
+            background_context_orch(fallback_sink.clone());
+        hook_registry
+            .write()
+            .await
+            .attach_mod_background_context(Arc::downgrade(&session));
+
+        TimerSessions {
+            orch,
+            sink,
+            fallback_sink,
+            _background: session,
+        }
+    }
+
     #[tokio::test]
     async fn w1_clock_after_status_stays_bound_to_reset_generation() {
         let dir = tempfile::tempdir().unwrap();
@@ -7733,63 +6804,27 @@ mod tests {
         .await
         .unwrap();
 
-        let mut hook_registry = hooks::HookRegistry::new();
-        hook_registry.set_mod_host(host.clone());
-        let hook_registry = Arc::new(tokio::sync::RwLock::new(hook_registry));
-        let sink = Arc::new(MockOutputStream::new());
-        let mut tool_registry = ToolRegistry::new();
-        tool_registry.register_builtin(Arc::new(SafeTool::default()) as Arc<dyn Tool>);
-        let orch = ConversationOrchestrator::into_shared(
-            ConversationOrchestrator::new(
-                OrchestratorConfig::default(),
-                Arc::new(MockApiClient::new(vec![])),
-                Arc::new(tool_registry),
-                noop_hook_executor(),
-                Arc::new(NoOpPermissionGate),
-                sink.clone(),
-                Arc::new(StaticMemoryProvider::empty()),
-                PathBuf::from("/tmp"),
-            )
-            .with_hook_registry(hook_registry.clone()),
-        );
-        let fallback_sink = Arc::new(MockOutputStream::new());
-        let fallback_orch = background_context_orch(fallback_sink.clone());
-        let session: Arc<dyn hooks::mods::ModSessionContext> = fallback_orch.clone();
-        hook_registry
-            .write()
-            .await
-            .attach_mod_background_context(Arc::downgrade(&session));
-
-        let mut executor = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let TimerSessions {
+            orch,
+            sink,
+            fallback_sink,
+            _background,
+        } = timer_sessions(&host).await;
+        let mut executor = empty_history_executor(&orch).await;
         let tool_id = ToolUseId::new();
-        executor
-            .add_tool(
-                tool_id.clone(),
-                "SafeTool".into(),
-                project_test_tool_input(json!({"scheduleStale": true})),
-                None,
-                MessageId::new(),
-            )
-            .await;
+        add_timer_tool(
+            &mut executor,
+            tool_id.clone(),
+            json!({"scheduleStale": true}),
+        )
+        .await;
         assert_eq!(executor.drain_one().await, Some(0));
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                let entered = sink.snapshot().await.iter().any(|event| matches!(
-                    event,
-                    lingxi_core::host::OutputEvent::ModStatus { plugin, text: Some(text) }
-                        if plugin == "clock-after-generation" && text.string_at("") == Some("held stale callback entered")
-
-                ));
-                if entered {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("clock.after callback entered and is held at its private Promise gate");
+        wait_for_held_timer(
+            &sink,
+            "clock-after-generation",
+            "held stale callback entered",
+        )
+        .await;
 
         let removal = executor
             .reset_after_server_fallback_owned(None)
@@ -7797,32 +6832,18 @@ mod tests {
             .unwrap();
         assert_eq!(removal.ids, vec![tool_id.clone()]);
         drop(executor);
-        let mut observer = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
-        observer
-            .add_tool(
-                ToolUseId::new(),
-                "SafeTool".into(),
-                project_test_tool_input(json!({"releaseStaleAndScheduleLive": true})),
-                None,
-                MessageId::new(),
-            )
-            .await;
+        let mut observer = empty_history_executor(&orch).await;
+        add_timer_tool(
+            &mut observer,
+            ToolUseId::new(),
+            json!({"releaseStaleAndScheduleLive": true}),
+        )
+        .await;
         assert_eq!(observer.drain_one().await, Some(0));
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
                 let expected_index = observer.tools.len();
-                observer
-                    .add_tool(
-                        ToolUseId::new(),
-                        "SafeTool".into(),
-                        project_test_tool_input(json!({"observe": true})),
-
-                        None,
-                        MessageId::new(),
-                    )
-                    .await;
+                add_timer_tool(&mut observer, ToolUseId::new(), json!({"observe": true})).await;
                 assert_eq!(observer.drain_one().await, Some(expected_index));
                 let events = sink.snapshot().await;
                 let stale_callback_reported = events.iter().any(|event| matches!(
@@ -8058,91 +7079,41 @@ mod tests {
         )
         .await
         .unwrap();
-        let mut hook_registry = hooks::HookRegistry::new();
-        hook_registry.set_mod_host(host.clone());
-        let hook_registry = Arc::new(tokio::sync::RwLock::new(hook_registry));
-        let sink = Arc::new(MockOutputStream::new());
-        let mut tool_registry = ToolRegistry::new();
-        tool_registry.register_builtin(Arc::new(SafeTool::default()) as Arc<dyn Tool>);
-        let orch = ConversationOrchestrator::into_shared(
-            ConversationOrchestrator::new(
-                OrchestratorConfig::default(),
-                Arc::new(MockApiClient::new(vec![])),
-                Arc::new(tool_registry),
-                noop_hook_executor(),
-                Arc::new(NoOpPermissionGate),
-                sink.clone(),
-                Arc::new(StaticMemoryProvider::empty()),
-                PathBuf::from("/tmp"),
-            )
-            .with_hook_registry(hook_registry.clone()),
-        );
-        let fallback_sink = Arc::new(MockOutputStream::new());
-        let fallback_orch = background_context_orch(fallback_sink.clone());
-        let session: Arc<dyn hooks::mods::ModSessionContext> = fallback_orch.clone();
-        hook_registry
-            .write()
-            .await
-            .attach_mod_background_context(Arc::downgrade(&session));
-
-        let mut executor = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let TimerSessions {
+            orch,
+            sink,
+            fallback_sink,
+            _background,
+        } = timer_sessions(&host).await;
+        let mut executor = empty_history_executor(&orch).await;
         let tool_id = ToolUseId::new();
-        executor
-            .add_tool(
-                tool_id.clone(),
-                "SafeTool".into(),
-                project_test_tool_input(json!({"scheduleStale": true})),
-                None,
-                MessageId::new(),
-            )
-            .await;
+        add_timer_tool(
+            &mut executor,
+            tool_id.clone(),
+            json!({"scheduleStale": true}),
+        )
+        .await;
         assert_eq!(executor.drain_one().await, Some(0));
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                let entered = sink.snapshot().await.iter().any(|event| matches!(
-                    event,
-                    lingxi_core::host::OutputEvent::ModStatus { plugin, text: Some(text) }
-                        if plugin == "clock-after-owner-drop" && text.string_at("") == Some("held dropped callback entered")
-
-                ));
-                if entered {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("clock.after callback entered and is held at its private Promise gate");
+        wait_for_held_timer(
+            &sink,
+            "clock-after-owner-drop",
+            "held dropped callback entered",
+        )
+        .await;
         drop(executor);
 
-        let mut observer = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
-        observer
-            .add_tool(
-                ToolUseId::new(),
-                "SafeTool".into(),
-                project_test_tool_input(json!({"releaseStale": true, "scheduleLive": true})),
-                None,
-                MessageId::new(),
-            )
-            .await;
+        let mut observer = empty_history_executor(&orch).await;
+        add_timer_tool(
+            &mut observer,
+            ToolUseId::new(),
+            json!({"releaseStale": true, "scheduleLive": true}),
+        )
+        .await;
         assert_eq!(observer.drain_one().await, Some(0));
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
                 let expected_index = observer.tools.len();
-                observer
-                    .add_tool(
-                        ToolUseId::new(),
-                        "SafeTool".into(),
-                        project_test_tool_input(json!({"observeStale": true, "observeLive": true})),
-
-                        None,
-                        MessageId::new(),
-                    )
-                    .await;
+                add_timer_tool(&mut observer, ToolUseId::new(), json!({"observeStale": true, "observeLive": true})).await;
                 assert_eq!(observer.drain_one().await, Some(expected_index));
                 let events = sink.snapshot().await;
                 let stale_callback_reported = events.iter().any(|event| matches!(
@@ -8282,13 +7253,11 @@ mod tests {
             "id-zero callback output must use its generation session, not background_context"
         );
     }
-    #[tokio::test]
-    async fn drop_cancels_held_progress_publication_and_unblocks_bounded_sender() {
-        let fixture = progress_flood_fixture();
-        fixture.orch.set_tool_frame_buffering(true).await;
-        let mut executor = StreamingToolExecutor::try_new(&fixture.orch, Vec::new(), 0)
-            .await
-            .unwrap();
+
+    async fn start_held_progress(
+        fixture: &ProgressFloodFixture,
+        executor: &mut StreamingToolExecutor<'_>,
+    ) -> (ToolUseId, tokio::sync::oneshot::Receiver<()>) {
         let tool_id = ToolUseId::new();
         let dispatch_finished = executor
             .add_tool_observed_dispatch(
@@ -8311,6 +7280,15 @@ mod tests {
         )
         .await
         .expect("the progress sink is holding a live publication lease");
+        (tool_id, dispatch_finished)
+    }
+
+    #[tokio::test]
+    async fn drop_cancels_held_progress_publication_and_unblocks_bounded_sender() {
+        let fixture = progress_flood_fixture();
+        fixture.orch.set_tool_frame_buffering(true).await;
+        let mut executor = empty_history_executor(&fixture.orch).await;
+        let (tool_id, dispatch_finished) = start_held_progress(&fixture, &mut executor).await;
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
             fixture.queue_filled.notified(),
@@ -8394,31 +7372,8 @@ mod tests {
     async fn reset_cancels_held_progress_before_waiting_for_its_lease() {
         let fixture = progress_flood_fixture();
         fixture.orch.set_tool_frame_buffering(true).await;
-        let mut executor = StreamingToolExecutor::try_new(&fixture.orch, Vec::new(), 0)
-            .await
-            .unwrap();
-        let tool_id = ToolUseId::new();
-        let dispatch_finished = executor
-            .add_tool_observed_dispatch(
-                tool_id.clone(),
-                "ProgressFlood".into(),
-                project_test_tool_input(json!({})),
-                None,
-                MessageId::new(),
-            )
-            .await;
-        tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            fixture.started.notified(),
-        )
-        .await
-        .expect("real Tool::call entry is observed");
-        tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            fixture.sink.entered.notified(),
-        )
-        .await
-        .expect("the progress sink is holding a live publication lease");
+        let mut executor = empty_history_executor(&fixture.orch).await;
+        let (tool_id, dispatch_finished) = start_held_progress(&fixture, &mut executor).await;
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
             fixture.blocked_send_started.notified(),
@@ -8519,22 +7474,11 @@ mod tests {
             call_returned: first_call_returned.clone(),
             return_context_layer: false,
         }));
-        let orch = ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
-            Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
-            PathBuf::from("/tmp"),
-        ));
+        let orch = ConversationOrchestrator::into_shared(orch_with_registry(registry));
         let assistant_id = MessageId::new();
         let first_id = ToolUseId::new();
         let second_id = ToolUseId::new();
-        let mut executor = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut executor = empty_history_executor(&orch).await;
         executor
             .add_tool(
                 first_id.clone(),
@@ -8617,22 +7561,11 @@ mod tests {
             second_call_started: second_call_started.clone(),
             first_calls: first_calls.clone(),
         }));
-        let orch = ConversationOrchestrator::into_shared(ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
-            Arc::new(registry),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
-            PathBuf::from("/tmp"),
-        ));
+        let orch = ConversationOrchestrator::into_shared(orch_with_registry(registry));
         let assistant_id = MessageId::new();
         let first_id = ToolUseId::new();
         let second_id = ToolUseId::new();
-        let mut executor = StreamingToolExecutor::try_new(&orch, Vec::new(), 0)
-            .await
-            .unwrap();
+        let mut executor = empty_history_executor(&orch).await;
         let initial_model = orch.session.lock().await.model.clone();
         let first_dispatch_finished = executor
             .add_tool_observed_dispatch(

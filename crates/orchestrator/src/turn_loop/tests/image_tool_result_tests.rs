@@ -291,50 +291,14 @@ impl tool_api::tool_trait::Tool for ReadMediaFixture {
     fn name(&self) -> &str {
         "Read"
     }
-    fn input_schema(&self) -> &Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<Utf16JsonProjection> =
-            once_cell::sync::Lazy::new(|| source(&json!({"type":"object", "properties":{}})));
-        &SCHEMA
-    }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-    fn is_enabled(&self, _: &tool_api::tool_trait::ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        100_000
-    }
-    fn is_concurrency_safe(&self, _: &Utf16JsonProjection) -> bool {
-        true
-    }
-    fn is_read_only(&self, _: &Utf16JsonProjection) -> bool {
-        true
-    }
-    async fn validate_input(
-        &self,
-        _: &Utf16JsonProjection,
-        _: &tool_api::context::ToolUseContext,
-    ) -> Result<(), tool_api::tool_trait::ValidationError> {
-        Ok(())
-    }
+    crate::test_tool::schema!({"type": "object", "properties": {}});
+    crate::test_tool::metadata!(max_chars = 100_000, concurrent = true, read_only = true);
     async fn check_permissions(
         &self,
         _: &Utf16JsonProjection,
         _: &tool_api::context::ToolUseContext,
     ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other {
-                reason: "test".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: Default::default(),
-        }
+        crate::test_tool::allow("test")
     }
     async fn description(
         &self,

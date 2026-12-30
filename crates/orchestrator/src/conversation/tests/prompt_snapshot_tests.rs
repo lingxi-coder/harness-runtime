@@ -11,10 +11,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tool_api::context::ToolUseContext;
 use tool_api::progress::ToolProgressSender;
 use tool_api::registry::ToolRegistry;
-use tool_api::tool_trait::{
-    DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
-    ValidationError,
-};
+use tool_api::tool_trait::{DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError};
 
 static ENV_LOCK: StdMutex<()> = StdMutex::new(());
 
@@ -26,60 +23,16 @@ impl Tool for PromptSnapshotReadTool {
         "Read"
     }
 
-    fn input_schema(&self) -> &Source {
-        static SCHEMA: once_cell::sync::Lazy<Source> = once_cell::sync::Lazy::new(|| {
-            tool_api::tool_trait::generated_builtin_result(
-                &serde_json::json!({"type":"object","properties":{}}),
-            )
-        });
-        &SCHEMA
-    }
+    crate::test_tool::schema!({"type": "object", "properties": {}});
 
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-
-    fn is_concurrency_safe(&self, _input: &Source) -> bool {
-        true
-    }
-
-    fn is_read_only(&self, _input: &Source) -> bool {
-        true
-    }
-
-    async fn validate_input(
-        &self,
-        _input: &Source,
-        _ctx: &ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
+    crate::test_tool::metadata!(max_chars = 1024, concurrent = true, read_only = true);
 
     async fn check_permissions(
         &self,
         _input: &Source,
         _ctx: &ToolUseContext,
     ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other {
-                reason: "test".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: permission::result::PermissionMetadata::default(),
-        }
+        crate::test_tool::allow("test")
     }
 
     async fn description(&self, _input: &Source, _opts: &DescriptionOptions) -> String {
@@ -336,16 +289,7 @@ fn prompt_snapshot_cold_reader_keeps_typed_append_without_policy() {
 async fn prompt_snapshot_policy_rebuild_retains_only_typed_append_sources() {
     let append = Source::parse(r#""approved append\ud800""#).unwrap();
     for has_policy in [false, true] {
-        let orch = ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(Vec::new())),
-            Arc::new(ToolRegistry::new()),
-            noop_hook_executor(),
-            Arc::new(NoOpPermissionGate),
-            Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
-            std::env::temp_dir(),
-        );
+        let orch = crate::test_session::empty(std::env::temp_dir());
         let policy = orch.current_prompt_policy().await.unwrap();
         let mut snapshot = PromptSnapshot {
             system_prompt: vec!["opaque old system and an unclassified final section".into()],
@@ -404,16 +348,7 @@ async fn snapshot_restores_the_provider_cache_boundary_as_its_own_source_block()
     std::env::remove_var("CLAUDE_CODE_SIMPLE");
 
     lingxi_core::host::session_flags::set_system_prompt_snapshot(None);
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(Vec::new())),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::env::temp_dir(),
-    );
+    let orch = crate::test_session::empty(std::env::temp_dir());
     let marker = lingxi_llm_client::providers::anthropic::system_prompt::DYNAMIC_BOUNDARY;
     *orch
         .prompt_runtime
@@ -513,16 +448,7 @@ fn sandbox_347_inline_shape_round_trips_without_storing_a_network_grant() {
 async fn prompt_snapshot_appends_only_new_inline_tools_after_success() {
     let _env = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     std::env::remove_var(branding::SIMPLE_ENV);
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(Vec::new())),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::env::temp_dir(),
-    );
+    let orch = crate::test_session::empty(std::env::temp_dir());
     *orch.prompt_runtime.prompt_snapshot.lock().await = Some(PromptSnapshot {
         prompt_policy: None,
         append_system_prompt: None,
@@ -562,16 +488,7 @@ async fn prompt_snapshot_appends_only_new_inline_tools_after_success() {
 async fn resumed_session_without_snapshot_never_creates_one() {
     let _env = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     std::env::remove_var(branding::SIMPLE_ENV);
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(Vec::new())),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::env::temp_dir(),
-    );
+    let orch = crate::test_session::empty(std::env::temp_dir());
     orch.prompt_runtime
         .prompt_snapshot_resume
         .store(true, std::sync::atomic::Ordering::Release);
@@ -621,16 +538,7 @@ async fn a_plain_session_records_its_prompt_without_any_env_opt_in() {
     std::env::remove_var("LINGXI_SESSION_KIND");
     lingxi_core::host::session_flags::set_system_prompt_snapshot(None);
 
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(Vec::new())),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::env::temp_dir(),
-    );
+    let orch = crate::test_session::empty(std::env::temp_dir());
     assert!(
         orch.prompt_snapshot_eligible(),
         "no env, no flag — 2.1.270 records by default"
@@ -654,16 +562,7 @@ async fn the_off_flag_stops_recording_a_session_that_would_otherwise_record() {
     std::env::remove_var("LINGXI_SESSION_KIND");
     lingxi_core::host::session_flags::set_system_prompt_snapshot(Some(false));
 
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(Vec::new())),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::env::temp_dir(),
-    );
+    let orch = crate::test_session::empty(std::env::temp_dir());
     assert!(!orch.prompt_snapshot_eligible());
     let rendered = orch.provider_system_prompt().await.unwrap();
     orch.record_prompt_snapshot_if_needed(Some(&rendered), &[])
@@ -953,17 +852,8 @@ async fn prompt_snapshot_writer_omits_absent_rendering_on_legacy_tool_update() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("legacy.jsonl");
     let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_owned()));
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(Vec::new())),
-        Arc::new(ToolRegistry::new()),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        dir.path().to_owned(),
-    )
-    .with_jsonl_writer(Arc::new(JsonlWriter::new(path.clone(), fs.clone())));
+    let orch = crate::test_session::empty(dir.path().to_owned())
+        .with_jsonl_writer(Arc::new(JsonlWriter::new(path.clone(), fs.clone())));
     *orch.prompt_runtime.prompt_snapshot.lock().await = Some(PromptSnapshot {
         prompt_policy: None,
         append_system_prompt: None,
@@ -1086,14 +976,9 @@ async fn prompt_snapshot_keeps_raw_utf16_on_disk_but_cold_domain_uses_native_dis
     let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_owned()));
     let mut tools = ToolRegistry::new();
     tools.register_builtin(Arc::new(PromptSnapshotReadTool));
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(Vec::new())),
+    let orch = crate::test_session::with_tools(
         Arc::new(tools),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         dir.path().to_owned(),
     )
     .with_jsonl_writer(Arc::new(JsonlWriter::new(path.clone(), fs.clone())));

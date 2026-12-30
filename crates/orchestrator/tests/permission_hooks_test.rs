@@ -19,6 +19,13 @@
 //! 3. A rule/mode (non-classifier) deny fires NEITHER event; the tool is denied.
 //! 4. A `PreToolUse` hook 'allow' (which bypasses the gate) fires NEITHER event.
 //! 5. No permission hooks registered → strict no-ops; the turn completes.
+#[path = "common/hook_action.rs"]
+mod hook_action;
+use hook_action::HookAction;
+#[path = "common/unused_host.rs"]
+mod unused_host;
+use unused_host::{UnusedHttp, UnusedRuntime};
+
 use llm_runtime::ContentBlock as LlmContentBlock;
 
 use async_trait::async_trait;
@@ -31,62 +38,18 @@ use hooks::HookExecutorImpl;
 use lingxi_core::host::permission_gate::{
     PermissionDecision, PermissionDecisionSource, PermissionGate, PermissionResolution,
 };
-use lingxi_core::host::{HttpError, HttpTransport, RuntimeError, RuntimeSpawner};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
-use lingxi_core::types::{
-    ContentBlock, ConversationMessage, HookId, HttpRequest, HttpResponse, ImageSource, ToolUseId,
-};
+use lingxi_core::types::{ContentBlock, ConversationMessage, HookId, ImageSource, ToolUseId};
 use orchestrator::test_support::{
     mock_message_response, MockApiClient, MockOutputStream, NoOpPermissionGate,
     StaticMemoryProvider,
 };
 use orchestrator::{ConversationOrchestrator, ConversationOutcome, OrchestratorConfig};
-use permission::result::PermissionMetadata;
-use permission::{PermissionDecisionReason, PermissionResult};
 use serde_json::json;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use tokio::sync::RwLock;
-use tool_api::progress::ToolProgressSender;
 use tool_api::registry::ToolRegistry;
-use tool_api::tool_trait::{
-    DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
-    ValidationError,
-};
-
-// ---- unused HTTP / Runtime stubs (Builtin hooks never touch them) ----
-struct UnusedHttp;
-#[async_trait]
-impl HttpTransport for UnusedHttp {
-    async fn request(&self, _req: HttpRequest) -> Result<HttpResponse, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-    async fn stream_sse(
-        &self,
-        _req: HttpRequest,
-    ) -> Result<lingxi_core::host::http::SseStream, HttpError> {
-        Err(HttpError::InvalidRequest("unused".into()))
-    }
-}
-struct UnusedRuntime;
-#[async_trait]
-impl RuntimeSpawner for UnusedRuntime {
-    async fn spawn(
-        &self,
-        _name: &str,
-        _task: Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-    ) -> Result<lingxi_core::host::BackgroundTaskHandle, RuntimeError> {
-        Err(RuntimeError::Internal("unused".into()))
-    }
-    async fn sleep(&self, _d: Duration) {}
-    async fn cancel(
-        &self,
-        _h: &lingxi_core::host::BackgroundTaskHandle,
-    ) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-}
+use tool_api::tool_trait::{ToolCallResult, ToolError};
 
 // ---- Permission gate that always DENIES with a fixed reason (Unspecified
 // source — models a rule/mode deny, which must NOT fire PermissionDenied) ----
@@ -201,80 +164,16 @@ impl BuiltinHookHandler for PermDeniedRetryHook {
 
 // ---- A simple tool that always succeeds ----
 struct EchoTool;
-#[async_trait]
-impl Tool for EchoTool {
+impl HookAction for EchoTool {
+    const DESCRIPTION: &'static str = "echo";
+    const READ_ONLY: bool = true;
     fn name(&self) -> &str {
         "Echo"
     }
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<serde_json::Value> =
-            once_cell::sync::Lazy::new(|| json!({"type": "object"}));
-        static SCHEMA_SOURCE: once_cell::sync::Lazy<
-            lingxi_core::types::utf16_json::Utf16JsonProjection,
-        > = once_cell::sync::Lazy::new(|| tool_api::tool_trait::generated_builtin_schema(&SCHEMA));
-        &SCHEMA_SOURCE
-    }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024
-    }
-    fn is_concurrency_safe(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) -> bool {
-        true
-    }
-    fn is_read_only(&self, _input: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    async fn validate_input(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &tool_api::context::ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
-    async fn check_permissions(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &tool_api::context::ToolUseContext,
-    ) -> PermissionResult {
-        PermissionResult::Allow {
-            reason: PermissionDecisionReason::Other {
-                reason: "test".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: PermissionMetadata::default(),
-        }
-    }
-    async fn description(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _opts: &DescriptionOptions,
-    ) -> String {
-        "echo".into()
-    }
-    async fn prompt(
-        &self,
-        _opts: &PromptOptions,
-    ) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
-        String::new().into()
-    }
-    async fn call(
+
+    fn run(
         &self,
         input: lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: tool_api::context::ToolUseContext,
-        _tx: ToolProgressSender,
     ) -> Result<ToolCallResult, ToolError> {
         Ok(ToolCallResult {
             data: tool_api::tool_trait::generated_builtin_result(&json!({
@@ -469,22 +368,19 @@ async fn exec_permission_recorder(log: Arc<Mutex<PermLog>>) -> Arc<HookExecutorI
     Arc::new(exec)
 }
 
+fn echo_registry() -> ToolRegistry {
+    let mut tools = ToolRegistry::new();
+    tools.register_builtin(EchoTool.registered());
+    tools
+}
+
 fn orch_with_gate(
     api: Arc<MockApiClient>,
     hooks: Arc<HookExecutorImpl>,
     tools: ToolRegistry,
     gate: Arc<dyn PermissionGate>,
 ) -> ConversationOrchestrator {
-    ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        api,
-        Arc::new(tools),
-        hooks,
-        gate,
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        std::env::temp_dir(),
-    )
+    orch_with_gate_config(api, hooks, tools, gate, OrchestratorConfig::default())
 }
 
 fn orch_with_gate_config(
@@ -541,8 +437,7 @@ async fn allow_gate_fires_neither_permission_hook() {
     let api = two_turn_api(tool_use_id.clone(), "Echo", json!({ "x": 1 }));
     let log = Arc::new(Mutex::new(PermLog::default()));
     let hooks = exec_permission_recorder(log.clone()).await;
-    let mut tools = ToolRegistry::new();
-    tools.register_builtin(Arc::new(EchoTool));
+    let tools = echo_registry();
     // The default NoOpPermissionGate always allows.
     let orch = orch_with_gate(api, hooks, tools, Arc::new(NoOpPermissionGate));
 
@@ -571,8 +466,7 @@ async fn classifier_deny_fires_permission_denied_not_request() {
     let api = two_turn_api(tool_use_id.clone(), "Echo", json!({ "cmd": "rm -rf /" }));
     let log = Arc::new(Mutex::new(PermLog::default()));
     let hooks = exec_permission_recorder(log.clone()).await;
-    let mut tools = ToolRegistry::new();
-    tools.register_builtin(Arc::new(EchoTool));
+    let tools = echo_registry();
     let gate = Arc::new(ClassifierDenyGate {
         reason: "classifier blocked it",
     });
@@ -613,8 +507,7 @@ async fn rule_mode_deny_fires_neither_permission_hook() {
     let api = two_turn_api(tool_use_id.clone(), "Echo", json!({ "cmd": "rm -rf /" }));
     let log = Arc::new(Mutex::new(PermLog::default()));
     let hooks = exec_permission_recorder(log.clone()).await;
-    let mut tools = ToolRegistry::new();
-    tools.register_builtin(Arc::new(EchoTool));
+    let tools = echo_registry();
     let gate = Arc::new(DenyGate {
         reason: "policy forbids it",
     });
@@ -660,8 +553,7 @@ async fn pre_hook_allow_bypasses_gate_and_fires_neither() {
     exec.register_builtin(Arc::new(PermRecorder { log: log.clone() }));
     let hooks = Arc::new(exec);
 
-    let mut tools = ToolRegistry::new();
-    tools.register_builtin(Arc::new(EchoTool));
+    let tools = echo_registry();
     // A deny-gate that would deny IF consulted — it must NOT be consulted.
     let gate = Arc::new(DenyGate {
         reason: "would deny",
@@ -713,8 +605,7 @@ async fn pre_hook_ask_forces_prompt_over_allow_rule() {
     exec.register_builtin(Arc::new(PermRecorder { log: log.clone() }));
     let hooks = Arc::new(exec);
 
-    let mut tools = ToolRegistry::new();
-    tools.register_builtin(Arc::new(EchoTool));
+    let tools = echo_registry();
     // NoOpPermissionGate would ALLOW (resolve_detailed = Allow); the hook ask must
     // override it and force the prompt path.
     let orch = orch_with_gate(api, hooks, tools, Arc::new(NoOpPermissionGate));
@@ -786,8 +677,7 @@ async fn pre_tool_additional_context_surfaces_even_when_denied() {
     exec.register_builtin(Arc::new(PermRecorder { log: log.clone() }));
     let hooks = Arc::new(exec);
 
-    let mut tools = ToolRegistry::new();
-    tools.register_builtin(Arc::new(EchoTool));
+    let tools = echo_registry();
     // A rule/mode (Unspecified-source) deny — denies the tool but fires no
     // PermissionDenied hook (so the additionalContext is the ONLY injected msg).
     let gate = Arc::new(DenyGate {
@@ -895,8 +785,7 @@ async fn no_permission_hooks_registered_is_noop() {
         Arc::new(UnusedHttp),
         Arc::new(UnusedRuntime),
     ));
-    let mut tools = ToolRegistry::new();
-    tools.register_builtin(Arc::new(EchoTool));
+    let tools = echo_registry();
     let gate = Arc::new(DenyGate { reason: "nope" });
     let orch = orch_with_gate(api.clone(), hooks, tools, gate);
 
@@ -947,8 +836,7 @@ async fn ask_behavior_deny_appends_image_blocks_at_top_level() {
         Arc::new(UnusedHttp),
         Arc::new(UnusedRuntime),
     ));
-    let mut tools = ToolRegistry::new();
-    tools.register_builtin(Arc::new(EchoTool));
+    let tools = echo_registry();
     let gate = Arc::new(AskRejectGate {
         reason: "declined at prompt",
     });
@@ -1011,8 +899,7 @@ async fn normal_deny_is_plain_text_tool_result_only() {
         Arc::new(UnusedHttp),
         Arc::new(UnusedRuntime),
     ));
-    let mut tools = ToolRegistry::new();
-    tools.register_builtin(Arc::new(EchoTool));
+    let tools = echo_registry();
     let gate = Arc::new(DenyGate {
         reason: "policy forbids it",
     });
@@ -1078,8 +965,7 @@ async fn permission_denied_retry_pushes_meta_when_classifier_gate_forced_on() {
     let tool_use_id = ToolUseId::new();
     let api = two_turn_api(tool_use_id.clone(), "Echo", json!({ "cmd": "rm -rf /" }));
     let hooks = exec_with_retry_hook().await;
-    let mut tools = ToolRegistry::new();
-    tools.register_builtin(Arc::new(EchoTool));
+    let tools = echo_registry();
     let gate = Arc::new(ClassifierDenyGate {
         reason: "classifier blocked it",
     });
@@ -1128,8 +1014,7 @@ async fn permission_denied_retry_meta_when_classifier_enabled_by_default() {
     let tool_use_id = ToolUseId::new();
     let api = two_turn_api(tool_use_id.clone(), "Echo", json!({ "cmd": "rm -rf /" }));
     let hooks = exec_with_retry_hook().await;
-    let mut tools = ToolRegistry::new();
-    tools.register_builtin(Arc::new(EchoTool));
+    let tools = echo_registry();
     let gate = Arc::new(ClassifierDenyGate {
         reason: "classifier blocked it",
     });

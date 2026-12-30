@@ -14,7 +14,6 @@ use tool_api::progress::ToolProgressSender;
 use tool_api::registry::ToolRegistry;
 use tool_api::tool_trait::{
     ContextModifier, DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError,
-    ToolStaticContext, ValidationError,
 };
 
 /// The model the [`ModelSwitchTool`] switches the session to.
@@ -30,58 +29,15 @@ impl Tool for ModelSwitchTool {
     fn name(&self) -> &str {
         "ModelSwitch"
     }
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<lingxi_core::types::utf16_json::Utf16JsonProjection> =
-            once_cell::sync::Lazy::new(|| {
-                tool_api::tool_trait::generated_builtin_result(
-                    &serde_json::json!({ "type": "object", "properties": {} }),
-                )
-            });
-        &SCHEMA
-    }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
+    crate::test_tool::schema!({"type": "object", "properties": {}});
+    crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
 
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024 * 1024
-    }
-    fn is_concurrency_safe(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) -> bool {
-        true
-    }
-    fn is_read_only(&self, _input: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    async fn validate_input(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
     async fn check_permissions(
         &self,
         _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         _ctx: &ToolUseContext,
     ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other {
-                reason: "test".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: permission::result::PermissionMetadata::default(),
-        }
+        crate::test_tool::allow("test")
     }
     async fn description(
         &self,
@@ -141,58 +97,15 @@ impl Tool for PlainTool {
     fn name(&self) -> &str {
         "Plain"
     }
-    fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        static SCHEMA: once_cell::sync::Lazy<lingxi_core::types::utf16_json::Utf16JsonProjection> =
-            once_cell::sync::Lazy::new(|| {
-                tool_api::tool_trait::generated_builtin_result(
-                    &serde_json::json!({ "type": "object", "properties": {} }),
-                )
-            });
-        &SCHEMA
-    }
-    fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
-        tool_api::tool_trait::ToolInputRepairMetadata::Known {
-            schema: tool_api::tool_trait::ToolInputRepairSchema::Advertised,
-            schema_provenance: tool_api::tool_trait::ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
+    crate::test_tool::schema!({"type": "object", "properties": {}});
+    crate::test_tool::metadata!(max_chars = 1024 * 1024, concurrent = true, read_only = true);
 
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        true
-    }
-    fn max_result_size_chars(&self) -> usize {
-        1024 * 1024
-    }
-    fn is_concurrency_safe(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) -> bool {
-        true
-    }
-    fn is_read_only(&self, _input: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
-        true
-    }
-    async fn validate_input(
-        &self,
-        _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: &ToolUseContext,
-    ) -> Result<(), ValidationError> {
-        Ok(())
-    }
     async fn check_permissions(
         &self,
         _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         _ctx: &ToolUseContext,
     ) -> permission::PermissionResult {
-        permission::PermissionResult::Allow {
-            reason: permission::PermissionDecisionReason::Other {
-                reason: "test".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: permission::result::PermissionMetadata::default(),
-        }
+        crate::test_tool::allow("test")
     }
     async fn description(
         &self,
@@ -279,14 +192,9 @@ fn skill_test_route(
 }
 
 fn route_test_orchestrator() -> ConversationOrchestrator {
-    ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
+    crate::test_session::with_tools(
         registry_with(Arc::new(PlainTool)),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     )
     .with_model_resolution_context_provider(Arc::new(skill_test_route))
@@ -426,14 +334,11 @@ async fn batched_skill_model_override_next_call_uses_selected_profile_with_same_
         Some("end_turn"),
     );
     let api = Arc::new(MockApiClient::new(vec![resp1, resp2]));
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         OrchestratorConfig::default(),
         api.clone(),
         registry_with(Arc::new(ModelSwitchTool)),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     )
     .with_model_resolution_context_provider(Arc::new(skill_test_route));
@@ -524,14 +429,11 @@ async fn batched_skill_model_override_switches_session_model() {
         }],
         Some("end_turn"),
     );
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         OrchestratorConfig::default(),
         Arc::new(MockApiClient::new(vec![resp1, resp2])),
         registry_with(Arc::new(ModelSwitchTool)),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     )
     .with_model_resolution_context_provider(Arc::new(skill_test_route));
@@ -569,14 +471,11 @@ async fn batched_no_modifier_leaves_session_model_untouched() {
         }],
         Some("end_turn"),
     );
-    let orch = ConversationOrchestrator::new(
+    let orch = crate::test_session::new(
         OrchestratorConfig::default(),
         Arc::new(MockApiClient::new(vec![resp1, resp2])),
         registry_with(Arc::new(PlainTool)),
-        noop_hook_executor(),
-        Arc::new(NoOpPermissionGate),
         Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
         std::env::temp_dir(),
     );
     orch.run_turn("no switch").await.expect("turn");

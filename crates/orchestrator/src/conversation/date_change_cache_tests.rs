@@ -30,7 +30,6 @@ use tool_api::context::ToolUseContext;
 use tool_api::progress::ToolProgressSender;
 use tool_api::tool_trait::{
     generated_builtin_schema, DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError,
-    ToolInputRepairMetadata, ToolInputRepairSchema, ToolInputSchemaProvenance, ToolStaticContext,
 };
 
 const MODEL: &str = "gpt-6.1-sol";
@@ -189,31 +188,9 @@ impl Tool for DeferredDateCandidate {
         &self.0
     }
 
-    fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
-        ToolInputRepairMetadata::Known {
-            schema: ToolInputRepairSchema::Advertised,
-            schema_provenance: ToolInputSchemaProvenance::GeneratedBuiltin,
-            exempt_top_level_keys: None,
-        }
-    }
-
-    fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-        true
-    }
+    crate::test_tool::metadata!(max_chars = 4096, concurrent = true, read_only = true);
 
     fn should_defer(&self) -> bool {
-        true
-    }
-
-    fn max_result_size_chars(&self) -> usize {
-        4096
-    }
-
-    fn is_concurrency_safe(&self, _: &Utf16JsonProjection) -> bool {
-        true
-    }
-
-    fn is_read_only(&self, _: &Utf16JsonProjection) -> bool {
         true
     }
 
