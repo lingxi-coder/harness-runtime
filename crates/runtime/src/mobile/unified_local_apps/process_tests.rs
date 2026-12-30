@@ -293,16 +293,29 @@ async fn setup(
     std::fs::create_dir(&source).unwrap();
     std::fs::write(source.join("index.html"), "fixture").unwrap();
     std::fs::write(source.join("lingxi-app.json"),json!({"schema":2,"name":"build fixture","entry":{"type":"static","path":"index.html"},"install":[{"command":"controlled install"}],"targets":[{"platform":"ios","environment":"mobile-linux"}],"capabilities":["process"]}).to_string()).unwrap();
-    let published = service
-        .request_value(json!({"op":"publish","expectedRevision":0,"sourcePath":source}))
-        .await
-        .unwrap();
-    let id = published["record"]["appId"].as_str().unwrap().to_owned();
-    service
-        .request_value(json!({"op":"grant","appId":id,"digest":published["release"]["digest"]}))
-        .await
-        .unwrap();
-    (root, service, runtime, id)
+    // Separate test libraries can choose the same persisted origin. Only
+    // retry fixture publication before granting or starting any process.
+    for _ in 0..8 {
+        let published = service
+            .request_value(json!({"op":"publish","expectedRevision":0,"sourcePath":source}))
+            .await
+            .unwrap();
+        let port = u16::try_from(published["record"]["originPort"].as_u64().unwrap()).unwrap();
+        let addr = (std::net::Ipv4Addr::LOCALHOST, port);
+        let probe = match tokio::net::TcpListener::bind(addr).await {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => continue,
+            Err(error) => panic!("could not probe fixture origin {port}: {error}"),
+        };
+        let id = published["record"]["appId"].as_str().unwrap().to_owned();
+        service
+            .request_value(json!({"op":"grant","appId":id,"digest":published["release"]["digest"]}))
+            .await
+            .unwrap();
+        drop(probe);
+        return (root, service, runtime, id);
+    }
+    panic!("all eight published fixture origins were occupied");
 }
 #[tokio::test]
 async fn failed_start_retains_process_owner_when_reap_fails_and_stop_can_retry() {
@@ -352,10 +365,19 @@ async fn failed_reap_keeps_logger_until_explicit_stop_retry_finishes() {
         .await
         .unwrap_err();
     assert_eq!(failure.code, "stopFailed");
+    assert_eq!(
+        runtime.kills.lock().unwrap().as_slice(),
+        &["only-owned-task"]
+    );
     service
         .request_value(json!({"op":"stop","appId":id}))
         .await
         .unwrap();
+    assert_eq!(
+        runtime.kills.lock().unwrap().as_slice(),
+        &["only-owned-task", "only-owned-task"]
+    );
+    assert!(!service.active.lock().await.contains_key(&id));
     assert_reap_diagnostics(&service, &id).await;
 }
 

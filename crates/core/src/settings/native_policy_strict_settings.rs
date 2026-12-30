@@ -10,8 +10,8 @@
 //! 187673145, 434959 bytes, SHA-256
 //! `6fbf3e921382e88e71bd834f2034ee24a15cada553c00e95181e44fa033d22aa`.
 //! `Aa` starts at local byte 207690, `Hdt` at 180737, `un.forDocument` at
-//! 181641, `Due` at 277657, and `fTr` at 371765. The ordered index below is
-//! the 182 direct properties in `Aa`'s returned object followed by the seven
+//! 181641, `Due` at 277657, and `fTr` at 371765. The ordered index keeps
+//! the supported direct properties from `Aa` followed by the supported
 //! properties spread from `Vi(Hdt())`. The conditional `xaaIdp` is inside a
 //! nested spread and is absent from `Due`'s `Aa(Hdt())` registry because
 //! `Hdt()` returns feature names, not `CLAUDE_CODE_ENABLE_XAA`.
@@ -26,9 +26,6 @@ use super::native_policy_regex::{
 };
 use crate::types::utf16_json::{JsonValueView, Utf16JsonProjection};
 
-/// Full current `Due` property order from the pinned build: 182 static keys
-/// and seven active dynamic keys. `un.forDocument` filters this list by key
-/// presence, so validation order is schema order rather than JSON input order.
 const NATIVE_THEME_NAMES: &[&str] = &[
     "auto",
     "dark",
@@ -54,6 +51,8 @@ const NATIVE_OBJECT_PROTOTYPE_KEYS: &[&str] = &[
     "toLocaleString",
 ];
 
+/// `un.forDocument` filters by key presence, so validation follows the
+/// retained schema order regardless of the order of keys in the input.
 pub(super) const NATIVE_DUE_FIELD_ORDER: &[&str] = &[
     "$schema",
     "apiKeyHelper",
@@ -3104,11 +3103,20 @@ mod tests {
             .iter()
             .copied()
             .collect::<HashSet<_>>();
-        assert_eq!(NATIVE_DUE_FIELD_ORDER.len(), 188);
+        assert_eq!(NATIVE_DUE_FIELD_ORDER.len(), 182);
         assert_eq!(unique.len(), NATIVE_DUE_FIELD_ORDER.len());
         assert_eq!(NATIVE_DUE_FIELD_ORDER[0], "$schema");
-        assert_eq!(NATIVE_DUE_FIELD_ORDER[182], "skipAutoPermissionPrompt");
-        assert_eq!(NATIVE_DUE_FIELD_ORDER.last(), Some(&"axScreenReader"));
+        assert_eq!(
+            &NATIVE_DUE_FIELD_ORDER[176..],
+            &[
+                "skipAutoPermissionPrompt",
+                "autoMode",
+                "disableDeepLinkRegistration",
+                "voiceEnabled",
+                "defaultView",
+                "axScreenReader",
+            ]
+        );
     }
 
     #[test]

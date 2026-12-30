@@ -2067,7 +2067,7 @@ async fn mobile_build_returns_before_interactive_mcp_oauth() {
         }
     });
     std::fs::write(
-            cfg.lingxi_home.join("settings.json"),
+            cfg.lingxi_home.join("mcp-config.json"),
             format!(
                 r#"{{"mcpServers":{{"oauth-remote":{{"type":"http","url":"http://{address}/mcp","oauth":{{"clientId":"mobile-test"}}}}}}}}"#
             ),
@@ -2096,6 +2096,14 @@ async fn mobile_build_returns_before_interactive_mcp_oauth() {
     );
     assert!(runtime.oauth_supported);
     assert!(runtime.mcp_registry.has_oauth());
+    assert!(
+        runtime
+            .mcp_reload_generations
+            .lock()
+            .expect("startup intents")
+            .contains_key("oauth-remote"),
+        "the nonblocking build must actually schedule the OAuth server"
+    );
     server_task.abort();
 }
 
@@ -2904,17 +2912,18 @@ fn chat_mcp_listing_and_reload_keep_the_connected_server() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut cfg = test_config(tmp.path());
     cfg.session_mode = session::jsonl::SessionMode::Chat;
-    let settings_path = cfg.lingxi_home.join("settings.json");
+    let mcp_path = cfg.lingxi_home.join("mcp-config.json");
+    let cwd = cfg.cwd.clone();
     std::fs::create_dir_all(&cfg.lingxi_home).expect("create mobile home");
+    // Configure after boot so no startup dial races the connected fixture.
+    let (handle, listener) = build_submit_handle_with_config(cfg, tmp.path());
     std::fs::write(
-        &settings_path,
+        &mcp_path,
         r#"{"mcpServers":{"remote":{"type":"http","url":"http://127.0.0.1:1/mcp"}}}"#,
     )
     .expect("write MCP settings");
-    let cwd = cfg.cwd.clone();
-    let (handle, listener) = build_submit_handle_with_config(cfg, tmp.path());
     let desired = mobile_mcp_preflight(
-        mcp::load_mcp_servers(&cwd.join(".mcp.json"), &settings_path, &cwd),
+        mcp::load_mcp_servers(&cwd.join(".mcp.json"), &mcp_path, &cwd),
         handle.inner.oauth_supported,
     )
     .into_iter()
@@ -2940,6 +2949,19 @@ fn chat_mcp_listing_and_reload_keep_the_connected_server() {
             },
         );
         handle.reload_configured_mcp().await;
+        // Removal runs in the background. Check the synchronous intent too,
+        // so an obsolete configuration path cannot pass on a slow executor.
+        assert!(
+            handle
+                .inner
+                .mcp_reload_generations
+                .lock()
+                .expect("reload intents")
+                .get("remote")
+                .and_then(|intent| intent.desired.as_ref())
+                .is_some_and(|config| mobile_mcp_config_unchanged(config, &desired)),
+            "reload must retain the configured server"
+        );
         let state = handle
             .inner
             .mcp_registry
@@ -3088,7 +3110,7 @@ fn mobile_mcp_reload_retains_plugin_scoped_servers() {
     let cfg = test_config(tmp.path());
     std::fs::create_dir_all(&cfg.lingxi_home).expect("create mobile home");
     std::fs::write(
-        cfg.lingxi_home.join("settings.json"),
+        cfg.lingxi_home.join("mcp-config.json"),
         r#"{"mcpServers":{}}"#,
     )
     .expect("write empty MCP settings");
