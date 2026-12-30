@@ -367,6 +367,12 @@ async fn tool_result_delta_and_full_recovery_preserve_exact_arguments() {
         200,
         sse(&[
             json!({"type":"response.created","response":{"id":"tool-response","model":"m"}}),
+            // The stream establishes the call identity before the terminal
+            // snapshot supplies its exact arguments.
+            json!({"type":"response.output_item.added","output_index":0,"item":{
+                "type":"function_call","id":"fc1","call_id":"call1",
+                "name":"lookup","arguments":"","status":"in_progress"
+            }}),
             json!({"type":"response.completed","response":response}),
         ]),
     );
@@ -382,8 +388,12 @@ async fn tool_result_delta_and_full_recovery_preserve_exact_arguments() {
     let sent = script.bodies();
     assert_eq!(input_count(&sent[1], family), 1);
     assert_eq!(sent[1]["input"][0]["type"], "function_call_output");
+    assert_eq!(sent[1]["input"][0]["call_id"], "call1");
     assert_eq!(input_count(&sent[2], family), 3);
-    assert!(sent[2].to_string().contains("9007199254740993"));
+    let replay = &sent[2]["input"][1];
+    assert_eq!(replay["type"], "function_call");
+    assert_eq!(replay["call_id"], "call1");
+    assert_eq!(replay["arguments"], r#"{"q":9007199254740993}"#);
 }
 
 #[tokio::test]
