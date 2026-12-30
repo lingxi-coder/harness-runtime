@@ -2838,12 +2838,12 @@ dependencies = [
 [[package]]
 name = "lingxi-exact-text"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=49c73701c99a85888437a4af1dd0f26fabe10879#49c73701c99a85888437a4af1dd0f26fabe10879"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=38c83f184d223cf2922d305226f7b100bdbabe6e#38c83f184d223cf2922d305226f7b100bdbabe6e"
 
 [[package]]
 name = "lingxi-hyper"
 version = "1.9.0"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=49c73701c99a85888437a4af1dd0f26fabe10879#49c73701c99a85888437a4af1dd0f26fabe10879"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=38c83f184d223cf2922d305226f7b100bdbabe6e#38c83f184d223cf2922d305226f7b100bdbabe6e"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -2862,7 +2862,7 @@ dependencies = [
 [[package]]
 name = "lingxi-hyper-rustls"
 version = "0.27.5"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=49c73701c99a85888437a4af1dd0f26fabe10879#49c73701c99a85888437a4af1dd0f26fabe10879"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=38c83f184d223cf2922d305226f7b100bdbabe6e#38c83f184d223cf2922d305226f7b100bdbabe6e"
 dependencies = [
  "futures-util",
  "http",
@@ -2879,7 +2879,7 @@ dependencies = [
 [[package]]
 name = "lingxi-hyper-util"
 version = "0.1.21"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=49c73701c99a85888437a4af1dd0f26fabe10879#49c73701c99a85888437a4af1dd0f26fabe10879"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=38c83f184d223cf2922d305226f7b100bdbabe6e#38c83f184d223cf2922d305226f7b100bdbabe6e"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2901,7 +2901,7 @@ dependencies = [
 [[package]]
 name = "lingxi-llm-client"
 version = "0.3.0"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=49c73701c99a85888437a4af1dd0f26fabe10879#49c73701c99a85888437a4af1dd0f26fabe10879"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=38c83f184d223cf2922d305226f7b100bdbabe6e#38c83f184d223cf2922d305226f7b100bdbabe6e"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2930,7 +2930,7 @@ dependencies = [
 [[package]]
 name = "lingxi-provider-reports"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=49c73701c99a85888437a4af1dd0f26fabe10879#49c73701c99a85888437a4af1dd0f26fabe10879"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=38c83f184d223cf2922d305226f7b100bdbabe6e#38c83f184d223cf2922d305226f7b100bdbabe6e"
 dependencies = [
  "jiff",
  "serde",
@@ -2941,7 +2941,7 @@ dependencies = [
 [[package]]
 name = "lingxi-reqwest"
 version = "0.12.29"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=49c73701c99a85888437a4af1dd0f26fabe10879#49c73701c99a85888437a4af1dd0f26fabe10879"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=38c83f184d223cf2922d305226f7b100bdbabe6e#38c83f184d223cf2922d305226f7b100bdbabe6e"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3377,7 +3377,7 @@ dependencies = [
 [[package]]
 name = "mobile-linux-android"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=1a98fb73f27e38fd3f8f8af039182a4c463b6e81#1a98fb73f27e38fd3f8f8af039182a4c463b6e81"
+source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=e58d7d76539a98827a2b6e408efe2cf0389ebf85#e58d7d76539a98827a2b6e408efe2cf0389ebf85"
 dependencies = [
  "async-trait",
  "mobile-linux-api",
@@ -3391,7 +3391,7 @@ dependencies = [
 [[package]]
 name = "mobile-linux-api"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=1a98fb73f27e38fd3f8f8af039182a4c463b6e81#1a98fb73f27e38fd3f8f8af039182a4c463b6e81"
+source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=e58d7d76539a98827a2b6e408efe2cf0389ebf85#e58d7d76539a98827a2b6e408efe2cf0389ebf85"
 dependencies = [
  "async-trait",
  "getrandom 0.2.17",
@@ -3402,7 +3402,7 @@ dependencies = [
 [[package]]
 name = "mobile-linux-core"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=1a98fb73f27e38fd3f8f8af039182a4c463b6e81#1a98fb73f27e38fd3f8f8af039182a4c463b6e81"
+source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=e58d7d76539a98827a2b6e408efe2cf0389ebf85#e58d7d76539a98827a2b6e408efe2cf0389ebf85"
 dependencies = [
  "mobile-linux-api",
  "serde",
@@ -4290,7 +4290,7 @@ dependencies = [
 [[package]]
 name = "platform-pty"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=1a98fb73f27e38fd3f8f8af039182a4c463b6e81#1a98fb73f27e38fd3f8f8af039182a4c463b6e81"
+source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=e58d7d76539a98827a2b6e408efe2cf0389ebf85#e58d7d76539a98827a2b6e408efe2cf0389ebf85"
 dependencies = [
  "anyhow",
  "filedescriptor",
