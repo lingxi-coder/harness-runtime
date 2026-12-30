@@ -13,7 +13,6 @@ memory = { path = "../memory" }
 core = { path = "../core" }
 agent = { path = "../agent" }
 hooks = { path = "../hooks" }
-workflow = { path = "../workflow" }
 permission = { path = "../permission" }
 telemetry = { path = "../telemetry" }
 serde.workspace = true

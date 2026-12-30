@@ -2139,7 +2139,6 @@ impl ConversationOrchestrator {
             &prompt_id,
             &message_id.as_uuid().to_string(),
         );
-        self.append_ultracode_attachments(prompt_display).await;
         let ctx = self.lifecycle_hook_ctx(false).await;
         let agg = self
             .hooks

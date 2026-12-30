@@ -1458,7 +1458,6 @@ fn replay_message_rows<'a>(
     );
     let mut last_uuid: Option<Uuid> = None;
     let mut pending_assistant: Option<PendingAssistant> = None;
-    let mut ultracode_state = tool_workflow::UltracodeState::default();
     let mut previous = (None, None);
     for m in messages {
         let preceding = previous;
@@ -1519,19 +1518,6 @@ fn replay_message_rows<'a>(
                         .virtual_user_messages
                         .insert(MessageId::from_uuid(msg_uuid));
                 }
-                let replay_text = content_blocks
-                    .iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::Text { text, .. }
-                        | ContentBlock::TextJsUtf16 { text, .. } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                ultracode_state.observe_persisted_user_message(&replay_text, is_meta);
-                state.ultracode_active = ultracode_state.active;
-                state.ultracode_non_meta_turns_since_reminder =
-                    ultracode_state.non_meta_turns_since_reminder;
                 let is_visible_in_transcript_only = m
                     .extra
                     .at_pointer("/isVisibleInTranscriptOnly")

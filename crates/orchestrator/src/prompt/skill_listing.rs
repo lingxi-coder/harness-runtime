@@ -181,7 +181,7 @@ pub fn native_builtin_skill_gate_active(
     !is_remembered
 }
 
-const NATIVE_REMEMBERED_CORE_SKILLS: [&str; 18] = [
+const NATIVE_REMEMBERED_CORE_SKILLS: [&str; 17] = [
     "artifact-diagramming",
     "batch",
     "claude-code-docs",
@@ -199,7 +199,6 @@ const NATIVE_REMEMBERED_CORE_SKILLS: [&str; 18] = [
     "simplify",
     "update-config",
     "verify",
-    "workflow-authoring",
 ];
 
 const fn skill_override_rank(value: SkillOverride) -> u8 {

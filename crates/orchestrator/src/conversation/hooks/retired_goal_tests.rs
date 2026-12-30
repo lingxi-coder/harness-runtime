@@ -242,7 +242,6 @@ async fn retired_idle_provider_cannot_repopulate_cleared_or_replaced_goal_counte
                 agent_type: None,
                 server: None,
                 tool: None,
-                name: None,
                 is_idle: false,
             }],
         });
@@ -552,7 +551,6 @@ async fn retired_deferred_goal_control_is_rechecked_after_evaluation_telemetry()
             agent_type: None,
             server: None,
             tool: None,
-            name: None,
             is_idle: false,
         }],
     });

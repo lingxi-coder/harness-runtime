@@ -2,7 +2,7 @@
 //!
 //! Preparation only attaches this capability. The owned Fusion supervisor
 //! calls it after computation facts are sealed and before task/UI watchers see
-//! the terminal outcome. Agent and Workflow receive no parent transcript
+//! the terminal outcome. Agent calls receive no parent transcript
 //! target; Slash receives one target pinned by the trusted task/session claim.
 
 use crate::desktop::session_state::{
@@ -306,7 +306,7 @@ impl FusionRunRecorderFactory for DesktopFusionRecorderFactory {
 }
 
 /// Explicit no-persistence recorder factory. Returning a recorder rather than
-/// `None` keeps Agent/Workflow terminal answers truthful without granting them
+/// `None` keeps Agent calls terminal answers truthful without granting them
 /// a durable parent-session Slash target.
 #[derive(Debug, Default)]
 pub struct UnavailableFusionRecorderFactory;
@@ -320,7 +320,7 @@ impl FusionRunRecorderFactory for UnavailableFusionRecorderFactory {
     }
 }
 
-/// Explicit no-persistence projection for Agent/Workflow. Their computation
+/// Explicit no-persistence projection for Agent calls. Their computation
 /// answer remains available, but the terminal receipt truthfully reports that
 /// no durable ledger was available; this is not a fake NotRequired success.
 #[derive(Debug, Default)]
@@ -347,7 +347,7 @@ impl DesktopFusionRecorder {
     }
     /// Construct a recorder for a specific coordinator/lease. None transcript
     /// means Slash publication is unsupported and therefore fails closed;
-    /// Agent/Workflow still record their terminal computation.
+    /// Agent calls still record their terminal computation.
     #[must_use]
     pub fn new(
         coordinator: Arc<SessionStateCoordinator>,

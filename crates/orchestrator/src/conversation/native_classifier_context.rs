@@ -1640,8 +1640,8 @@ mod tests {
         let deny = body.subprojection("/rules/deny").unwrap();
         assert_eq!(deny.string_at("/0/rule"), Some("Read(./private)"));
         assert_eq!(deny.string_at("/1/source"), Some("toolsNarrowing"));
-        assert_eq!(deny.array_len(""), Some(91));
-        assert!((0..91).all(|i| deny.string_at(&format!("/{i}/rule")) != Some("Read")));
+        assert_eq!(deny.array_len(""), Some(90));
+        assert!((0..90).all(|i| deny.string_at(&format!("/{i}/rule")) != Some("Read")));
         tools.set_restricted_builtin_filter(Some(&["default".to_owned()]));
         followup.with_cli_selection(&tools);
         assert!(followup.cli_exclusions.unwrap().is_empty());

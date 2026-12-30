@@ -22,7 +22,6 @@ tool-api = { path = "../tool-api" }
 # No cycle: `tool-task` depends only on the shared lower tier
 # (core/tool-api/platform-api/protocol/permission/telemetry), never on orchestrator.
 tool-task = { path = "../tools/task" }
-tool-workflow = { path = "../tools/workflow" }
 tool-skill = { path = "../tools/skill" }
 # REM-05: the `edited_text_file` (changed-files) reminder needs the jsdiff
 # `structuredPatch` port at context 8 (`tool_file::structured_patch::

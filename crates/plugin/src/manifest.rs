@@ -2,10 +2,9 @@
 //!
 //! A `PluginManifest` is the canonical description of a plugin: identity,
 //! source provenance, declared components (commands / agents / skills /
-//! hooks / output styles / MCP servers / LSP servers / workflows), trust
+//! hooks / output styles / MCP servers / LSP servers), trust
 //! level, and optional user-config schema. Materialization into the engine
-//! registries is handled by [`crate::manager::PluginManager::load_plugin`],
-//! including the shared plugin-workflow registry.
+//! registries is handled by [`crate::manager::PluginManager::load_plugin`].
 //!
 //! See spec §15.1.
 
@@ -266,22 +265,6 @@ pub struct PluginComponents {
     /// so a plugin theme is registered but not yet selectable.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub themes: Vec<ComponentPath>,
-    /// Workflow script files (`.js`; `workflows` in `plugin.json`). Oracle:
-    /// "Path to a workflows directory or .js file, relative to the plugin
-    /// root. When set, the workflows/ directory is not auto-loaded — list
-    /// its files here if you want both." Replaces (does not merge with) the
-    /// `workflows/` auto-scan, matching [`Self::output_styles`]. Unlike
-    /// [`Self::themes`], there is NO `experimental.workflows` alias in the
-    /// oracle's record builder.
-    ///
-    /// `PluginManager::load_plugin` materializes each file into the shared
-    /// `workflow::PluginWorkflowRegistry` as `{plugin}:{meta.name}` (dropping
-    /// any file that is not a regular file, exceeds
-    /// `workflow::MAX_WORKFLOW_SCRIPT_BYTES`, or whose `meta` block does not
-    /// parse), where the `Workflow` tool, its launcher, and nested
-    /// `workflow({name})` all resolve it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub workflows: Vec<ComponentPath>,
     /// Custom highlight.js language grammars this plugin registers
     /// (`experimental.syntaxHighlighting.hljsLanguages` in `plugin.json`,
     /// oracle `Hs` — accepted ONLY under `experimental`, never at the top

@@ -209,11 +209,12 @@ fn fixture_root() -> PathBuf {
 }
 
 // User-directed product customization: the captured Native fixture stays
-// immutable, while LingXi replaces its Claude SDK prompt and adds the
-// document skill plus the hosted-page skills after plugin-authoring.
+// immutable. Project out retired commands, replace the SDK prompt and add
+// the document and hosted-page skills after plugin-authoring.
 fn product_command_names(native: &[&str]) -> Vec<String> {
     let mut names = native
         .iter()
+        .filter(|name| !matches!(**name, "workflow-authoring" | "deep-research"))
         .map(|name| {
             if *name == "claude-api" {
                 "lingxi-api"
@@ -1224,7 +1225,7 @@ async fn native_295_commands_fixture_replay_body() {
             assert_eq!(
                 current_catalog_names,
                 product_command_names(NATIVE_UNKNOWN_COMMAND_NAMES),
-                "Prompt names match Native with only the deliberate LingXi guide replacement"
+                "Prompt names match Native after accounting for the current LingXi command set"
             );
             assert_eq!(
                 current_catalog.available_command_count,
@@ -1291,6 +1292,8 @@ async fn native_295_commands_fixture_replay_body() {
             assert_eq!(
                 outbound_reminder,
                 native_reminder
+                    .replacen("/workflow-authoring, ", "", 1)
+                    .replacen("and 28 more", "and 27 more", 1)
                     .replacen("claude-api", "lingxi-api", 1)
                     .replacen(
                         "/plugin-authoring",

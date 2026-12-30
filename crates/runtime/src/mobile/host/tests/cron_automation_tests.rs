@@ -314,7 +314,7 @@ async fn strict_store_listing_distinguishes_missing_valid_and_damaged_receipts()
 }
 
 #[tokio::test]
-async fn retargeted_cron_runtime_rebinds_workflows_permissions_and_transcript_identity() {
+async fn retargeted_cron_runtime_rebinds_permissions_and_transcript_identity() {
     use crate::mobile::test_support::{test_config, FakeListener, HostFakePlatform};
     use lingxi_core::host::PermissionGate as _;
     let temp = tempfile::tempdir().unwrap();
@@ -331,7 +331,6 @@ async fn retargeted_cron_runtime_rebinds_workflows_permissions_and_transcript_id
     )
     .await
     .unwrap();
-    let original = runtime.active_session_uuid.lock().unwrap().clone();
     let target = lingxi_core::types::SessionId::new();
     let target_uuid = target.as_uuid().to_string();
     let target_path = session::jsonl::session_path(&home, &cwd, &target_uuid);
@@ -349,26 +348,6 @@ async fn retargeted_cron_runtime_rebinds_workflows_permissions_and_transcript_id
         .append_mobile_empty_session(&target_uuid, "Scheduled", &cwd)
         .await
         .unwrap();
-    for (task_id, session_uuid, run_id) in [
-        ("wold00001", original, "wf_old"),
-        ("wnew00001", target_uuid.clone(), "wf_new"),
-    ] {
-        runtime
-            .task_registry
-            .register_adopted_workflow(tasks::registry::AdoptedWorkflow {
-                task_id: task_id.into(),
-                session_uuid: Some(session_uuid),
-                workflow_id: task_id.into(),
-                run_id: run_id.into(),
-                script_path: "script.ts".into(),
-                args: None,
-                transcript_dir: temp.path().join(run_id).to_string_lossy().into_owned(),
-                description: task_id.into(),
-                start_time: std::time::SystemTime::now(),
-            })
-            .await
-            .unwrap();
-    }
     runtime
         .orchestrator
         .resume_session(
@@ -398,13 +377,6 @@ async fn retargeted_cron_runtime_rebinds_workflows_permissions_and_transcript_id
         runtime.session_writer.active_path(),
         orchestrator::transcript_paths::main_transcript_path(&home, &cwd, &target_uuid)
     );
-    let workflows = lingxi_core::host::task_registry::TaskRegistryHandle::list_workflows(
-        runtime.task_registry.as_ref(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(workflows.len(), 1);
-    assert_eq!(workflows[0].task_id, "wnew00001");
     let gate = runtime.permission_gate.clone();
     let request_task = tokio::spawn(async move {
         gate.check_with_worker(

@@ -1,7 +1,7 @@
 {
   "name": "oracle-parity-sample",
   "version": "2.0.0",
-  "description": "Fixture plugin tree for the P0a.8 oracle/host component-inventory parity test (design spec section 19.1). Exercises manifest fields, commands, agents, skills, output styles, workflows, hooks, mcpServers and lspServers together so oracle_parity.rs has a full component set to compare, not just the hooks+mcp pair the P0a.7 sample covers.",
+  "description": "Fixture plugin tree for the P0a.8 oracle/host component-inventory parity test (design spec section 19.1). Exercises manifest fields, commands, agents, skills, output styles, hooks, mcpServers and lspServers together so oracle_parity.rs has a full component set to compare, not just the hooks+mcp pair the P0a.7 sample covers.",
   "author": { "name": "Fixture Author" },
   "homepage": "https://example.com/oracle-parity-sample",
   "license": "MIT",

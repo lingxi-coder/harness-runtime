@@ -770,7 +770,7 @@ mod source_projection_tests {
             r#"{"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false}"#,
         );
         let input = parse(r#"{"\ud800":true}"#);
-        let Some(Err(error)) = validate_flat_input("Workflow", &schema, &input) else {
+        let Some(Err(error)) = validate_flat_input("Read", &schema, &input) else {
             panic!("unexpected keys must be reported");
         };
 

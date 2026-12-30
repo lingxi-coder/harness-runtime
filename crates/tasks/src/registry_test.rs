@@ -1615,7 +1615,7 @@ async fn shutdown_drain_error_still_attempts_later_handlers_and_retains_graph() 
     let calls = Arc::new(AtomicUsize::new(0));
     // Whichever HashMap entry runs first fails. The other must still drain,
     // making the assertion independent of randomized handler iteration order.
-    for task_type in [TaskType::LocalFusion, TaskType::LocalWorkflow] {
+    for task_type in [TaskType::LocalFusion, TaskType::LocalAgent] {
         registry.register_handler(
             task_type,
             Arc::new(ShutdownBarrierHandler {
@@ -2677,7 +2677,7 @@ async fn spawn_quality_fusion(registry: &TaskRegistry) -> String {
 /// keeps polling while `publication_status` is `Pending`.
 ///
 /// The notification sweep has per-type retention for `LocalAgent`,
-/// `LocalWorkflow` and `McpTask`, and `_ => true` for everything else. Fusion
+/// and `McpTask`, and `_ => true` for everything else. Fusion
 /// lands in the catch-all and is dropped on the first pass after it is
 /// notified, consulting no deadline at all — so the row the waiter is polling
 /// disappears and a `/fusion` run that actually succeeded reports a runtime
@@ -2929,39 +2929,13 @@ async fn budget_stop_matches_claude_background_agent_filter() {
 
     let (_d, mut registry) = make_registry();
     let agent_handler = RecordingHandler::new(TaskType::LocalAgent, "abudget01");
-    let workflow_handler = RecordingHandler::new(TaskType::LocalWorkflow, "wbudget01");
     registry.register_handler(TaskType::LocalAgent, agent_handler.clone());
-    registry.register_handler(TaskType::LocalWorkflow, workflow_handler.clone());
 
     registry
         .spawn(
             TaskType::LocalAgent,
             local_agent_input(),
             "background research".into(),
-        )
-        .await
-        .unwrap();
-    registry
-        .spawn(
-            TaskType::LocalWorkflow,
-            TaskSpawnInput::LocalWorkflow {
-                session_uuid: None,
-                workflow_id: "budget-workflow".into(),
-                script: "return true".into(),
-                resume_from_run_id: None,
-                args: None,
-                run_id: Some("wf_budget".into()),
-                invocation_mode: Some("inline".into()),
-                workflow_source: Some("inline".into()),
-                script_is_verbatim_builtin: Some(false),
-                transcript_subdir: None,
-                launched_from_subagent: false,
-                tool_use_id: None,
-                creator_teammate_name: None,
-                creator_team_name: None,
-                creator_agent_id: None,
-            },
-            "background workflow".into(),
         )
         .await
         .unwrap();
@@ -2980,17 +2954,15 @@ async fn budget_stop_matches_claude_background_agent_filter() {
     let announced = std::sync::atomic::AtomicBool::new(false);
     let announce = || {
         assert!(agent_handler.killed_ids().is_empty());
-        assert!(workflow_handler.killed_ids().is_empty());
         announced.store(true, Ordering::SeqCst);
     };
     let stopped = TaskRegistryHandle::stop_background_agents_for_budget(&registry, &announce)
         .await
         .unwrap();
 
-    assert_eq!(stopped, 2);
+    assert_eq!(stopped, 1);
     assert!(announced.load(Ordering::SeqCst));
     assert_eq!(agent_handler.killed_ids(), vec!["abudget01"]);
-    assert_eq!(workflow_handler.killed_ids(), vec!["wbudget01"]);
     assert_eq!(
         registry
             .get("aforegrnd")
@@ -3001,12 +2973,6 @@ async fn budget_stop_matches_claude_background_agent_filter() {
         TaskStatus::Running
     );
 
-    // The recording workflow handler does not drive the production status
-    // sink, so settle its synthetic state before exercising the no-match path.
-    registry
-        .set_status("wbudget01", TaskStatus::Killed)
-        .await
-        .unwrap();
     let unexpected_announcement = || panic!("no matching background tasks remain");
     let stopped_again =
         TaskRegistryHandle::stop_background_agents_for_budget(&registry, &unexpected_announcement)
@@ -5314,202 +5280,6 @@ fn state_for_spawn_stamps_local_agent_tool_use_id() {
     assert_eq!(state2.base().creator_agent_id, None);
 }
 
-#[test]
-fn state_for_spawn_stamps_local_workflow_tool_use_id() {
-    let creator_agent_id = lingxi_core::types::AgentId::new();
-    let base = TaskStateBase {
-        id: "wspawn001".into(),
-        task_type: TaskType::LocalWorkflow,
-        status: TaskStatus::Running,
-        description: "Audit source".into(),
-        tool_use_id: None,
-        start_time: SystemTime::now(),
-        end_time: None,
-        total_paused_ms: 0,
-        output_file: std::path::PathBuf::from("/tmp/tasks/wspawn001.output"),
-        evict_after: None,
-        output_offset: 0,
-        notified: false,
-        creator_teammate_name: None,
-        creator_team_name: None,
-        creator_agent_id: None,
-    };
-    let input = TaskSpawnInput::LocalWorkflow {
-        session_uuid: Some("session-1".into()),
-        workflow_id: "audit".into(),
-        script: "return 'ok'".into(),
-        resume_from_run_id: None,
-        args: Some(r#"{"scope":"src"}"#.into()),
-        run_id: Some("wf_abcdef".into()),
-        invocation_mode: Some("inline".into()),
-        workflow_source: Some("inline".into()),
-        script_is_verbatim_builtin: Some(false),
-        transcript_subdir: Some("/tmp/transcripts/wf_abcdef".into()),
-        launched_from_subagent: true,
-        tool_use_id: Some("toolu_workflow42".into()),
-        creator_teammate_name: Some("builder".into()),
-        creator_team_name: Some("alpha".into()),
-        creator_agent_id: Some(creator_agent_id),
-    };
-
-    let state = state_for_spawn(base, &input);
-    assert_eq!(
-        state.base().tool_use_id.as_deref(),
-        Some("toolu_workflow42")
-    );
-    assert_eq!(
-        state.base().creator_teammate_name.as_deref(),
-        Some("builder")
-    );
-    assert_eq!(state.base().creator_team_name.as_deref(), Some("alpha"));
-    assert_eq!(state.base().creator_agent_id, Some(creator_agent_id));
-    assert_eq!(state.base().description.string_at(""), Some("Audit source"));
-}
-
-#[tokio::test]
-async fn take_pending_carries_workflow_resume_and_terminal_metadata() {
-    use crate::state::{LocalWorkflowTaskState, TaskState, TaskStateBase};
-
-    let (_d, registry) = make_registry();
-    registry
-        .insert_state_for_test(TaskState::LocalWorkflow(LocalWorkflowTaskState {
-            base: TaskStateBase {
-                id: "wmeta0001".into(),
-                task_type: TaskType::LocalWorkflow,
-                status: TaskStatus::Completed,
-                description: "Audit source".into(),
-                tool_use_id: Some("toolu_workflow42".into()),
-                start_time: SystemTime::now(),
-                end_time: Some(SystemTime::now()),
-                total_paused_ms: 0,
-                output_file: std::path::PathBuf::from("/tmp/tasks/wmeta0001.output"),
-                evict_after: None,
-                output_offset: 0,
-                notified: false,
-                creator_teammate_name: None,
-                creator_team_name: None,
-                creator_agent_id: None,
-            },
-            session_uuid: Some("session-1".into()),
-            workflow_id: "audit".into(),
-            script: "return 'ok'".into(),
-            resume_from_run_id: None,
-            args: Some(r#"{"scope":"src"}"#.into()),
-            run_id: Some("wf_abcdef".into()),
-            script_path: Some("/tmp/session/workflows/wf_abcdef.js".into()),
-            transcript_dir: Some("/tmp/session/subagents/workflows/wf_abcdef".into()),
-            current_step: 2,
-            outcome: lingxi_core::host::task_registry::WorkflowTerminalOutcome {
-                result: Some("ok".into()),
-                failures: vec!["one retry exhausted".into()],
-                agent_count: 4,
-                total_tokens: 120,
-                total_tool_calls: 7,
-                duration_ms: 900,
-                agents_done: 2,
-                agents_error: 1,
-                agents_skipped: 1,
-                agents_empty_result: 1,
-                progress_counts_available: true,
-                ..Default::default()
-            },
-        }))
-        .await;
-
-    let drained = registry
-        .take_pending_task_notifications(
-            lingxi_core::host::task_delivery::TaskDeliveryPolicy::default(),
-        )
-        .await;
-    assert_eq!(drained.len(), 1);
-    let notification = &drained[0];
-    assert_eq!(
-        task_notification_description(notification),
-        Some("Audit source")
-    );
-    assert_eq!(
-        notification.tool_use_id.as_deref(),
-        Some("toolu_workflow42")
-    );
-    assert_eq!(notification.workflow_run_id.as_deref(), Some("wf_abcdef"));
-    assert_eq!(
-        notification.workflow_script_path.as_deref(),
-        Some("/tmp/session/workflows/wf_abcdef.js")
-    );
-    assert_eq!(
-        notification.workflow_transcript_dir.as_deref(),
-        Some("/tmp/session/subagents/workflows/wf_abcdef")
-    );
-    assert_eq!(notification.workflow_agent_count, Some(4));
-    assert_eq!(notification.workflow_agents_done, Some(2));
-    assert_eq!(notification.workflow_agents_error, Some(1));
-    assert_eq!(notification.workflow_agents_skipped, Some(1));
-    assert_eq!(notification.workflow_agents_empty_result, Some(1));
-}
-
-#[tokio::test]
-async fn workflow_notification_omits_default_progress_counts() {
-    use crate::state::LocalWorkflowTaskState;
-
-    let (_d, registry) = make_registry();
-    registry
-        .insert_state_for_test(TaskState::LocalWorkflow(LocalWorkflowTaskState {
-            base: TaskStateBase {
-                id: "wmeta0002".into(),
-                task_type: TaskType::LocalWorkflow,
-                status: TaskStatus::Killed,
-                description: "Audit source".into(),
-                tool_use_id: Some("toolu_workflow43".into()),
-                start_time: SystemTime::now(),
-                end_time: Some(SystemTime::now()),
-                total_paused_ms: 0,
-                output_file: std::path::PathBuf::from("/tmp/tasks/wmeta0002.output"),
-                evict_after: None,
-                output_offset: 0,
-                notified: false,
-                creator_teammate_name: None,
-                creator_team_name: None,
-                creator_agent_id: None,
-            },
-            session_uuid: Some("session-1".into()),
-            workflow_id: "audit".into(),
-            script: "return 'ok'".into(),
-            resume_from_run_id: None,
-            args: None,
-            run_id: Some("wf_counts_hidden".into()),
-            script_path: Some("/tmp/session/workflows/wf_counts_hidden.js".into()),
-            transcript_dir: Some("/tmp/session/subagents/workflows/wf_counts_hidden".into()),
-            current_step: 1,
-            outcome: lingxi_core::host::task_registry::WorkflowTerminalOutcome {
-                result: Some("stopped".into()),
-                agent_count: 2,
-                total_tokens: 40,
-                total_tool_calls: 3,
-                duration_ms: 120,
-                agents_done: 0,
-                agents_error: 0,
-                agents_skipped: 0,
-                agents_empty_result: 0,
-                progress_counts_available: false,
-                ..Default::default()
-            },
-        }))
-        .await;
-
-    let drained = registry
-        .take_pending_task_notifications(
-            lingxi_core::host::task_delivery::TaskDeliveryPolicy::default(),
-        )
-        .await;
-    assert_eq!(drained.len(), 1);
-    let notification = &drained[0];
-    assert_eq!(notification.workflow_agent_count, Some(2));
-    assert_eq!(notification.workflow_agents_done, None);
-    assert_eq!(notification.workflow_agents_error, None);
-    assert_eq!(notification.workflow_agents_skipped, None);
-    assert_eq!(notification.workflow_agents_empty_result, None);
-}
-
 #[tokio::test]
 async fn take_pending_carries_agent_error() {
     let (_d, registry) = make_registry();
@@ -5700,20 +5470,12 @@ async fn an_agent_holding_live_children_gets_no_eviction_deadline() {
     );
 }
 
-/// TID-04's subtlest rule: the two `?? ` defaults point in OPPOSITE directions.
-/// An agent with no deadline is kept forever (`evictAfter ?? 1/0`), a workflow
-/// with no deadline is evicted at once (`evictAfter ?? 0`). Collapsing them to
-/// one default silently changes which rows survive.
 #[tokio::test]
-async fn the_missing_deadline_defaults_point_opposite_ways() {
+async fn a_notified_agent_without_a_deadline_is_retained() {
     let (_d, registry) = make_registry();
-    // Both terminal + notified, neither carrying a deadline.
     let mut agent = agent_state("akeep0001", TaskStatus::Completed);
     agent.base_mut().notified = true;
     registry.insert_state_for_test(agent).await;
-    let mut workflow = workflow_state_for_evict("wgone0001");
-    workflow.base_mut().notified = true;
-    registry.insert_state_for_test(workflow).await;
 
     let _ = registry
         .take_pending_task_notifications(
@@ -5724,10 +5486,6 @@ async fn the_missing_deadline_defaults_point_opposite_ways() {
     assert!(
         registry.get("akeep0001").await.is_some(),
         "a deadline-less agent is KEPT (`?? 1/0`)"
-    );
-    assert!(
-        registry.get("wgone0001").await.is_none(),
-        "a deadline-less workflow is EVICTED (`?? 0`)"
     );
 }
 
@@ -5759,39 +5517,6 @@ async fn an_mcp_task_is_held_for_thirty_seconds_after_it_ends() {
         registry.get("kstale001").await.is_none(),
         "past it, so evicted"
     );
-}
-
-fn workflow_state_for_evict(id: &str) -> crate::state::TaskState {
-    use crate::state::{LocalWorkflowTaskState, TaskState, TaskStateBase};
-    TaskState::LocalWorkflow(LocalWorkflowTaskState {
-        base: TaskStateBase {
-            id: id.into(),
-            task_type: TaskType::LocalWorkflow,
-            status: TaskStatus::Completed,
-            description: "wf".into(),
-            tool_use_id: None,
-            start_time: SystemTime::now(),
-            end_time: None,
-            total_paused_ms: 0,
-            output_file: std::path::PathBuf::from(format!("/tmp/tasks/{id}.output")),
-            evict_after: None,
-            output_offset: 0,
-            notified: false,
-            creator_teammate_name: None,
-            creator_team_name: None,
-            creator_agent_id: None,
-        },
-        session_uuid: None,
-        workflow_id: "evict".into(),
-        script: String::new(),
-        resume_from_run_id: None,
-        args: None,
-        run_id: None,
-        script_path: None,
-        transcript_dir: None,
-        current_step: 0,
-        outcome: lingxi_core::host::task_registry::WorkflowTerminalOutcome::default(),
-    })
 }
 
 fn mcp_state_for_evict(id: &str) -> crate::state::TaskState {
@@ -6050,277 +5775,6 @@ async fn seam_send_message_refuses_a_user_stopped_agent() {
 }
 
 #[tokio::test]
-async fn find_running_workflow_by_run_id_matches_only_running_same_id() {
-    use crate::state::{LocalWorkflowTaskState, TaskState, TaskStateBase};
-    let (_d, registry) = make_registry();
-
-    let mk = |id: &str, status: TaskStatus, run_id: Option<&str>| {
-        TaskState::LocalWorkflow(LocalWorkflowTaskState {
-            base: TaskStateBase {
-                id: id.into(),
-                task_type: TaskType::LocalWorkflow,
-                status,
-                description: "wf".into(),
-                tool_use_id: None,
-                start_time: SystemTime::now(),
-                end_time: None,
-                total_paused_ms: 0,
-                output_file: std::path::PathBuf::from(format!("/tmp/tasks/{id}.output")),
-                evict_after: None,
-                output_offset: 0,
-                notified: false,
-                creator_teammate_name: None,
-                creator_team_name: None,
-                creator_agent_id: None,
-            },
-            session_uuid: None,
-            workflow_id: String::new(),
-            script: String::new(),
-            resume_from_run_id: None,
-            args: None,
-            run_id: run_id.map(str::to_string),
-            script_path: None,
-            transcript_dir: None,
-            current_step: 0,
-            outcome: Default::default(),
-        })
-    };
-
-    registry
-        .insert_state_for_test(mk("w-run", TaskStatus::Running, Some("wf_aaa")))
-        .await;
-    registry
-        .insert_state_for_test(mk("w-done", TaskStatus::Completed, Some("wf_bbb")))
-        .await;
-    registry
-        .insert_state_for_test(mk("w-paused", TaskStatus::Paused, Some("wf_ccc")))
-        .await;
-
-    // A running workflow with the matching run id is found (resume blocked).
-    assert_eq!(
-        registry
-            .find_running_workflow_by_run_id("wf_aaa")
-            .await
-            .as_deref(),
-        Some("w-run")
-    );
-    // A completed workflow with that id is NOT found (resume allowed).
-    assert_eq!(
-        registry.find_running_workflow_by_run_id("wf_bbb").await,
-        None
-    );
-    // A checkpoint adopted after restart is PAUSED, not still running. It must
-    // remain visible while allowing an explicit Workflow(resumeFromRunId).
-    assert_eq!(
-        registry.find_running_workflow_by_run_id("wf_ccc").await,
-        None
-    );
-    // Unknown id → None.
-    assert_eq!(
-        registry.find_running_workflow_by_run_id("wf_zzz").await,
-        None
-    );
-}
-
-#[tokio::test]
-async fn adopted_workflow_is_registered_as_paused_and_keeps_resume_metadata() {
-    let (_d, registry) = make_registry();
-    let started = SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(1_234);
-
-    registry
-        .register_adopted_workflow(crate::registry::AdoptedWorkflow {
-            task_id: "wabc12345".into(),
-            session_uuid: Some("session-1".into()),
-            workflow_id: "acme:app-build".into(),
-            run_id: "wf_abcdef".into(),
-            script_path: "/workspace/.lingxi/workflows/build.js".into(),
-            args: Some(r#"{"app_id":"demo"}"#.into()),
-            transcript_dir: "/sessions/s1/subagents/workflows/wf_abcdef".into(),
-            description: "Build app".into(),
-            start_time: started,
-        })
-        .await
-        .expect("adopt workflow");
-
-    let state = registry.get("wabc12345").await.expect("adopted state");
-    let crate::state::TaskState::LocalWorkflow(workflow) = state else {
-        panic!("expected local workflow")
-    };
-    assert_eq!(workflow.base.status, TaskStatus::Paused);
-    assert!(
-        workflow.base.notified,
-        "adopted workflow must not emit stale completion"
-    );
-    assert_eq!(workflow.run_id.as_deref(), Some("wf_abcdef"));
-    assert_eq!(
-        workflow.script_path.as_deref(),
-        Some("/workspace/.lingxi/workflows/build.js")
-    );
-    assert_eq!(
-        workflow.transcript_dir.as_deref(),
-        Some(std::path::Path::new(
-            "/sessions/s1/subagents/workflows/wf_abcdef"
-        ))
-    );
-    assert_eq!(workflow.session_uuid.as_deref(), Some("session-1"));
-}
-
-#[tokio::test]
-async fn register_adopted_workflow_does_not_replace_existing_live_task_with_same_task_id() {
-    use crate::state::{LocalWorkflowTaskState, TaskState, TaskStateBase};
-    let (_d, registry) = make_registry();
-    let live = TaskState::LocalWorkflow(LocalWorkflowTaskState {
-        base: TaskStateBase {
-            id: "wabc12345".into(),
-            task_type: TaskType::LocalWorkflow,
-            status: TaskStatus::Running,
-            description: "live".into(),
-            tool_use_id: None,
-            start_time: SystemTime::now(),
-            end_time: None,
-            total_paused_ms: 0,
-            output_file: std::path::PathBuf::from("/tmp/wabc12345.output"),
-            evict_after: None,
-            output_offset: 0,
-            notified: false,
-            creator_teammate_name: None,
-            creator_team_name: None,
-            creator_agent_id: None,
-        },
-        session_uuid: Some("session-live".into()),
-        workflow_id: "live-workflow".into(),
-        script: String::new(),
-        resume_from_run_id: None,
-        args: None,
-        run_id: Some("wf_live".into()),
-        script_path: None,
-        transcript_dir: None,
-        current_step: 0,
-        outcome: Default::default(),
-    });
-    registry.insert_state_for_test(live).await;
-
-    let err = registry
-        .register_adopted_workflow(crate::registry::AdoptedWorkflow {
-            task_id: "wabc12345".into(),
-            session_uuid: Some("session-restored".into()),
-            workflow_id: "restored-workflow".into(),
-            run_id: "wf_restored".into(),
-            script_path: "/workspace/build.js".into(),
-            args: None,
-            transcript_dir: "/sessions/s1/subagents/workflows/wf_restored".into(),
-            description: "restored".into(),
-            start_time: SystemTime::now(),
-        })
-        .await
-        .expect_err("live workflow must not be replaced by adoption");
-    assert!(
-        err.to_string()
-            .contains("live task wabc12345 already exists"),
-        "{err}"
-    );
-
-    let state = registry.get("wabc12345").await.expect("live state remains");
-    let TaskState::LocalWorkflow(workflow) = state else {
-        panic!("expected local workflow");
-    };
-    assert_eq!(workflow.run_id.as_deref(), Some("wf_live"));
-    assert_eq!(workflow.session_uuid.as_deref(), Some("session-live"));
-}
-
-#[tokio::test]
-async fn workflow_run_id_reservation_and_paused_cleanup_respect_liveness_and_session() {
-    use crate::state::{LocalWorkflowTaskState, TaskState, TaskStateBase};
-    let (_d, registry) = make_registry();
-    let mk = |id: &str, session_uuid: &str, status: TaskStatus, run_id: &str| {
-        TaskState::LocalWorkflow(LocalWorkflowTaskState {
-            base: TaskStateBase {
-                id: id.into(),
-                task_type: TaskType::LocalWorkflow,
-                status,
-                description: "wf".into(),
-                tool_use_id: None,
-                start_time: SystemTime::now(),
-                end_time: None,
-                total_paused_ms: 0,
-                output_file: std::path::PathBuf::from(format!("/tmp/tasks/{id}.output")),
-                evict_after: None,
-                output_offset: 0,
-                notified: false,
-                creator_teammate_name: None,
-                creator_team_name: None,
-                creator_agent_id: None,
-            },
-            session_uuid: Some(session_uuid.into()),
-            workflow_id: String::new(),
-            script: String::new(),
-            resume_from_run_id: None,
-            args: None,
-            run_id: Some(run_id.to_string()),
-            script_path: None,
-            transcript_dir: None,
-            current_step: 0,
-            outcome: Default::default(),
-        })
-    };
-    registry
-        .insert_state_for_test(mk(
-            "wpending1",
-            "session-a",
-            TaskStatus::Pending,
-            "wf_pending",
-        ))
-        .await;
-    registry
-        .insert_state_for_test(mk(
-            "wpaused01",
-            "session-a",
-            TaskStatus::Paused,
-            "wf_paused",
-        ))
-        .await;
-    registry
-        .insert_state_for_test(mk(
-            "wpaused02",
-            "session-b",
-            TaskStatus::Paused,
-            "wf_paused",
-        ))
-        .await;
-
-    let pending_err = registry
-        .try_reserve_workflow_run_id("wf_pending")
-        .await
-        .expect_err("pending run id blocks duplicate launch");
-    assert!(pending_err.to_string().contains("wf_pending"));
-
-    let reservation = registry
-        .try_reserve_workflow_run_id("wf_paused")
-        .await
-        .expect("paused run id stays resumable");
-    let launching_err = registry
-        .try_reserve_workflow_run_id("wf_paused")
-        .await
-        .expect_err("second launch must see the reservation");
-    assert!(launching_err.to_string().contains("already launching"));
-    drop(reservation);
-    let reopened_reservation = registry
-        .try_reserve_workflow_run_id("wf_paused")
-        .await
-        .expect("reservation release reopens the paused run id");
-    drop(reopened_reservation);
-
-    registry
-        .remove_paused_workflow_by_run_id("session-a", "wf_paused")
-        .await;
-    assert!(registry.get("wpaused01").await.is_none());
-    assert!(
-        registry.get("wpaused02").await.is_some(),
-        "resuming session-a must not delete session-b's paused checkpoint"
-    );
-}
-
-#[tokio::test]
 async fn rested_agent_surfaces_once_per_rest_without_eviction() {
     let (_d, registry) = make_registry();
 
@@ -6468,7 +5922,7 @@ fn live_background_child(owner: Option<lingxi_core::types::AgentId>) -> TaskStat
 
 #[tokio::test]
 async fn unnamed_rested_agent_waits_for_live_non_agent_children_before_notifying() {
-    use crate::state::LocalWorkflowTaskState;
+    use crate::state::MonitorMcpTaskState;
     let (_d, registry) = make_registry();
     let parent_agent_id = lingxi_core::types::AgentId::new();
 
@@ -6481,17 +5935,17 @@ async fn unnamed_rested_agent_waits_for_live_non_agent_children_before_notifying
         ))
         .await;
     registry
-        .insert_state_for_test(TaskState::LocalWorkflow(LocalWorkflowTaskState {
+        .insert_state_for_test(TaskState::MonitorMcp(MonitorMcpTaskState {
             base: TaskStateBase {
-                id: "w-child-live".into(),
-                task_type: TaskType::LocalWorkflow,
+                id: "m-child-live".into(),
+                task_type: TaskType::MonitorMcp,
                 status: TaskStatus::Running,
-                description: "child workflow".into(),
+                description: "child monitor".into(),
                 tool_use_id: None,
                 start_time: SystemTime::now(),
                 end_time: None,
                 total_paused_ms: 0,
-                output_file: std::path::PathBuf::from("/tmp/tasks/w-child-live.output"),
+                output_file: std::path::PathBuf::from("/tmp/tasks/m-child-live.output"),
                 evict_after: None,
                 output_offset: 0,
                 notified: false,
@@ -6499,16 +5953,8 @@ async fn unnamed_rested_agent_waits_for_live_non_agent_children_before_notifying
                 creator_team_name: None,
                 creator_agent_id: Some(parent_agent_id),
             },
-            session_uuid: None,
-            workflow_id: "child".into(),
-            script: "return true".into(),
-            resume_from_run_id: None,
-            args: None,
-            run_id: Some("wf_child".into()),
-            script_path: None,
-            transcript_dir: None,
-            current_step: 0,
-            outcome: Default::default(),
+            server_name: "test".into(),
+            watch_resources: vec![],
         }))
         .await;
 
@@ -6535,11 +5981,11 @@ async fn unnamed_rested_agent_waits_for_live_non_agent_children_before_notifying
             )
             .await
             .is_empty(),
-        "an unnamed rested agent stays quiet while its live workflow child is still running"
+        "an unnamed rested agent stays quiet while its live monitor child is still running"
     );
 
     registry
-        .set_status("w-child-live", TaskStatus::Completed)
+        .set_status("m-child-live", TaskStatus::Completed)
         .await
         .expect("child terminal transition should succeed");
 
@@ -6559,7 +6005,7 @@ async fn unnamed_rested_agent_waits_for_live_non_agent_children_before_notifying
         )
         .await;
     assert_eq!(owned.len(), 1);
-    assert_eq!(owned[0].task_id, "w-child-live");
+    assert_eq!(owned[0].task_id, "m-child-live");
     registry
         .mark_task_rested(
             "a-rest-parent",
@@ -6806,7 +6252,7 @@ impl Task for SinkKillingHandler {
 /// `kill_backing_task` awaits `handler.kill(..)` before `mark_killed`, and every
 /// handler with a bound `RegistryStatusSink` — Monitor and LocalBash
 /// (`register_self_contained_handlers`), the desktop's InProcessTeammate, Dream,
-/// LocalWorkflow, LocalFusion — sets `Killed` inside that call. With the stamp
+/// LocalFusion — sets `Killed` inside that call. With the stamp
 /// only on `mark_killed`'s non-terminal path it was dead code for every one of
 /// them and they kept double-telling.
 #[tokio::test]
@@ -9131,55 +8577,6 @@ async fn natural_sdk_receipt_preserves_usage_and_scan_gates() {
         .await
         .iter()
         .any(|note| note.task_id == scan));
-}
-
-#[tokio::test]
-async fn workflow_error_projects_to_sdk_patch_and_terminal_correction_is_not_a_new_receipt() {
-    let (_dir, registry) = make_registry();
-    let mut workflow = workflow_state_for_evict("wsdkerror");
-    workflow.base_mut().status = TaskStatus::Running;
-    registry.insert_state_for_test(workflow).await;
-    let mut events = registry.subscribe_task_lifecycle();
-    registry
-        .set_workflow_outcome(
-            "wsdkerror",
-            lingxi_core::host::task_registry::WorkflowTerminalOutcome {
-                error: Some("workflow failed".into()),
-                ..Default::default()
-            },
-        )
-        .await;
-    registry
-        .set_status("wsdkerror", TaskStatus::Failed)
-        .await
-        .unwrap();
-    let mut projected_error = false;
-    let mut receipts = 0;
-    while let Ok(event) = events.try_recv() {
-        let event = lifecycle_event_json(&event);
-        projected_error |=
-            event["subtype"] == "task_updated" && event["patch"]["error"] == "workflow failed";
-        if event["subtype"] == "task_notification" {
-            receipts += 1;
-        }
-    }
-    assert!(projected_error);
-    assert_eq!(receipts, 1);
-    registry
-        .tasks
-        .write()
-        .await
-        .get_mut("wsdkerror")
-        .unwrap()
-        .base_mut()
-        .status = TaskStatus::Completed;
-    while let Ok(event) = events.try_recv() {
-        let event = lifecycle_event_json(&event);
-        assert_ne!(
-            event["subtype"], "task_notification",
-            "Rlo requires the old state to be nonterminal"
-        );
-    }
 }
 
 #[tokio::test]

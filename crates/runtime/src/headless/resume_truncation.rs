@@ -122,8 +122,6 @@ const FURNITURE_ATTACHMENTS: &[&str] = &[
     "ultra_effort_enter",
     "ultra_effort_exit",
     "ultrathink_effort",
-    "workflow_keyword_request",
-    "workflow_size_guideline_change",
 ];
 
 /// Oracle `qI0` — furniture types that may nevertheless NOT be skipped as

@@ -11,7 +11,7 @@ use lingxi_core::host::subagent_spawn::{
 };
 use lingxi_core::host::{
     ClaimVerdict, FusionAnalysis, FusionError, FusionInheritance, FusionPanelMode, FusionRequest,
-    WorkflowQueryWatchdog, DEFAULT_FUSION_DIMENSION_DESCRIPTIONS,
+    SubagentQueryWatchdog, DEFAULT_FUSION_DIMENSION_DESCRIPTIONS,
     DEFAULT_IMPLEMENT_FUSION_DIMENSION_DESCRIPTIONS, FUSION_ANALYST_TYPE,
 };
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
@@ -342,7 +342,7 @@ where
             }
         };
     }
-    let watchdog = WorkflowQueryWatchdog {
+    let watchdog = SubagentQueryWatchdog {
         stall_timeout_ms: config.analyst_timeout_ms,
         max_retries: 0,
         retry_response_body: false,
@@ -356,7 +356,7 @@ where
         tool_invoker: Arc::clone(&inherit.subagent.tool_invoker),
         budget: inherit.subagent.budget.clone(),
     };
-    let run = spawner.spawn_workflow_with_observer(spawn, inheritance, None, None, watchdog);
+    let run = spawner.spawn_with_watchdog(spawn, inheritance, None, None, watchdog);
     let outcome = timeout(Duration::from_millis(config.analyst_timeout_ms), run).await;
     let result = match outcome {
         Err(_) => {

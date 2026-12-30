@@ -99,7 +99,7 @@ fn unreachable_attempts() -> Arc<fusion_attempts::DesktopFusionAttempts> {
         },
         tracker.clone(),
     ));
-    let outputs = budget.workflow_output_scopes();
+    let outputs = budget.turn_output_scopes();
     desktop_fusion_attempts(
         Arc::new(llm_runtime::ApiService::new(
             Arc::new(llm_runtime::ModelRuntime::from_config(Default::default()).unwrap()),

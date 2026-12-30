@@ -226,7 +226,6 @@ use secret::CredentialManager;
 use tokio::sync::{Mutex, Notify, OwnedMutexGuard, RwLock};
 use tokio_util::sync::CancellationToken;
 use tool_api::ToolRegistry;
-use tool_workflow::WorkflowLauncher as _;
 
 static NEXT_MOBILE_AUDIO_TEARDOWN_GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -539,14 +538,6 @@ pub struct MobileRuntime {
     /// manager the test built itself.
     #[cfg(test)]
     pub(crate) wired_plugin_manager: Arc<plugin::PluginManager>,
-    /// Test-only handles for proving every plugin-workflow consumer shares one
-    /// production registry allocation.
-    #[cfg(test)]
-    pub(crate) wired_plugin_workflow_registry: Arc<workflow::PluginWorkflowRegistry>,
-    #[cfg(test)]
-    pub(crate) wired_local_workflow_handler: Arc<tasks::handlers::LocalWorkflowHandler>,
-    #[cfg(test)]
-    pub(crate) wired_workflow_tool: Arc<tool_workflow::WorkflowTool>,
     /// The live plugin lifecycle manager used by the mobile plugin command
     /// route.  This is deliberately the same allocation retained by the
     /// test-only `wired_plugin_manager` field above, so enable/disable/status
@@ -670,9 +661,7 @@ pub struct MobileRuntime {
     /// Settings-visible provider model directory generated before the mobile
     /// routing allowlist is applied.
     pub provider_model_catalog: Vec<ProviderModelCatalogEntryDto>,
-    /// v3 Phase 1 (workflow-on-mobile): the connection's task registry —
-    /// backs the `Workflow` tool's `LocalWorkflow` tasks, the Task command
-    /// family (`TaskList`/`TaskOutput`/`TaskStop`), and the per-turn
+    /// The connection's task registry supports `TaskList`/`TaskOutput`/`TaskStop` and the per-turn
     /// `<task-notification>` drain.
     pub(crate) task_registry: Arc<tasks::registry::TaskRegistry>,
     /// The same live ordered name store consumed by the mobile `/list-agents`
@@ -680,16 +669,6 @@ pub struct MobileRuntime {
     #[cfg(test)]
     pub(crate) wired_agent_name_registry:
         Arc<dyn lingxi_core::host::agent_name_registry::AgentNameRegistry>,
-    /// Durable workflow handoff store used to adopt interrupted runs as paused
-    /// when their owning session is resumed after a process restart.
-    pub(crate) workflow_checkpoints:
-        Arc<crate::mobile::workflow_support::MobileWorkflowCheckpointStore>,
-    /// Status/progress sink shared by the registered workflow handler and its
-    /// launcher so events buffered during task registration can be flushed.
-    pub(crate) workflow_status_sink: Arc<crate::mobile::workflow_support::MobileWorkflowStatusSink>,
-    /// The same launcher used by the Workflow tool. Keeping one instance here
-    /// makes explicit UI resume use the identical validation/checkpoint path.
-    pub(crate) workflow_launcher: Arc<crate::mobile::workflow_support::MobileWorkflowLauncher>,
     /// The live current-session uuid. Updated by `retarget_session_writer` on
     /// every session change.
     pub(crate) active_session_uuid: Arc<std::sync::Mutex<String>>,
@@ -759,7 +738,6 @@ fn mobile_skill_listing_provider(
         read_file_state,
         Arc::new(|| Ok(false)),
         None,
-        None,
     )
 }
 
@@ -771,25 +749,19 @@ fn mobile_skill_listing_provider_with_settings(
         dyn Fn() -> Result<bool, lingxi_core::settings::SettingsError> + Send + Sync,
     >,
     listing_config: Option<MobileConfig>,
-    command_snapshot_provider: Option<command_api::CommandSnapshotProvider>,
 ) -> Arc<dyn orchestrator::prompt::skill_listing::SkillListingProvider> {
     // Session state: once a touched file has revealed a conditional skill, a
     // later turn must not hide it again (the read-state map is an LRU, so the
     // matching path can age out).
     let conditional = Arc::new(std::sync::Mutex::new(skill::ConditionalSkills::new()));
     let precommit_registry = registry.clone();
-    let precommit_snapshot_provider = command_snapshot_provider.clone();
     Arc::new(
         orchestrator::prompt::skill_listing::LazySkillListingProvider::new(move || {
             let registry = registry.clone();
             let conditional = conditional.clone();
             let read_file_state = read_file_state.clone();
             let listing_config = listing_config.clone();
-            let command_snapshot_provider = command_snapshot_provider.clone();
             async move {
-                if let Some(provider) = &command_snapshot_provider {
-                    provider().await;
-                }
                 use command_api::CommandSource;
                 let reg = registry.read().await;
                 let effective_settings = listing_config
@@ -941,11 +913,7 @@ fn mobile_skill_listing_provider_with_settings(
         .with_bash_precommit_skills(move |entries| {
             let registry = precommit_registry.clone();
             let include_code_review_suggestion = include_code_review_suggestion.clone();
-            let command_snapshot_provider = precommit_snapshot_provider.clone();
             async move {
-                if let Some(provider) = &command_snapshot_provider {
-                    provider().await;
-                }
                 let include_code_review_suggestion = include_code_review_suggestion()?;
                 let registry_guard = registry.read().await;
                 Ok(crate::skill_prompt::bash_precommit_skills(
@@ -986,11 +954,8 @@ fn mobile_reload_skills_handler(
     home: std::path::PathBuf,
     device_skill_tools: Vec<String>,
     media_tools: Arc<ToolRegistry>,
-    workflow_tool: Arc<tool_workflow::WorkflowTool>,
-    workflow_command_snapshot: Arc<crate::workflow_catalog::WorkflowCommandSnapshot>,
     additional_roots: Vec<std::path::PathBuf>,
 ) -> command_api::builtins::reload_skills::ReloadSkillsHandler {
-    let workflow_finalizer = workflow_command_snapshot.locked_post_reload_finalizer(workflow_tool);
     command_api::builtins::reload_skills::ReloadSkillsHandler::with_all_roots(
         registry,
         cwd,
@@ -1018,7 +983,6 @@ fn mobile_reload_skills_handler(
                 &device_skill_tools,
                 Some(media_tools.clone()),
             );
-            workflow_finalizer(reg);
         }),
     )
 }
@@ -1940,8 +1904,6 @@ impl MobileRuntime {
             // the switch; minting another here would split permission/tool paths.
             self.permission_gate
                 .set_session_id(Some(session_uuid.clone()));
-            self.task_registry
-                .set_workflow_session_filter(Some(session_uuid.clone()));
         }
         Ok(())
     }
@@ -2847,13 +2809,6 @@ impl MobileSessionAgentObserver {
     }
 
     fn allocated_session_id(&self) -> String {
-        if let Some(session_id) = agent::workflow_transcript_subdir_override()
-            .and_then(|path| path.ancestors().nth(3).map(std::path::Path::to_path_buf))
-            .and_then(|path| path.file_name().map(|name| name.to_owned()))
-            .and_then(|name| name.to_str().map(str::to_string))
-        {
-            return session_id;
-        }
         self.session_uuid
             .lock()
             .map(|guard| guard.clone())
@@ -4692,7 +4647,7 @@ impl TurnLifecycleListener {
     }
 
     fn is_live_turn_payload(event: &ClientEvent) -> bool {
-        // AskUserQuestion is connection-scoped: a background workflow can park
+        // AskUserQuestion is connection-scoped: a background agent can park
         // on it after the launching conversation turn has already ended.
         matches!(
             event,
@@ -4884,7 +4839,7 @@ impl ClientEventListener for TurnLifecycleListener {
                         Some("tool_boundary_requires_confirmation".to_string()),
                     ),
                     // AskUserQuestion is connection-scoped (see
-                    // `is_live_turn_payload`): a background workflow can park
+                    // `is_live_turn_payload`): a background agent can park
                     // on it while the conversation turn streams normally. The
                     // forward edge is kept because a turn whose slot is held
                     // while a question is outstanding must not auto-resume,
@@ -4966,28 +4921,6 @@ impl ClientEventListener for TurnLifecycleListener {
             }
         } else {
             tracing::debug!("mobile: dropped stale live-turn event");
-        }
-    }
-
-    async fn on_workflow_progress(
-        &self,
-        origin_session_id: String,
-        task_id: String,
-        run_id: String,
-        progress: client::protocol::listings::WorkflowProgressDto,
-    ) {
-        let active = self.active_turn.lock().await.clone();
-        let delivery =
-            self.inner
-                .on_workflow_progress(origin_session_id, task_id, run_id, progress);
-        if let Some(turn) = active {
-            tokio::select! {
-                biased;
-                _ = delivery => {},
-                _ = turn.foreign_abandoned.cancelled() => {},
-            }
-        } else {
-            delivery.await;
         }
     }
 }
@@ -5880,10 +5813,6 @@ impl MobileEngineHandle {
                 self.retarget_session_writer(lingxi_core::types::SessionId::from_uuid(uuid), &cwd)
                     .await?;
                 let restored_mode = handle.conversation_mode().await;
-                self.inner
-                    .workflow_checkpoints
-                    .adopt_session(&uuid.to_string(), self.inner.task_registry.as_ref())
-                    .await;
                 let messages = client::adapter::lowering::lower_replayed_transcript(&replayed);
                 self.event_sink
                     .emit(ClientEvent::SessionResumed {
@@ -5967,10 +5896,6 @@ impl MobileEngineHandle {
                 self.retarget_session_writer(lingxi_core::types::SessionId::from_uuid(uuid), &cwd)
                     .await?;
                 let restored_mode = handle.conversation_mode().await;
-                self.inner
-                    .workflow_checkpoints
-                    .adopt_session(&uuid.to_string(), self.inner.task_registry.as_ref())
-                    .await;
                 self.event_sink
                     .emit(ClientEvent::SessionResumed {
                         session_id: uuid.to_string(),
@@ -6481,7 +6406,7 @@ impl MobileEngineHandle {
         // AskUserQuestion's Block resolver observes the turn cancellation
         // token and drops only its own response receiver. Remove exactly
         // those closed requests after the owner has unwound; unrelated
-        // workflow questions remain parked until connection/session teardown.
+        // background agent questions remain parked until connection/session teardown.
         let question_count = self.ask_user_question_broker.cancel_closed().await;
         tracing::debug!(
             requested_turn_id,
@@ -6546,7 +6471,7 @@ impl MobileEngineHandle {
             // AskUserQuestion's Block resolver observes the turn cancellation
             // token and drops only its own response receiver. Remove exactly
             // those closed requests after the owner has unwound; unrelated
-            // workflow questions still have an open receiver and remain
+            // background agent questions still have an open receiver and remain
             // parked in the connection-scoped broker.
             let question_count = self.ask_user_question_broker.cancel_closed().await;
             tracing::debug!(
@@ -10116,7 +10041,7 @@ impl MobileEngineHandle {
             ClientCommand::ResumeSession { .. } => Err(ClientError::Rejected {
                 message: "resume requires the selected transcript path".into(),
             }),
-            // ── Background tasks (v3 Phase 1: workflow-on-mobile) ───────────
+            // ── Background tasks  ───────────
             //
             // The Task command family routes to the real mobile `TaskRegistry`
             // now (it was a documented no-op while `task_registry: None`).
@@ -10208,130 +10133,17 @@ impl MobileEngineHandle {
                     .map_err(|e| ClientError::Internal {
                         message: format!("task stop failed: {e}"),
                     })?;
-                if record.task_type != "local_workflow" {
-                    self.event_sink
-                        .emit(ClientEvent::TaskStatusChanged {
-                            task_id: record.task_id.clone(),
-                            status: client::adapter::lowering::lower_task_status(&record.status),
-                            origin_session_id: None,
-                            // A user stop is `killed`, never `failed`.
-                            error: None,
-                        })
-                        .await;
-                }
-                Ok(())
-            }
-            ClientCommand::ResumeWorkflow { task_id } => {
-                let registry: &dyn lingxi_core::host::task_registry::TaskRegistryHandle =
-                    &*self.inner.task_registry;
-                let resume_session = self
-                    .inner
-                    .active_session_uuid
-                    .lock()
-                    .ok()
-                    .map(|guard| guard.clone())
-                    .unwrap_or_default();
-                let mut workflow = registry
-                    .list_workflows()
-                    .await
-                    .map_err(|error| ClientError::Internal {
-                        message: format!("workflow list failed: {error}"),
-                    })?
-                    .into_iter()
-                    .find(|workflow| workflow.task_id == task_id);
-                if workflow.is_none() && self.active_session_id() == resume_session {
-                    // Terminal task GC can remove the live row while that
-                    // workflow's validated recovery checkpoint remains durable.
-                    self.inner
-                        .workflow_checkpoints
-                        .adopt_task(&resume_session, &task_id, self.inner.task_registry.as_ref())
-                        .await;
-                    workflow = registry
-                        .list_workflows()
-                        .await
-                        .map_err(|error| ClientError::Internal {
-                            message: format!("workflow list failed: {error}"),
-                        })?
-                        .into_iter()
-                        .find(|workflow| workflow.task_id == task_id);
-                }
-                let workflow = workflow.ok_or_else(|| ClientError::NotFound {
-                    message: format!("workflow task {task_id}"),
-                })?;
-                let still_active = self
-                    .inner
-                    .active_session_uuid
-                    .lock()
-                    .ok()
-                    .map(|guard| guard.clone())
-                    .unwrap_or_default();
-                if still_active != resume_session {
-                    return Err(ClientError::Rejected {
-                        message: "cannot resume workflow while the active session is changing"
-                            .to_string(),
-                    });
-                }
-                if workflow.status != "paused" {
-                    return Err(ClientError::Rejected {
-                        message: format!("workflow task {task_id} is not paused"),
-                    });
-                }
-                let run_id = workflow
-                    .run_id
-                    .clone()
-                    .ok_or_else(|| ClientError::Rejected {
-                        message: format!("workflow task {task_id} has no resumable run id"),
-                    })?;
-                let script_path =
-                    workflow
-                        .script_path
-                        .clone()
-                        .ok_or_else(|| ClientError::Rejected {
-                            message: format!("workflow task {task_id} has no persisted script"),
-                        })?;
-                let args = workflow
-                    .args
-                    .as_deref()
-                    .map(serde_json::from_str)
-                    .transpose()
-                    .map_err(|error| ClientError::Rejected {
-                        message: format!("workflow task {task_id} has invalid args: {error}"),
-                    })?;
-                let launch_spec = tool_workflow::WorkflowLaunchSpec {
-                    script_path: Some(script_path),
-                    args,
-                    resume_from_run_id: Some(run_id.clone()),
-                    session_uuid: Some(resume_session.clone()),
-                    ..Default::default()
-                };
-                let launched = self
-                    .inner
-                    .workflow_launcher
-                    .launch(launch_spec)
-                    .await
-                    .map_err(|error| ClientError::Rejected {
-                        message: error.to_string(),
-                    })?;
-                let new_record = registry
-                    .get(&launched.task_id)
-                    .await
-                    .map_err(|error| ClientError::Internal {
-                        message: format!("resumed workflow lookup failed: {error}"),
-                    })?
-                    .ok_or_else(|| ClientError::Internal {
-                        message: format!("resumed workflow task {} disappeared", launched.task_id),
-                    })?;
                 self.event_sink
-                    .emit(ClientEvent::WorkflowResumed {
-                        previous_task_id: task_id,
-                        task: client::adapter::lowering::lower_task_record(&new_record),
-                        run_id,
-                        origin_session_id: Some(resume_session),
+                    .emit(ClientEvent::TaskStatusChanged {
+                        task_id: record.task_id.clone(),
+                        status: client::adapter::lowering::lower_task_status(&record.status),
+                        origin_session_id: None,
+                        // A user stop is `killed`, never `failed`.
+                        error: None,
                     })
                     .await;
                 Ok(())
             }
-
             // ── Host-driven / reserved in the foundation ────────────────────
             //
             // The `#[non_exhaustive]` enum requires a catch-all for commands
@@ -10472,7 +10284,7 @@ impl MobileEngineHandle {
         follow_up: Option<(u64, msgqueue::QueuePriority)>,
     ) -> Result<(), ClientError> {
         // A questionnaire parks work that can itself be holding the transition
-        // lock (for example, a long-running workflow). Its answer is
+        // lock (for example, a long-running background task). Its answer is
         // connection-scoped and only resolves the broker's oneshot, so waiting
         // behind that lock turns the native sheet's submit spinner into a
         // deadlock. Resolve these commands before serializing session state.

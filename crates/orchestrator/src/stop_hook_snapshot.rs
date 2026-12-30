@@ -49,13 +49,12 @@ fn truncate_source_text(source: &Utf16JsonProjection, max_units: usize) -> Utf16
 /// wire string for any type not in the map.
 #[must_use]
 fn type_label(task_type: &str) -> String {
-    // O1o (byte-exact): {local_agent:"subagent", local_workflow:"workflow",
+    // O1o (byte-exact): {local_agent:"subagent",
     // local_bash:"shell", monitor_mcp:"monitor", monitor_ws:"monitor",
     // mcp_task:"MCP task", in_process_teammate:"teammate", dream:"dream",
     // remote_agent:"cloud session"}.
     match task_type {
         "local_agent" => "subagent",
-        "local_workflow" => "workflow",
         "local_bash" => "shell",
         "monitor_mcp" | "monitor_ws" => "monitor",
         "mcp_task" => "MCP task",
@@ -91,12 +90,12 @@ fn keep_task(rec: &TaskRecord) -> bool {
 /// array. Each kept task (see [`keep_task`]) maps to `{id, type, status,
 /// description}` plus the per-type extras claude-code's `switch (n.type)` sets:
 /// `local_bash` → `command`; `local_agent` → `agent_type`; `monitor_mcp` /
-/// `mcp_task` → `server`, `tool`; `local_workflow` → `name`. `description`,
+/// `mcp_task` → `server`, `tool`. `description`,
 /// `command` and the cron `prompt` are truncated to
 /// [`SNAPSHOT_TRUNCATE_CHARS`].
 ///
 /// The per-type extras are sourced from the already-projected [`TaskRecord`]
-/// fields (`command` / `agent_type` / `server` / `tool` / `name`), which the
+/// fields (`command` / `agent_type` / `server` / `tool`), which the
 /// concrete `TaskRegistryHandle` populates from each task variant. Input order
 /// is preserved (claude iterates `Object.values(registry)` once).
 #[must_use]
@@ -118,7 +117,6 @@ pub fn build_background_tasks(records: &[TaskRecord]) -> Vec<HookBackgroundTask>
             agent_type: r.agent_type.clone(),
             server: r.server.clone(),
             tool: r.tool.clone(),
-            name: r.name.clone(),
         })
         .collect()
 }
@@ -219,7 +217,6 @@ mod tests {
     #[test]
     fn type_label_maps_every_claude_kind_byte_exact() {
         assert_eq!(type_label("local_agent"), "subagent");
-        assert_eq!(type_label("local_workflow"), "workflow");
         assert_eq!(type_label("local_bash"), "shell");
         assert_eq!(type_label("monitor_mcp"), "monitor");
         assert_eq!(type_label("monitor_ws"), "monitor");
@@ -282,16 +279,7 @@ mod tests {
             agent_facts: None,
             ..Default::default()
         };
-        let workflow = TaskRecord {
-            task_id: "w1".into(),
-            task_type: "local_workflow".into(),
-            status: "running".into(),
-            description: "flow".into(),
-            name: Some("my-wf".into()),
-            agent_facts: None,
-            ..Default::default()
-        };
-        let out = build_background_tasks(&[bash, agent, monitor, workflow]);
+        let out = build_background_tasks(&[bash, agent, monitor]);
         // Serialize each to JSON to lock the key order + per-type extras (Lic).
         assert_eq!(
             serde_json::to_string(&out[0]).unwrap(),
@@ -304,10 +292,6 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&out[2]).unwrap(),
             r#"{"id":"m1","type":"monitor","status":"pending","description":"watch","server":"srv"}"#
-        );
-        assert_eq!(
-            serde_json::to_string(&out[3]).unwrap(),
-            r#"{"id":"w1","type":"workflow","status":"running","description":"flow","name":"my-wf"}"#
         );
     }
 

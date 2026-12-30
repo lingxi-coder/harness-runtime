@@ -224,9 +224,7 @@ async fn assembled_init_projection_applies_off_and_preserves_native_pools_and_or
 
     {
         let visibility = runtime.command_visibility_snapshot().unwrap();
-        let session =
-            super::initialize_commands::Session::for_control(None, runtime.orchestrator.as_ref())
-                .await;
+        let session = super::initialize_commands::Session { entrypoint: None };
         let registry = registry.read().await;
         let descriptors = super::initialize_commands::collect(&registry, &visibility, session);
         assert!(!registry.uses_native_command_defaults());
@@ -301,9 +299,15 @@ const PRODUCT_SKILLS: &[&str] = &[
     "create-bot",
     "lingxi-api",
 ];
-// The Rust runtime does not include Bun heap dumps or the upstream server's
-// internal launchers. Never advertise placeholder handlers just to match a row.
-const NATIVE_ONLY: &[&str] = &["heapdump", "__remote-workflow", "workflow-launch-exec"];
+// The captured SDK also includes Bun heap dumps, server launchers and
+// retired commands. Only compare entries still supported by this runtime.
+const NATIVE_ONLY: &[&str] = &[
+    "heapdump",
+    "__remote-workflow",
+    "workflow-launch-exec",
+    "workflow-authoring",
+    "deep-research",
+];
 
 fn expected_commands_358() -> (Vec<&'static str>, Vec<String>, &'static str, Vec<String>) {
     let mut lines = INITIALIZE_358.lines().collect::<Vec<_>>();
@@ -344,8 +348,6 @@ async fn sdk_358_preserves_descriptors_and_ranked_names_with_product_extensions(
             crate::headless::io::Output::new(tokio::io::sink()),
         ),
     );
-    // The effort hint depends on the model. Reproduce the captured profile
-    // without coupling this fixture to the current product default.
     let runtime = super::tests::fixture_runtime_with_options(
         stream,
         root.path(),
@@ -356,11 +358,9 @@ async fn sdk_358_preserves_descriptors_and_ranked_names_with_product_extensions(
     let (slash, terminal, skills) = init_command_projections(&runtime).await.unwrap();
     let descriptors = {
         let visibility = runtime.command_visibility_snapshot().unwrap();
-        let session = super::initialize_commands::Session::for_control(
-            Some("sdk-cli"),
-            runtime.orchestrator.as_ref(),
-        )
-        .await;
+        let session = super::initialize_commands::Session {
+            entrypoint: Some("sdk-cli"),
+        };
         let registry = runtime.dispatcher.registry();
         let registry = registry.read().await;
         assert!(registry.uses_native_command_defaults());
@@ -398,6 +398,7 @@ async fn sdk_358_preserves_descriptors_and_ranked_names_with_product_extensions(
         .zip(expected)
         .filter_map(|(row, reference)| {
             let actual = row.to_json_string().unwrap();
+            let reference = reference.replace("|ultracode [on|off]", "");
             (actual != reference).then_some((reference, actual))
         })
         .collect::<Vec<_>>();

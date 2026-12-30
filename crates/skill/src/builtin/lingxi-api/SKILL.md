@@ -31,7 +31,7 @@ only for a missing detail. File-based copies can use the relative links.
 | [accounts](references/accounts.md) | Provider sign-in, account selection and execution routes |
 | [models](references/models.md) | Model picker, provider profiles, context limits and llm-client |
 | [sessions](references/sessions.md) | Chat/Code, resume, handoff, instructions, memory and workspaces |
-| [automation](references/automation.md) | Goals, Scheduled, Bot schedules, Cron, Workflow and wakeups |
+| [automation](references/automation.md) | Goals, Scheduled, Bot schedules, Cron and wakeups |
 | [agents](references/agents.md) | Subagents, agent view, `/fork`, `/subtask` and Fusion |
 | [devices](references/devices.md) | Computer Use (应用控制), browser and native tools on Android Direct/Play, iOS, Desktop, Web and CLI |
 | [media](references/media.md) | Capture, transcription, speech and live assistance |

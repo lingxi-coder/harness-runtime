@@ -131,8 +131,7 @@ fn stop_pending() -> &'static Mutex<HashMap<String, u32>> {
 /// teardown before it does. The runner only *observes* those events where it
 /// races them — at the model round-trip — so a runner that is part-way through
 /// dispatching one assistant turn's `tool_use` blocks keeps dispatching the
-/// rest. Without this window a dying agent can still launch new agents, skills
-/// and workflows, which then outlive it.
+/// rest. Without this window a dying agent can still launch new agents or skills that outlive it.
 ///
 /// Upstream additionally arms a 10s escalation and a 30s overdue timer, because
 /// nothing else forces its loop to settle. This port's grace-poll-then-
@@ -261,11 +260,6 @@ mod stop_pending_tests {
             stop_pending_refusal("launch new agents."),
             "This agent has been stopped and its stop is still completing; \
              it cannot launch new agents."
-        );
-        assert_eq!(
-            stop_pending_refusal("launch workflows or act on existing runs."),
-            "This agent has been stopped and its stop is still completing; \
-             it cannot launch workflows or act on existing runs."
         );
     }
 }

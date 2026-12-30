@@ -51,8 +51,6 @@ pub struct CoordinatorPromptOptions {
     pub worker_fanout: bool,
     /// Whether the coordinator has read-only Skill loading.
     pub skill: bool,
-    /// Whether the coordinator can start workflows.
-    pub workflow: bool,
     /// Whether the coordinator can address peer sessions.
     pub peers: bool,
     /// Whether replies use a communications MCP server.

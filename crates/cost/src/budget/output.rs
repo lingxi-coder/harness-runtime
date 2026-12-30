@@ -1,9 +1,8 @@
 //! Output scopes share the existing reservation book. These APIs are inert
-//! until the host wires a scope provider into its turn/workflow lifecycle.
+//! until the host wires a scope provider into its turn lifecycle.
 use super::*;
 use lingxi_core::host::{
-    BudgetError, WorkflowOutputAccount, WorkflowOutputEventId, WorkflowOutputScope,
-    WorkflowOutputScopes,
+    BudgetError, TurnOutputAccount, TurnOutputEventId, TurnOutputScope, TurnOutputScopes,
 };
 use lingxi_core::types::{MessageId, SessionId};
 use std::sync::Weak;
@@ -13,7 +12,7 @@ pub(super) struct OutputScopeState {
     pub(super) spent: u64,
     pub(super) max_output_tokens: Option<u64>,
     generation_order: u64,
-    legacy_events: HashMap<WorkflowOutputEventId, u64>,
+    legacy_events: HashMap<TurnOutputEventId, u64>,
     pub(super) snapshot: Arc<AtomicU64>,
     pub(super) owner: Weak<BudgetOutputAccount>,
     pub(super) attempts: HashMap<String, super::attempts::PublishedAttemptOutput>,
@@ -34,7 +33,7 @@ fn output_error(gate: &crate::CostDurabilityGate, reason: &'static str) -> Budge
     BudgetError::Internal(reason.into())
 }
 
-impl WorkflowOutputAccount for BudgetOutputAccount {
+impl TurnOutputAccount for BudgetOutputAccount {
     fn session_id(&self) -> SessionId {
         self.session_id
     }
@@ -47,7 +46,7 @@ impl WorkflowOutputAccount for BudgetOutputAccount {
 
     fn record_legacy(
         &self,
-        event: WorkflowOutputEventId,
+        event: TurnOutputEventId,
         output_tokens: u64,
     ) -> Result<(), BudgetError> {
         let gate = self.tracker.durability_gate();
@@ -81,14 +80,14 @@ struct BudgetOutputScopes {
     enforcer: BudgetEnforcer,
 }
 
-fn pinned_scope(account: Arc<BudgetOutputAccount>) -> Result<WorkflowOutputScope, BudgetError> {
+fn pinned_scope(account: Arc<BudgetOutputAccount>) -> Result<TurnOutputScope, BudgetError> {
     let pin = account
         .tracker
         .durability_gate()
         .retention_gate()
         .try_pin()
         .map_err(|error| BudgetError::Internal(error.to_string()))?;
-    Ok(WorkflowOutputScope::new(account).with_retention_pin(pin))
+    Ok(TurnOutputScope::new(account).with_retention_pin(pin))
 }
 
 impl ReservationBook {
@@ -172,7 +171,7 @@ impl BudgetEnforcer {
     /// turn. Metadata equality alone never authenticates an output scope.
     pub(crate) async fn bind_attempt_budget(
         &self,
-        scope: &WorkflowOutputScope,
+        scope: &TurnOutputScope,
     ) -> Result<super::BoundAttemptBudget, BudgetError> {
         // A custom account can execute code here; no accounting lock is held.
         let session_id = scope.session_id();
@@ -196,7 +195,7 @@ impl BudgetEnforcer {
                     BudgetError::Internal("attempt output account is not registered".into())
                 })?
         };
-        if !scope.shares_account(&WorkflowOutputScope::new(account.clone())) {
+        if !scope.shares_account(&TurnOutputScope::new(account.clone())) {
             return Err(BudgetError::Internal(
                 "attempt output account authority mismatch".into(),
             ));
@@ -214,7 +213,7 @@ impl BudgetEnforcer {
     /// Multiple factory handles share current scopes; they do not create a
     /// separate budget ledger. Hosts must explicitly begin each turn.
     #[must_use]
-    pub fn workflow_output_scopes(&self) -> Arc<dyn WorkflowOutputScopes> {
+    pub fn turn_output_scopes(&self) -> Arc<dyn TurnOutputScopes> {
         Arc::new(BudgetOutputScopes {
             enforcer: Self {
                 config: self.config.clone(),
@@ -233,7 +232,7 @@ impl BudgetOutputScopes {
         generation_id: MessageId,
         max_output_tokens: Option<u64>,
         only_if_missing: bool,
-    ) -> Result<WorkflowOutputScope, BudgetError> {
+    ) -> Result<TurnOutputScope, BudgetError> {
         if self
             .enforcer
             .session_scope
@@ -354,13 +353,13 @@ impl BudgetOutputScopes {
 }
 
 #[async_trait::async_trait]
-impl WorkflowOutputScopes for BudgetOutputScopes {
+impl TurnOutputScopes for BudgetOutputScopes {
     async fn ensure_current(
         &self,
         session_id: SessionId,
         initial_generation: MessageId,
         max_output_tokens: Option<u64>,
-    ) -> Result<WorkflowOutputScope, BudgetError> {
+    ) -> Result<TurnOutputScope, BudgetError> {
         self.publish_turn(session_id, initial_generation, max_output_tokens, true)
             .await
     }
@@ -370,12 +369,12 @@ impl WorkflowOutputScopes for BudgetOutputScopes {
         session_id: SessionId,
         generation_id: MessageId,
         max_output_tokens: Option<u64>,
-    ) -> Result<WorkflowOutputScope, BudgetError> {
+    ) -> Result<TurnOutputScope, BudgetError> {
         self.publish_turn(session_id, generation_id, max_output_tokens, false)
             .await
     }
 
-    fn capture(&self, session_id: SessionId) -> Result<WorkflowOutputScope, BudgetError> {
+    fn capture(&self, session_id: SessionId) -> Result<TurnOutputScope, BudgetError> {
         if self
             .enforcer
             .session_scope
@@ -424,16 +423,16 @@ mod tests {
     async fn output_scope_factories_share_one_turn_and_identical_events_are_idempotent() {
         let enforcer = enforcer();
         let session = enforcer.session_id().await;
-        let factory = enforcer.workflow_output_scopes();
+        let factory = enforcer.turn_output_scopes();
         assert!(factory.capture(session).is_err());
         let generation = MessageId::new();
         let first = factory
             .begin_turn(session, generation, Some(100))
             .await
             .unwrap();
-        let other = enforcer.workflow_output_scopes().capture(session).unwrap();
+        let other = enforcer.turn_output_scopes().capture(session).unwrap();
         assert!(first.shares_account(&other));
-        let event = WorkflowOutputEventId::MainResponse(MessageId::new());
+        let event = TurnOutputEventId::MainResponse(MessageId::new());
         first.record_legacy(event.clone(), 12).unwrap();
         other.record_legacy(event, 12).unwrap();
         assert_eq!(other.spent(), 12);
@@ -454,13 +453,13 @@ mod tests {
     async fn output_scope_ensure_preserves_current_spend_and_limit() {
         let enforcer = enforcer();
         let session = enforcer.session_id().await;
-        let factory = enforcer.workflow_output_scopes();
+        let factory = enforcer.turn_output_scopes();
         let initial = factory
             .ensure_current(session, MessageId::new(), Some(100))
             .await
             .unwrap();
         initial
-            .record_legacy(WorkflowOutputEventId::MainResponse(MessageId::new()), 17)
+            .record_legacy(TurnOutputEventId::MainResponse(MessageId::new()), 17)
             .unwrap();
         let again = factory
             .ensure_current(session, MessageId::new(), Some(999))
@@ -530,7 +529,7 @@ mod tests {
             );
         let config = enforcer().config;
         let enforcer = BudgetEnforcer::new(config, Arc::new(tracker));
-        let factory = enforcer.workflow_output_scopes();
+        let factory = enforcer.turn_output_scopes();
         let current = factory
             .ensure_current(session, MessageId::new(), Some(100))
             .await
@@ -598,7 +597,7 @@ mod tests {
         for ensure_first in [true, false] {
             let enforcer = enforcer();
             let session = enforcer.session_id().await;
-            let factory = enforcer.workflow_output_scopes();
+            let factory = enforcer.turn_output_scopes();
             let generation = MessageId::new();
             let gate = enforcer.sessions.output_publication.lock().await;
             let ensure = factory.ensure_current(session, MessageId::new(), Some(100));
@@ -624,7 +623,7 @@ mod tests {
     async fn output_scope_ensure_does_not_rebuild_a_frozen_session() {
         let enforcer = enforcer();
         let session = enforcer.session_id().await;
-        let factory = enforcer.workflow_output_scopes();
+        let factory = enforcer.turn_output_scopes();
         let original = factory
             .ensure_current(session, MessageId::new(), None)
             .await
@@ -655,7 +654,7 @@ mod tests {
     async fn output_scope_ensure_rechecks_freeze_after_session_lookup_wait() {
         let enforcer = enforcer();
         let session = enforcer.session_id().await;
-        let factory = enforcer.workflow_output_scopes();
+        let factory = enforcer.turn_output_scopes();
         let registry = enforcer.sessions.sessions.lock().await;
         let mut ensure = Box::pin(factory.ensure_current(session, MessageId::new(), None));
         std::future::poll_fn(|cx| {
@@ -679,7 +678,7 @@ mod tests {
     async fn output_scope_late_old_turn_and_session_never_mutate_the_new_scope() {
         let enforcer = enforcer();
         let session_a = enforcer.session_id().await;
-        let factory = enforcer.workflow_output_scopes();
+        let factory = enforcer.turn_output_scopes();
         let generation_a = MessageId::new();
         let a1 = factory
             .begin_turn(session_a, generation_a, None)
@@ -694,14 +693,8 @@ mod tests {
             .begin_turn(session_b, MessageId::new(), None)
             .await
             .unwrap();
-        a1.record_legacy(
-            WorkflowOutputEventId::WorkflowAgent {
-                run_id: "wf_test".into(),
-                call_index: 0,
-            },
-            30,
-        )
-        .unwrap();
+        a1.record_legacy(TurnOutputEventId::MainResponse(MessageId::new()), 30)
+            .unwrap();
         assert_eq!(a1.spent(), 30);
         assert_eq!(a2.spent(), 0);
         assert_eq!(b.spent(), 0);
@@ -713,7 +706,7 @@ mod tests {
         assert!(factory.capture(session_a).unwrap().shares_account(&a2));
         assert!(enforcer
             .scoped_for_session(session_a)
-            .workflow_output_scopes()
+            .turn_output_scopes()
             .capture(session_b)
             .is_err());
     }
@@ -723,15 +716,15 @@ mod tests {
         let enforcer = enforcer();
         let session = enforcer.session_id().await;
         let scope = enforcer
-            .workflow_output_scopes()
+            .turn_output_scopes()
             .begin_turn(session, MessageId::new(), None)
             .await
             .unwrap();
-        let event = WorkflowOutputEventId::MainResponse(MessageId::new());
+        let event = TurnOutputEventId::MainResponse(MessageId::new());
         scope.record_legacy(event.clone(), u64::MAX).unwrap();
         assert!(scope.record_legacy(event.clone(), 1).is_err());
         assert_eq!(scope.spent(), u64::MAX);
-        let overflow = WorkflowOutputEventId::MainResponse(MessageId::new());
+        let overflow = TurnOutputEventId::MainResponse(MessageId::new());
         assert!(scope.record_legacy(overflow.clone(), 1).is_err());
         assert_eq!(scope.spent(), u64::MAX);
         scope.record_legacy(overflow, 0).unwrap();
@@ -747,20 +740,14 @@ mod tests {
     async fn output_scope_records_actual_over_target_and_does_not_include_money_holds() {
         let enforcer = enforcer();
         let scope = enforcer
-            .workflow_output_scopes()
+            .turn_output_scopes()
             .begin_turn(enforcer.session_id().await, MessageId::new(), Some(10))
             .await
             .unwrap();
         let hold = enforcer.reserve_nano_usd(100).await.unwrap();
         assert_eq!(scope.spent(), 0);
         scope
-            .record_legacy(
-                WorkflowOutputEventId::WorkflowAgent {
-                    run_id: "workflow".into(),
-                    call_index: 0,
-                },
-                12,
-            )
+            .record_legacy(TurnOutputEventId::MainResponse(MessageId::new()), 12)
             .unwrap();
         assert_eq!(scope.spent(), 12);
         enforcer.release_reservation(hold).await;
@@ -771,7 +758,7 @@ mod tests {
     async fn output_scope_generation_exhaustion_keeps_the_published_account() {
         let enforcer = enforcer();
         let session_id = enforcer.session_id().await;
-        let factory = enforcer.workflow_output_scopes();
+        let factory = enforcer.turn_output_scopes();
         let original = factory
             .begin_turn(session_id, MessageId::new(), None)
             .await
@@ -793,7 +780,7 @@ mod tests {
     async fn output_scope_final_owner_releases_its_captured_cost_state() {
         let enforcer = enforcer();
         let weak_state = Arc::downgrade(&enforcer.cost_tracker.selected_state_cell().await);
-        let factory = enforcer.workflow_output_scopes();
+        let factory = enforcer.turn_output_scopes();
         let scope = factory
             .begin_turn(enforcer.session_id().await, MessageId::new(), None)
             .await

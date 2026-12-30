@@ -333,7 +333,7 @@ impl ConversationOrchestrator {
         session.history = snapshot.history.clone();
         if !snapshot.restored {
             session.history.push(ConversationMessage::user_meta(MessageId::new(),
-            "This is an independent side conversation with a fixed parent context. Only this conversation's advertised tools and inline skills are available. Background tasks, agents, teams, workflows, MCP, hooks, worktrees, and nested /side are unavailable. User file changes remain after this conversation closes.".into()));
+            "This is an independent side conversation with a fixed parent context. Only this conversation's advertised tools and inline skills are available. Background tasks, agents, teams, MCP, hooks, worktrees, and nested /side are unavailable. User file changes remain after this conversation closes.".into()));
         }
         session.model = snapshot.config.model.clone();
         session.model_profile = snapshot.model_profile.clone();

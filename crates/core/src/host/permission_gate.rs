@@ -225,10 +225,6 @@ pub struct PermissionCheckContext {
     /// default is `false` so ordinary permission asks retain their existing
     /// AllowAlways behavior.
     pub suppress_always_allow_rule: bool,
-    /// Engine-computed eligibility for offering the one-shot "switch to Auto"
-    /// action. Transports must render this value but must not infer eligibility
-    /// from tool names, modes, or request payloads. `None` is fail-closed.
-    pub auto_mode_prompt: Option<AutoModePrompt>,
     /// Explicit engine provenance for this permission request. Unknown or
     /// absent provenance must not enable source-restricted prompt actions.
     pub request_source: Option<PermissionRequestSource>,
@@ -349,74 +345,18 @@ pub struct MatchedAskRule {
     pub rule_content: Option<Utf16JsonProjection>,
 }
 
-/// A transport-neutral description of the Auto action available on a prompt.
-/// The engine is responsible for setting this only after all source, mode,
-/// policy, and payload-renderability checks have passed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AutoModePrompt {
-    /// A workflow-agent Bash call may approve this call and enter Auto mode.
-    WorkflowBash,
-}
-
 /// Provenance used by engine-side prompt eligibility. This is intentionally
 /// explicit rather than inferred from a tool name or payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionRequestSource {
     /// A checked direct MCP call owned by the process's local host.
     DirectMcp,
-    /// A Bash call made by a workflow's spawned agent.
-    WorkflowAgent,
-    /// A remote execution source; never eligible for this local Auto row.
+    /// A remote execution source; outside the local host.
     Remote,
-    /// A plugin-provided source; never eligible for this local Auto row.
+    /// A plugin-provided source; outside the local host.
     Plugin,
     /// The engine could not establish a trusted source.
     Unknown,
-}
-
-impl AutoModePrompt {
-    /// Exact row label used by the TUI and compatible clients.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::WorkflowBash => "Yes, and switch to auto mode",
-        }
-    }
-
-    /// Stable wire token used by client transports.
-    #[must_use]
-    pub const fn as_wire(self) -> &'static str {
-        match self {
-            Self::WorkflowBash => "workflow_bash",
-        }
-    }
-
-    /// Parse a wire token, failing closed for unknown values.
-    #[must_use]
-    pub fn from_wire(value: &str) -> Option<Self> {
-        match value {
-            "workflow_bash" => Some(Self::WorkflowBash),
-            _ => None,
-        }
-    }
-}
-
-#[cfg(test)]
-mod auto_mode_prompt_tests {
-    use super::AutoModePrompt;
-
-    #[test]
-    fn auto_prompt_tokens_and_labels_are_wire_locked() {
-        assert_eq!(
-            AutoModePrompt::WorkflowBash.label(),
-            "Yes, and switch to auto mode"
-        );
-        assert_eq!(
-            AutoModePrompt::from_wire("workflow_bash"),
-            Some(AutoModePrompt::WorkflowBash)
-        );
-        assert_eq!(AutoModePrompt::from_wire("unknown"), None);
-    }
 }
 
 /// Host-provided classification for a resolved interactive tool decision.

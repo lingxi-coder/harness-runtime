@@ -377,7 +377,6 @@ mod tests {
             }
             for denied in [
                 "Agent",
-                "Workflow",
                 "EnterWorktree",
                 "TaskCreate",
                 "ScheduleWakeup",

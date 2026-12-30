@@ -4518,22 +4518,9 @@ mod tests {
 
         let result = handler
             .spawn(
-                TaskSpawnInput::LocalWorkflow {
-                    session_uuid: None,
-                    workflow_id: "wf".into(),
-                    script: String::new(),
-                    resume_from_run_id: None,
-                    args: None,
-                    run_id: None,
-                    invocation_mode: None,
-                    workflow_source: None,
-                    script_is_verbatim_builtin: None,
-                    transcript_subdir: None,
-                    launched_from_subagent: false,
-                    tool_use_id: None,
-                    creator_teammate_name: None,
-                    creator_team_name: None,
-                    creator_agent_id: None,
+                TaskSpawnInput::MonitorMcp {
+                    server_name: "test".into(),
+                    watch: vec![],
                 },
                 make_ctx(fs),
             )

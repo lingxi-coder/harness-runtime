@@ -16,7 +16,7 @@ use crate::mod_turn_complete::{child_turn_start_text, fire_child_turn_start, Chi
 use futures::StreamExt;
 use hooks::ExactHookText;
 use lingxi_core::host::json_schema_validator::{JsonSchemaValidation, SchemaProfile};
-use lingxi_core::host::{CancellationToken, WorkflowQueryWatchdog};
+use lingxi_core::host::{CancellationToken, SubagentQueryWatchdog};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use lingxi_core::types::{AgentId, ContentBlock, ConversationMessage, MessageId};
 use llm_runtime::{HistoryEvent, LlmError};
@@ -2011,29 +2011,29 @@ async fn emit_near_limit_wrap_up(
     true
 }
 
-fn workflow_watchdog_timeout_error(phase: &str, timeout: Duration) -> LlmError {
+fn query_watchdog_timeout_error(phase: &str, timeout: Duration) -> LlmError {
     LlmError::TransportTimeout {
         message: format!(
-            "workflow model query stalled while {phase} for {}ms",
+            "subagent model query stalled while {phase} for {}ms",
             timeout.as_millis()
         ),
     }
 }
 
-fn is_workflow_watchdog_timeout(error: &LlmError) -> bool {
+fn is_query_watchdog_timeout(error: &LlmError) -> bool {
     matches!(
         error.classification_source(),
         LlmError::TransportTimeout { message }
-            if message.starts_with("workflow model query stalled while ")
+            if message.starts_with("subagent model query stalled while ")
     )
 }
 
-/// Apply the workflow watchdog to one model-query phase. This helper is used
+/// Apply the query watchdog to one model-query phase. This helper is used
 /// only for stream establishment; tool execution is deliberately outside every
 /// call site, so a slow tool cannot consume the model-query idle budget.
-async fn await_workflow_query_phase<T, F>(
+async fn await_query_phase<T, F>(
     future: F,
-    watchdog: Option<WorkflowQueryWatchdog>,
+    watchdog: Option<SubagentQueryWatchdog>,
     phase: &'static str,
 ) -> Result<T, LlmError>
 where
@@ -2045,16 +2045,16 @@ where
     let timeout = Duration::from_millis(policy.stall_timeout_ms);
     match tokio::time::timeout(timeout, future).await {
         Ok(result) => result,
-        Err(_) => Err(workflow_watchdog_timeout_error(phase, timeout)),
+        Err(_) => Err(query_watchdog_timeout_error(phase, timeout)),
     }
 }
 
 /// Wrap a response stream with a per-event idle timeout. Every successful
 /// `next()` starts a fresh timeout, so total stream lifetime is unbounded while
 /// progress continues. The wrapper yields one typed timeout error then closes.
-fn with_workflow_stream_watchdog(
+fn with_stream_watchdog(
     stream: futures::stream::BoxStream<'static, Result<HistoryEvent, LlmError>>,
-    watchdog: Option<WorkflowQueryWatchdog>,
+    watchdog: Option<SubagentQueryWatchdog>,
 ) -> futures::stream::BoxStream<'static, Result<HistoryEvent, LlmError>> {
     let Some(policy) = watchdog else {
         return stream;
@@ -2070,7 +2070,7 @@ fn with_workflow_stream_watchdog(
                 Ok(Some(event)) => Some((event, (stream, false))),
                 Ok(None) => None,
                 Err(_) => Some((
-                    Err(workflow_watchdog_timeout_error(
+                    Err(query_watchdog_timeout_error(
                         "waiting for the next response event",
                         timeout,
                     )),
@@ -2478,8 +2478,8 @@ async fn run_subagent_inner(
 /// forwards it. Only when the spawner has no `default_model` wired (legacy /
 /// tests) does this forward a raw `"inherit"` / bare alias — which then resolves
 /// solely via any configured `routing.aliases`.
-/// Validate a captured `StructuredOutput` input against the workflow
-/// `agent({schema})` JSON Schema (claude-code's Ajv `validateSchema`/`compile`
+/// Validate a captured `StructuredOutput` input against the requested
+/// JSON Schema (claude-code's Ajv `validateSchema`/`compile`
 /// inside the StructuredOutput tool `call`). Returns a concise leaf-error string
 /// on mismatch, `Ok(())` on a valid input.
 ///
@@ -2539,7 +2539,7 @@ fn flatten_schema_error(err: &boon::ValidationError, out: &mut Vec<String>) {
     }
 }
 
-/// The workflow `agent({schema})` StructuredOutput retry cap — claude-code
+/// The subagent StructuredOutput retry cap — claude-code
 /// `Fe.MAX_STRUCTURED_OUTPUT_RETRIES ?? OBp`, where `OBp = 5`. The env override
 /// matches the binary's `parseInt(process.env.MAX_STRUCTURED_OUTPUT_RETRIES||"5")`.
 fn structured_output_retry_cap() -> u32 {
@@ -2927,7 +2927,7 @@ fn classify_api_termination(e: &llm_runtime::LlmError) -> Option<(&'static str, 
         // a retry on a fresh connection, not a partial answer.
         //
         // The difference is one bit and it decides whether a caller learns
-        // anything. Recovered-as-partial hands a workflow stage a `completed`
+        // anything. Recovered-as-partial hands a caller a `completed`
         // result whose content is "I was cut off and did nothing"; the stage
         // records it as output and moves on. Observed: three consecutive
         // generate attempts stalled, each "succeeded" with an empty recovery,
@@ -3236,7 +3236,7 @@ async fn build_preload_messages(
     // real per-panel `SubagentStart` here — with no matching `SubagentStop`,
     // since a panel definition carries no frontmatter `Stop` hook — would leave
     // N starts and zero stops for every Fusion run. Skip it for this
-    // `agent_type` on EVERY entrypoint (Agent tool, `/fusion`, workflow), so a
+    // `agent_type` on EVERY entrypoint (Agent tool, `/fusion`), so a
     // Fusion run's hook activity is exactly the chokepoint's one pair.
     if let Some(hooks) = &ctx.hook_executor {
         if crate::tool_hooks::agent_fires_hooks(ctx) {
@@ -3849,7 +3849,6 @@ async fn emit_transcript_snapshot(
 /// - `Mh`  = `"ScheduleWakeup"`
 ///
 /// All subagent runners are inside a subagent by definition (`n` = true).
-/// Workflow availability follows the resolved tool catalog and permissions.
 ///
 /// Returns `Some(note_suffix)` when the tool is in the `nke` set, `None`
 /// otherwise. The note starts with `. ` to append to an in-progress sentence.
@@ -4018,7 +4017,7 @@ async fn run_subagent_loop(
     // Wire tool definitions advertised to the model on every round-trip (empty
     // when the spawner wired none). Cloned per round-trip below.
     //
-    // Structured output (claude-code workflow `agent({schema})`): when a schema
+    // Structured output: when a schema
     // was requested, inject a synthetic `StructuredOutput` tool whose
     // `input_schema` IS the schema; its tool input is captured below as the
     // run's result. `force_structured_tool` drives validation/capture/retry-cap
@@ -4049,7 +4048,7 @@ async fn run_subagent_loop(
                 .expect("fallback StructuredOutput schema is valid JSON")
         });
         // The normal registry exposes a permissive StructuredOutput tool. A
-        // workflow schema run must replace it with this invocation's schema,
+        // schema run must replace it with this invocation's schema,
         // not append a second declaration with the same provider-facing name.
         tool_schemas.retain(|tool| tool.name != "StructuredOutput");
         tool_schemas.push(lingxi_core::host::SourceToolWireDefinition {
@@ -4450,7 +4449,7 @@ async fn run_subagent_loop(
         participant.arrive_and_wait().await;
     }
 
-    // Native constructs the workflow's Ajv validator before its first model
+    // Native constructs the Ajv validator before its first model
     // request. Keep the compiled schema for every StructuredOutput call in
     // this run, and fail closed if this host did not provide its Source-native
     // validator.
@@ -4927,8 +4926,8 @@ async fn run_subagent_loop(
             // drain its decoded history events through `accumulate_stream`.
             // Dropping this future on the termination arm cancels the stream.
             // Per-request thinking-effort (claude-code `me.effort`): the subagent's
-            // resolved effort (its definition's, possibly overridden by a workflow
-            // `agent({effort})` opt at spawn) → `output_config.effort`.
+            // resolved effort (its definition's, possibly overridden
+            // at spawn) → `output_config.effort`.
             let effort_wire = ctx
                 .agent_definition
                 .effort
@@ -4951,7 +4950,7 @@ async fn run_subagent_loop(
             // `api_call` is built, because the in-flight future immutably
             // borrows `history` inside the select.
             let mut wake_message: Option<ExactHookText> = None;
-            let watchdog = api_client.workflow_query_watchdog();
+            let watchdog = api_client.query_watchdog();
             let mut watchdog_retry_count = 0_u32;
             let mut retry_scope = llm_runtime::model::retry_scope::ModelCallRetryScope::default();
             let model_attempt = match ctx
@@ -5255,7 +5254,7 @@ async fn run_subagent_loop(
                             request.open(&current_model, effort_wire.clone()).await
                         }
                     };
-                    let stream = match await_workflow_query_phase(
+                    let stream = match await_query_phase(
                         lingxi_core::host::refusal_driver::scope_fallback_target(
                             lingxi_core::host::refusal_driver::FallbackTargetContext {
                                 user_model: logical_tool_model.clone(),
@@ -5290,7 +5289,7 @@ async fn run_subagent_loop(
                         model = %current_model,
                         event = "stream_opened"
                     );
-                    let stream = with_workflow_stream_watchdog(stream, watchdog);
+                    let stream = with_stream_watchdog(stream, watchdog);
                     let mut first_event_seen = false;
                     let observed_model = current_model.clone();
                     let stream = stream.inspect({
@@ -5461,7 +5460,7 @@ async fn run_subagent_loop(
                         && retry_scope.allows_automatic_replay()
                         && attempt_result.declined_fallback.is_none()
                         && !live_output_started.load(std::sync::atomic::Ordering::Relaxed)
-                        && (is_workflow_watchdog_timeout(error) || interrupted_body)
+                        && (is_query_watchdog_timeout(error) || interrupted_body)
                         && (!retry_response_body
                             || retryable_body.load(std::sync::atomic::Ordering::Relaxed))
                         && model_attempt.is_none()
@@ -5484,7 +5483,7 @@ async fn run_subagent_loop(
                             event = "query_retry"
                         );
                         api_client
-                            .observe_workflow_query_retry(agent_id, model_attempt, reason)
+                            .observe_query_retry(agent_id, model_attempt, reason)
                             .await;
                         continue;
                     }
@@ -5672,7 +5671,7 @@ async fn run_subagent_loop(
                                     "{tool_name} JSON correction {structured_parse_retries}/{structured_parse_retry_cap}: {e}"
                                 );
                                 api_client
-                                    .observe_workflow_query_retry(
+                                    .observe_query_retry(
                                         agent_id,
                                         structured_parse_retries + 1,
                                         reason.clone(),
@@ -5779,7 +5778,7 @@ async fn run_subagent_loop(
                             &out_tx,
                         )
                         .await;
-                        if is_workflow_watchdog_timeout(&e) {
+                        if is_query_watchdog_timeout(&e) {
                             publish_prompt_hook_transcript(
                                 &ctx,
                                 history,
@@ -7242,7 +7241,7 @@ async fn run_subagent_loop(
             // a captured structured result AFTER the whole subagent attempt has
             // ended — for ANY exit reason, not just the nudge path — and throws the
             // same terminal error when there is none. Oracle 2.1.258
-            // (`~/.local/share/claude/versions/2.1.258`) @172635430, in the workflow
+            // (`~/.local/share/claude/versions/2.1.258`) @172635430, in the subagent
             // `agent()` wrapper `mn`, after its `for await` over the turn loop:
             //   `let U = we && E.structured !== void 0 ? tVn(E.structured, …) : void 0;`
             //   … `if(we){ if(U===void 0) throw Error("agent({schema}): subagent`

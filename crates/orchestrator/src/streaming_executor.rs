@@ -1598,8 +1598,7 @@ pub(crate) fn synthetic_unknown_tool(
 ///
 /// `d1e` names resolved from 2.1.263 `src_160256736.js` `ct("external")`.
 /// `ltr` (spread into `ct`) is not fully named here; the listed tools are
-/// the resolved scalars. LingXi is the external user type, so `Workflow`
-/// is included.
+/// the resolved scalars.
 const SUBAGENT_RESTRICTED_TOOLS: &[&str] = &[
     "TaskOutput",
     "ExitPlanMode",
@@ -1610,7 +1609,6 @@ const SUBAGENT_RESTRICTED_TOOLS: &[&str] = &[
     "propose_skills",
     "WaitForMcpServers",
     "RefreshMcpTools",
-    "Workflow",
     "ScheduleWakeup",
     "ReadNotifications",
     "ProposeGoal",
@@ -1628,7 +1626,6 @@ const COORDINATOR_REDIRECT_EXCLUSIONS: &[&str] = &[
     "Skill",
     "ReadNotifications",
     "ListAgents",
-    "Workflow",
 ];
 
 #[must_use]

@@ -159,8 +159,6 @@ pub const DISABLE_AGENT_VIEW_ENV: &str = "LINGXI_DISABLE_AGENT_VIEW";
 pub const ENABLE_SKILL_DOCTOR_ENV: &str = "LINGXI_ENABLE_SKILL_DOCTOR";
 /// Time to retain an API-key helper result before refreshing it.
 pub const API_KEY_HELPER_TTL_MS_ENV: &str = "LINGXI_API_KEY_HELPER_TTL_MS";
-/// Number of substantive user turns between Ultracode reminders.
-pub const ULTRACODE_CADENCE_ENV: &str = "LINGXI_ULTRACODE_CADENCE";
 /// Override for the Bun executable used by the Mods worker.
 pub const MOD_BUN_EXECUTABLE_ENV: &str = "LINGXI_MOD_BUN_EXECUTABLE";
 /// Disable the Git instructions supplied to shell tools.
@@ -181,8 +179,6 @@ pub const MAX_CONCURRENT_SUBAGENTS_ENV: &str = "LINGXI_MAX_CONCURRENT_SUBAGENTS"
 pub const MAX_SUBAGENT_SPAWN_DEPTH_ENV: &str = "LINGXI_MAX_SUBAGENT_SPAWN_DEPTH";
 /// Maximum cumulative subagent launches in one session.
 pub const MAX_SUBAGENTS_PER_SESSION_ENV: &str = "LINGXI_MAX_SUBAGENTS_PER_SESSION";
-/// Maximum simultaneous agent calls within a Workflow run.
-pub const WORKFLOW_MAX_CONCURRENT_AGENTS_ENV: &str = "LINGXI_WORKFLOW_MAX_CONCURRENT_AGENTS";
 /// Disable per-call model and provider-profile overrides for subagents.
 pub const SUBAGENT_MODEL_FORCE_ENV: &str = "LINGXI_SUBAGENT_MODEL_FORCE";
 /// Default model preference for subagents without a per-call override.
@@ -496,7 +492,6 @@ pub const NAMESPACE_VALUES: &[&str] = &[
     DISABLE_AGENT_VIEW_ENV,
     ENABLE_SKILL_DOCTOR_ENV,
     API_KEY_HELPER_TTL_MS_ENV,
-    ULTRACODE_CADENCE_ENV,
     MOD_BUN_EXECUTABLE_ENV,
     DISABLE_GIT_INSTRUCTIONS_ENV,
     DISABLE_PERMISSION_PROMPT_NOTIFY_HOOKS_ENV,
@@ -504,7 +499,6 @@ pub const NAMESPACE_VALUES: &[&str] = &[
     DISABLE_BACKGROUND_TASKS_ENV,
     DISABLE_CRON_ENV,
     MAX_CONCURRENT_SUBAGENTS_ENV,
-    WORKFLOW_MAX_CONCURRENT_AGENTS_ENV,
     MAX_SUBAGENT_SPAWN_DEPTH_ENV,
     MAX_SUBAGENTS_PER_SESSION_ENV,
     SUBAGENT_MODEL_FORCE_ENV,

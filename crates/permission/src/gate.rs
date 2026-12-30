@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub use lingxi_core::host::permission_gate::{
-    AutoModePrompt, ClassifierOnlyOnBlock, ClassifierOnlyOutcome, ClassifierOnlyPolicy,
+    ClassifierOnlyOnBlock, ClassifierOnlyOutcome, ClassifierOnlyPolicy,
     ClassifierOnlyReviewRequest, HandoffReview, MatchedAskRule, ModToolCheckDecision,
     ModToolCheckVerdict, PermissionAbort, PermissionCheckContext, PermissionDecision,
     PermissionDecisionSource, PermissionGate, PermissionOutcome, PermissionRequestSource,

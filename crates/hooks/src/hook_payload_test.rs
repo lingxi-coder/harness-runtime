@@ -1399,7 +1399,6 @@ mod tests {
                 agent_type: None,
                 server: None,
                 tool: None,
-                name: None,
             }]),
             session_crons: Some(vec![HookSessionCron {
                 id: "c1".into(),

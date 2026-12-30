@@ -84,8 +84,6 @@ pub struct TaskRegistry {
     agent_wait_claims: std::sync::Mutex<HashMap<String, AgentWaitClaimRecord>>,
     next_agent_wait_claim_generation: AtomicU64,
     shell_session_activity: std::sync::Mutex<ShellSessionActivity>,
-    workflow_launch_reservations: Arc<std::sync::Mutex<HashSet<String>>>,
-    workflow_session_filter: Arc<std::sync::RwLock<Option<String>>>,
     /// Alternate addresses accepted by task tools (`agent_id`, named async
     /// agents, `name@team`) mapped onto the canonical task id. Real task ids
     /// still win on lookup; aliases only bridge claude-code's Agent return
@@ -458,54 +456,6 @@ impl Drop for SpawnPublicationGuard {
     }
 }
 
-/// Durable handoff fields used to rebuild a checkpointed workflow after the
-/// host process restarts. The workflow is registered as `Paused`; no worker is
-/// spawned until the user explicitly invokes `Workflow` with its run id.
-///
-#[derive(Debug, Clone)]
-pub struct AdoptedWorkflow {
-    /// Original workflow task id.
-    pub task_id: String,
-    /// Session that owned this workflow when it was checkpointed.
-    pub session_uuid: Option<String>,
-    /// Display identity derived from the workflow metadata.
-    pub workflow_id: String,
-    /// Stable `wf_…` journal run id.
-    pub run_id: String,
-    /// Persisted deterministic script to rerun.
-    pub script_path: String,
-    /// Serialized workflow args, when present.
-    pub args: Option<String>,
-    /// Directory containing the run's `journal.jsonl`.
-    pub transcript_dir: String,
-    /// Human-readable workflow description.
-    pub description: String,
-    /// Original run start time.
-    pub start_time: SystemTime,
-}
-
-/// Cancellation-safe ownership of one workflow run id during launch/adoption.
-/// Dropping the token releases the id even if the surrounding async future is
-/// aborted before it reaches its normal return path.
-#[must_use = "dropping the reservation immediately reopens the workflow run id"]
-#[derive(Debug)]
-pub struct WorkflowRunReservation {
-    reservations: Arc<std::sync::Mutex<HashSet<String>>>,
-    run_id: Option<String>,
-}
-
-impl Drop for WorkflowRunReservation {
-    fn drop(&mut self) {
-        let Some(run_id) = self.run_id.take() else {
-            return;
-        };
-        self.reservations
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&run_id);
-    }
-}
-
 impl TaskRegistry {
     /// Install the session's observer pairing table. Idempotent; a second call
     /// is ignored, like the other `OnceLock` seams here.
@@ -588,8 +538,6 @@ impl TaskRegistry {
             agent_wait_claims: std::sync::Mutex::new(HashMap::new()),
             next_agent_wait_claim_generation: AtomicU64::new(1),
             shell_session_activity: std::sync::Mutex::new(ShellSessionActivity::default()),
-            workflow_launch_reservations: Arc::new(std::sync::Mutex::new(HashSet::new())),
-            workflow_session_filter: Arc::new(std::sync::RwLock::new(None)),
             aliases: Arc::new(RwLock::new(HashMap::new())),
             handlers: RwLock::new(HashMap::new()),
             agent_message_receivers: tokio::sync::Mutex::new(HashMap::new()),
@@ -3075,7 +3023,6 @@ impl TaskRegistry {
                 match state {
                     TaskState::LocalAgent(agent) => agent.is_backgrounded,
                     TaskState::LocalBash(shell) => shell.is_backgrounded != Some(false),
-                    TaskState::LocalWorkflow(_) => self.workflow_visible_in_current_session(state),
                     _ => true,
                 }
             })
@@ -3089,241 +3036,6 @@ impl TaskRegistry {
         select: impl FnMut(&TaskState, u64) -> Option<R>,
     ) -> Option<R> {
         self.tasks.ordered_find_map(select).await
-    }
-
-    /// Scope workflow rows in `TaskList` / `/workflows` to one session.
-    /// `None` leaves all workflows visible (desktop / single-session behavior).
-    pub fn set_workflow_session_filter(&self, session_uuid: Option<String>) {
-        let mut guard = self
-            .workflow_session_filter
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard = session_uuid;
-    }
-
-    pub(crate) fn workflow_visible_in_current_session(&self, state: &TaskState) -> bool {
-        let Some(current_session) = self
-            .workflow_session_filter
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-        else {
-            return true;
-        };
-        match state {
-            TaskState::LocalWorkflow(workflow) => {
-                workflow.session_uuid.as_deref() == Some(current_session.as_str())
-            }
-            _ => true,
-        }
-    }
-
-    fn workflow_run_id_blocks_launch(status: TaskStatus) -> bool {
-        matches!(status, TaskStatus::Pending | TaskStatus::Running)
-    }
-
-    /// Atomically reserve `run_id` for a new workflow launch so another launch
-    /// cannot pass the live-run check before the task row exists.
-    pub async fn try_reserve_workflow_run_id(
-        &self,
-        run_id: &str,
-    ) -> Result<WorkflowRunReservation, TaskError> {
-        {
-            let mut reservations = self
-                .workflow_launch_reservations
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if !reservations.insert(run_id.to_string()) {
-                return Err(TaskError::Internal(format!(
-                    "workflow run id {run_id} is already launching"
-                )));
-            }
-        }
-        let reservation = WorkflowRunReservation {
-            reservations: self.workflow_launch_reservations.clone(),
-            run_id: Some(run_id.to_string()),
-        };
-        let tasks = self.tasks.read().await;
-        if let Some((task_id, status)) = tasks.iter().find_map(|(task_id, state)| match state {
-            TaskState::LocalWorkflow(workflow)
-                if workflow.run_id.as_deref() == Some(run_id)
-                    && Self::workflow_run_id_blocks_launch(workflow.base.status) =>
-            {
-                Some((task_id.clone(), workflow.base.status))
-            }
-            _ => None,
-        }) {
-            let state = match status {
-                TaskStatus::Pending => "pending",
-                TaskStatus::Running => "running",
-                _ => "live",
-            };
-            return Err(TaskError::Internal(format!(
-                "workflow run id {run_id} is already {state} on task {task_id}"
-            )));
-        }
-        drop(tasks);
-        Ok(reservation)
-    }
-
-    /// Find a live `local_workflow` task whose effective run id equals
-    /// `run_id`, returning its task id. Backs claude-code's resume gate
-    /// (Workflow validateInput errorCode 3): a `resumeFromRunId` naming a
-    /// still-running workflow must be rejected — two runs sharing a run id
-    /// would race on the same journal.
-    pub async fn find_running_workflow_by_run_id(&self, run_id: &str) -> Option<String> {
-        let tasks = self.tasks.read().await;
-        tasks.iter().find_map(|(task_id, state)| match state {
-            TaskState::LocalWorkflow(w)
-                if Self::workflow_run_id_blocks_launch(w.base.status)
-                    && w.run_id.as_deref() == Some(run_id) =>
-            {
-                Some(task_id.clone())
-            }
-            _ => None,
-        })
-    }
-
-    /// Attach the on-disk resume identity to a newly launched workflow row.
-    pub async fn set_workflow_resume_metadata(
-        &self,
-        task_id: &str,
-        script_path: String,
-        transcript_dir: std::path::PathBuf,
-    ) -> Result<(), TaskError> {
-        let task_id = self.canonical_or_raw(task_id).await;
-        let mut tasks = self.tasks.write().await;
-        let state = tasks
-            .get_mut(&task_id)
-            .ok_or_else(|| TaskError::NotFound(task_id.clone()))?;
-        let TaskState::LocalWorkflow(workflow) = state else {
-            return Err(TaskError::Internal(format!(
-                "task {task_id} is not a local workflow"
-            )));
-        };
-        workflow.script_path = Some(script_path);
-        workflow.transcript_dir = Some(transcript_dir);
-        Ok(())
-    }
-
-    /// Rebuild one workflow checkpoint without starting its script. This is the
-    /// mobile equivalent of Claude Code's `registerAdoptedWorkflowTask`: the row
-    /// is registered `Paused` and nothing runs until an explicit resume.
-    pub async fn register_adopted_workflow(
-        &self,
-        adopted: AdoptedWorkflow,
-    ) -> Result<(), TaskError> {
-        let valid_task_id = adopted.task_id.len() == 9
-            && adopted
-                .task_id
-                .starts_with(TaskType::LocalWorkflow.id_prefix())
-            && adopted
-                .task_id
-                .bytes()
-                .skip(1)
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit());
-        if !valid_task_id {
-            return Err(TaskError::Internal(format!(
-                "invalid adopted workflow task id {:?}",
-                adopted.task_id
-            )));
-        }
-        if !adopted.run_id.starts_with("wf_") {
-            return Err(TaskError::Internal(format!(
-                "invalid adopted workflow run id {:?}",
-                adopted.run_id
-            )));
-        }
-
-        let _reservation = self.try_reserve_workflow_run_id(&adopted.run_id).await?;
-        let output_file = match self.output_manager.allocate(&adopted.task_id).await {
-            Ok(path) => path,
-            Err(crate::output_manager::OutputError::AlreadyExists(_)) => self
-                .output_manager
-                .path_for(&adopted.task_id)
-                .map_err(|error| TaskError::Io(error.to_string()))?,
-            Err(error) => return Err(TaskError::Io(error.to_string())),
-        };
-        let mut tasks = self.tasks.write().await;
-        if let Some(existing) = tasks.get(&adopted.task_id) {
-            if matches!(
-                existing,
-                TaskState::LocalWorkflow(workflow)
-                    if Self::workflow_run_id_blocks_launch(workflow.base.status)
-            ) {
-                return Err(TaskError::Internal(format!(
-                    "cannot adopt workflow {}: live task {} already exists",
-                    adopted.run_id, adopted.task_id
-                )));
-            }
-        }
-        if let Some(existing_task_id) = tasks.iter().find_map(|(task_id, state)| match state {
-            TaskState::LocalWorkflow(workflow)
-                if workflow.run_id.as_deref() == Some(adopted.run_id.as_str())
-                    && Self::workflow_run_id_blocks_launch(workflow.base.status) =>
-            {
-                Some(task_id.clone())
-            }
-            _ => None,
-        }) {
-            return Err(TaskError::Internal(format!(
-                "cannot adopt workflow {}: live task {} already owns that run id",
-                adopted.run_id, existing_task_id
-            )));
-        }
-        let state = TaskState::LocalWorkflow(crate::state::LocalWorkflowTaskState {
-            base: TaskStateBase {
-                id: adopted.task_id.clone(),
-                task_type: TaskType::LocalWorkflow,
-                status: TaskStatus::Paused,
-                description: adopted.description.into(),
-                tool_use_id: None,
-                start_time: adopted.start_time,
-                end_time: None,
-                total_paused_ms: 0,
-                output_file,
-                evict_after: None,
-                output_offset: 0,
-                notified: true,
-                creator_teammate_name: None,
-                creator_team_name: None,
-                creator_agent_id: None,
-            },
-            session_uuid: adopted.session_uuid,
-            workflow_id: adopted.workflow_id,
-            script: String::new(),
-            resume_from_run_id: Some(adopted.run_id.clone()),
-            args: adopted.args,
-            run_id: Some(adopted.run_id),
-            script_path: Some(adopted.script_path),
-            transcript_dir: Some(std::path::PathBuf::from(adopted.transcript_dir)),
-            current_step: 0,
-            outcome: Default::default(),
-        });
-        tasks.insert(adopted.task_id, state);
-        Ok(())
-    }
-
-    /// Remove the paused predecessor after an explicit resume has successfully
-    /// spawned a replacement task for the same workflow run in the same session.
-    pub async fn remove_paused_workflow_by_run_id(&self, session_uuid: &str, run_id: &str) {
-        let mut removed = Vec::new();
-        self.tasks.write().await.retain(|task_id, state| {
-            let remove = matches!(
-                state,
-                TaskState::LocalWorkflow(workflow)
-                    if workflow.base.status == TaskStatus::Paused
-                        && workflow.session_uuid.as_deref() == Some(session_uuid)
-                        && workflow.run_id.as_deref() == Some(run_id)
-            );
-            if remove {
-                removed.push(task_id.clone());
-            }
-            !remove
-        });
-        for task_id in removed {
-            self.discard_task_hook_origin(&task_id).await;
-        }
     }
 
     /// Record a shell-backed task's child exit code (M8 cc2.1.198 "Task
@@ -3776,7 +3488,6 @@ impl TaskRegistry {
                         t.awaiting_plan_approval = false;
                     }
                 }
-                TaskState::LocalWorkflow(w) => w.base.status = status,
                 TaskState::MonitorMcp(m) => m.base.status = status,
                 TaskState::Monitor(m) => m.base.status = status,
                 TaskState::McpTask(m) => m.base.status = status,
@@ -4317,20 +4028,6 @@ impl TaskRegistry {
         }
     }
 
-    /// Record a workflow's terminal payload before the status transition opens
-    /// it to the notification drain.
-    pub async fn set_workflow_outcome(
-        &self,
-        task_id: &str,
-        outcome: lingxi_core::host::task_registry::WorkflowTerminalOutcome,
-    ) {
-        let task_id = self.canonical_or_raw(task_id).await;
-        let mut map = self.tasks.write().await;
-        if let Some(TaskState::LocalWorkflow(workflow)) = map.get_mut(&task_id) {
-            workflow.outcome = outcome;
-        }
-    }
-
     /// Record a Fusion run's sanitized final text before the terminal status
     /// opens it to the notification drain.
     pub async fn set_fusion_outcome(&self, task_id: &str, run_id: String, final_text: String) {
@@ -4432,39 +4129,6 @@ impl TaskRegistry {
         // waits on this to start the turn where the parent model synthesizes
         // from the material.
         self.bump_notification_revision();
-        self.fire_task_completed_hook(&task_id, status, &updated)
-            .await;
-        Ok(updated)
-    }
-
-    /// Atomically publish a workflow's terminal payload and terminal status.
-    ///
-    /// This closes the outcome→status race: a concurrent kill/drain cannot
-    /// observe a non-terminal workflow after its terminal payload already
-    /// landed and then overwrite it as `Killed`.
-    pub async fn finish_workflow_terminal(
-        &self,
-        task_id: &str,
-        outcome: lingxi_core::host::task_registry::WorkflowTerminalOutcome,
-        status: TaskStatus,
-    ) -> Result<TaskState, TaskError> {
-        let task_id = self.canonical_or_raw(task_id).await;
-        let updated = {
-            let mut map = self.tasks.write().await;
-            let entry = map
-                .get_mut(&task_id)
-                .ok_or_else(|| TaskError::NotFound(task_id.clone()))?;
-            let TaskState::LocalWorkflow(workflow) = entry else {
-                return Ok(entry.clone());
-            };
-            if workflow.base.status.is_terminal() {
-                return Ok(entry.clone());
-            }
-            workflow.outcome = outcome;
-            workflow.base.status = status;
-            entry.clone()
-        };
-
         self.fire_task_completed_hook(&task_id, status, &updated)
             .await;
         Ok(updated)
@@ -4741,12 +4405,9 @@ impl TaskRegistry {
             }
             None => state.base().creator_agent_id?,
         };
-        // lLe/IRe: an agent/workflow whose owner no longer has a live runner
+        // lLe/IRe: an agent whose owner no longer has a live runner
         // reports to the main session instead of stranding the completion.
-        if matches!(
-            state,
-            TaskState::LocalAgent(_) | TaskState::LocalWorkflow(_)
-        ) {
+        if matches!(state, TaskState::LocalAgent(_)) {
             let live_owner = map.values().any(|candidate| match candidate {
                 TaskState::LocalAgent(agent) => {
                     agent.agent_id == owner
@@ -5036,32 +4697,12 @@ impl TaskRegistry {
             };
             let error = match state {
                 TaskState::LocalAgent(agent) => agent.error.clone(),
-                TaskState::LocalWorkflow(workflow) => workflow.outcome.error.clone(),
                 TaskState::LocalFusion(fusion) => fusion
                     .error
                     .clone()
                     .or_else(|| fusion.publication_error.clone()),
                 _ => None,
             };
-            let workflow_outcome = match state {
-                TaskState::LocalWorkflow(workflow) => Some(workflow.outcome.clone()),
-                _ => None,
-            };
-            let workflow_metadata = match state {
-                TaskState::LocalWorkflow(workflow) => Some((
-                    workflow.script_path.clone(),
-                    workflow.run_id.clone(),
-                    workflow.args.clone(),
-                    workflow
-                        .transcript_dir
-                        .as_ref()
-                        .map(|path| path.to_string_lossy().into_owned()),
-                )),
-                _ => None,
-            };
-            let workflow_counts_available = workflow_outcome
-                .as_ref()
-                .is_some_and(|outcome| outcome.progress_counts_available);
             // `local_agent` optional sections — the payload the terminating run
             // reported via `set_agent_outcome` (and the stop initiator recorded
             // by `kill_with_reason`). Every other task type carries none of
@@ -5142,10 +4783,8 @@ impl TaskRegistry {
                     }
                     _ => None,
                 },
-                result: workflow_outcome
-                    .as_ref()
-                    .and_then(|outcome| outcome.result.clone())
-                    .or(agent_outcome.result)
+                result: agent_outcome
+                    .result
                     // Fusion final text is a known host-generated UTF-8 scalar
                     // projection; its separate typed-source contract is unchanged.
                     .or_else(|| fusion_final_text.map(Utf16JsonProjection::from))
@@ -5155,54 +4794,6 @@ impl TaskRegistry {
                         TaskState::McpTask(m) => m.result_text.clone(),
                         _ => None,
                     }),
-                workflow_failures: workflow_outcome
-                    .as_ref()
-                    .map(|outcome| outcome.failures.clone())
-                    .unwrap_or_default(),
-                workflow_agent_count: workflow_outcome.as_ref().map(|outcome| outcome.agent_count),
-                workflow_total_tokens: workflow_outcome
-                    .as_ref()
-                    .map(|outcome| outcome.total_tokens),
-                workflow_total_tool_calls: workflow_outcome
-                    .as_ref()
-                    .map(|outcome| outcome.total_tool_calls),
-                workflow_duration_ms: workflow_outcome.as_ref().map(|outcome| outcome.duration_ms),
-                workflow_script_path: workflow_metadata
-                    .as_ref()
-                    .and_then(|metadata| metadata.0.clone()),
-                workflow_run_id: workflow_metadata
-                    .as_ref()
-                    .and_then(|metadata| metadata.1.clone()),
-                workflow_args: workflow_metadata
-                    .as_ref()
-                    .and_then(|metadata| metadata.2.clone()),
-                workflow_transcript_dir: workflow_metadata
-                    .as_ref()
-                    .and_then(|metadata| metadata.3.clone()),
-                workflow_agents_done: workflow_counts_available
-                    .then(|| workflow_outcome.as_ref().map(|outcome| outcome.agents_done))
-                    .flatten(),
-                workflow_agents_error: workflow_counts_available
-                    .then(|| {
-                        workflow_outcome
-                            .as_ref()
-                            .map(|outcome| outcome.agents_error)
-                    })
-                    .flatten(),
-                workflow_agents_skipped: workflow_counts_available
-                    .then(|| {
-                        workflow_outcome
-                            .as_ref()
-                            .map(|outcome| outcome.agents_skipped)
-                    })
-                    .flatten(),
-                workflow_agents_empty_result: workflow_counts_available
-                    .then(|| {
-                        workflow_outcome
-                            .as_ref()
-                            .map(|outcome| outcome.agents_empty_result)
-                    })
-                    .flatten(),
                 egress_profiles: fusion_state
                     .as_ref()
                     .map(|f| f.egress_profiles.clone())
@@ -5308,19 +4899,6 @@ impl TaskRegistry {
                 monitor_housekeeping: false,
                 // A rest notification only ever fires for a `local_agent`.
                 mcp: None,
-                workflow_failures: Vec::new(),
-                workflow_agent_count: None,
-                workflow_total_tokens: None,
-                workflow_total_tool_calls: None,
-                workflow_duration_ms: None,
-                workflow_script_path: None,
-                workflow_run_id: None,
-                workflow_args: None,
-                workflow_transcript_dir: None,
-                workflow_agents_done: None,
-                workflow_agents_error: None,
-                workflow_agents_skipped: None,
-                workflow_agents_empty_result: None,
                 // A rest notification only ever fires for a `local_agent`,
                 // which has no egress-profile concept.
                 egress_profiles: Vec::new(),
@@ -5865,7 +5443,7 @@ impl TaskRegistry {
             // STAMP still has to land here: `kill_backing_task` awaits
             // `handler.kill(..)` BEFORE calling this, and every handler with a
             // bound `RegistryStatusSink` (Monitor, LocalBash, the desktop's
-            // InProcessTeammate, Dream, LocalWorkflow, LocalFusion) flips the row
+            // InProcessTeammate, Dream, LocalFusion) flips the row
             // to `Killed` inside that call. Without this the stamp below is dead
             // code for every handler-spawned type and they keep double-telling.
             //
@@ -6066,27 +5644,18 @@ impl TaskRegistry {
     /// finished shell, agent and monitor stays in the map forever, so `/tasks`
     /// accumulates and every drain re-scans them.
     ///
-    /// A candidate must be terminal AND notified. Four guards then hold a row
+    /// A candidate must be terminal AND notified. Three guards then hold a row
     /// back, transcribed from the oracle in its own order:
     ///
     /// ```js
     /// if("retain"in D&&(D.evictAfter??1/0)>Date.now())continue;
     /// if("retain"in D&&(D.keepaliveReasons?.size??0)>0)continue;
-    /// if(D.type==="local_workflow"&&((D.evictAfter??0)>Date.now()||!eh(I)))continue;
     /// if(D.type==="mcp_task"&&(D.endTime??0)+fT>Date.now())continue;
     /// ```
     ///
     /// `"retain" in D` is a `local_agent` type test — `retain` is a field only
     /// that variant carries — so the first two guards are the agent's 30 s
-    /// deadline and its live-children hold. Note the two default directions are
-    /// OPPOSITE and both are load-bearing: an agent with no deadline (`?? 1/0`)
-    /// is kept forever, a workflow with no deadline (`?? 0`) is evicted at once.
-    ///
-    /// ONE guard has no substrate here: `!eh(I)` keeps a `local_workflow` while
-    /// a live `/loop` is keyed on its task id (`eh(e)=!Gb().loopsByTaskId.has(e)`).
-    /// This port has no task-id-keyed loop registry — loops are cron-driven —
-    /// so there is nothing to consult, and the workflow's own deadline is the
-    /// only thing holding it. That is a KNOWN narrowing, not an oversight.
+    /// deadline and its live-children hold. Agents without deadlines are retained.
     fn evict_notified_terminal_rows(
         &self,
         map: &mut crate::lifecycle_store::TaskWriteGuard<'_>,
@@ -6097,8 +5666,6 @@ impl TaskRegistry {
         let now = SystemTime::now();
         // `?? 1/0` — an agent with no deadline never expires.
         let agent_deadline_passed = |at: Option<SystemTime>| at.is_some_and(|at| at <= now);
-        // `?? 0` — a workflow with no deadline is already expired.
-        let workflow_deadline_passed = |at: Option<SystemTime>| at.is_none_or(|at| at <= now);
         let snapshot = &*map;
         let doomed: Vec<String> = snapshot
             .iter()
@@ -6131,7 +5698,6 @@ impl TaskRegistry {
                                 None,
                             )
                     }
-                    TaskState::LocalWorkflow(_) => workflow_deadline_passed(base.evict_after),
                     // The `mcp_task` guard is the only one keyed on `endTime`
                     // rather than `evictAfter`; same 30 s, different clock.
                     TaskState::McpTask(_) => {
@@ -6509,14 +6075,7 @@ fn state_for_spawn(mut base: TaskStateBase, input: &TaskSpawnInput) -> TaskState
                 base.creator_agent_id = *creator_agent_id;
             }
         }
-        TaskSpawnInput::LocalWorkflow {
-            tool_use_id,
-            creator_teammate_name,
-            creator_team_name,
-            creator_agent_id,
-            ..
-        }
-        | TaskSpawnInput::Monitor {
+        TaskSpawnInput::Monitor {
             tool_use_id,
             creator_teammate_name,
             creator_team_name,
@@ -6656,37 +6215,6 @@ fn state_for_spawn(mut base: TaskStateBase, input: &TaskSpawnInput) -> TaskState
                 pending_messages: vec![],
             })
         }
-        TaskSpawnInput::LocalWorkflow {
-            session_uuid,
-            workflow_id,
-            script,
-            resume_from_run_id,
-            args,
-            run_id,
-            invocation_mode: _,
-            workflow_source: _,
-            script_is_verbatim_builtin: _,
-            transcript_subdir,
-            launched_from_subagent: _,
-            tool_use_id: _,
-            creator_teammate_name: _,
-            creator_team_name: _,
-            creator_agent_id: _,
-        } => TaskState::LocalWorkflow(crate::state::LocalWorkflowTaskState {
-            base,
-            session_uuid: session_uuid.clone(),
-            workflow_id: workflow_id.clone(),
-            script: script.clone(),
-            resume_from_run_id: resume_from_run_id.clone(),
-            args: args.clone(),
-            // Effective run id: the launcher-minted id for a fresh run, else the
-            // resumed id (so the resume gate can find a still-running workflow).
-            run_id: run_id.clone().or_else(|| resume_from_run_id.clone()),
-            script_path: None,
-            transcript_dir: transcript_subdir.clone(),
-            current_step: 0,
-            outcome: Default::default(),
-        }),
         TaskSpawnInput::MonitorMcp { server_name, watch } => {
             TaskState::MonitorMcp(crate::state::MonitorMcpTaskState {
                 base,
@@ -6859,7 +6387,7 @@ fn aliases_for_spawn(input: &TaskSpawnInput) -> Vec<String> {
 /// once it does — the same cycle-break the `LocalAgent` handler uses.
 ///
 /// Call this *before* the registry is wrapped in an [`Arc`] — registration
-/// takes `&mut self`. The remaining five task types (agent/teammate/workflow/
+/// takes `&mut self`. The remaining four task types (agent/teammate/
 /// remote/dream) register once their production pools are wired (M9+).
 pub fn register_self_contained_handlers(
     reg: &mut TaskRegistry,
@@ -8062,34 +7590,6 @@ mod registry_api_test {
             .await
             .unwrap();
         assert_eq!(firer.completed.load(Ordering::SeqCst), 1);
-        assert!(firer.origins.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn removing_paused_workflow_releases_its_captured_origin() {
-        let (_dir, _fs, registry) = make_registry();
-        let firer = Arc::new(OriginRecordingFirer::default());
-        let registry = registry.with_task_created_firer(firer.clone());
-        let id = format!("{}origin01", TaskType::LocalWorkflow.id_prefix());
-        registry
-            .register_adopted_workflow(AdoptedWorkflow {
-                task_id: id.clone(),
-                session_uuid: Some("owner".into()),
-                workflow_id: "flow".into(),
-                run_id: "wf_origin".into(),
-                script_path: "flow.js".into(),
-                args: None,
-                transcript_dir: "journal".into(),
-                description: "paused work".into(),
-                start_time: SystemTime::now(),
-            })
-            .await
-            .unwrap();
-        registry.capture_task_hook_origin(&id).await;
-        registry
-            .remove_paused_workflow_by_run_id("owner", "wf_origin")
-            .await;
-        assert!(registry.get(&id).await.is_none());
         assert!(firer.origins.lock().unwrap().is_empty());
     }
 }

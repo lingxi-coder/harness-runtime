@@ -1,50 +1,20 @@
 //! Source-preserving command projection for the `-p` stream-json initialize
 //! response and system init event. Both use the same live command pool.
 
-use command_api::{
-    CommandRegistry, CommandSource, NativeCommandType, NativeSlashKind, SlashCommand,
-};
+use command_api::{CommandRegistry, CommandSource, NativeCommandType, SlashCommand};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use std::collections::HashSet;
 
 use crate::desktop::CommandVisibilitySnapshot;
 
-/// Per-request SDK presentation facts. Resolve the live model before taking
-/// the command registry lock, including after an SDK model switch.
+/// Per-request SDK presentation facts.
 #[derive(Clone, Copy)]
 pub(super) struct Session<'a> {
     pub entrypoint: Option<&'a str>,
-    pub workflows: bool,
-    pub xhigh: Option<bool>,
 }
 
 impl<'a> Session<'a> {
-    pub(super) async fn for_control(
-        entrypoint: Option<&'a str>,
-        orchestrator: &dyn lingxi_core::host::OrchestratorHandle,
-    ) -> Self {
-        let workflows = orchestrator.dynamic_workflows_enabled().await;
-        let xhigh = orchestrator
-            .effort_command_snapshot()
-            .await
-            .ok()
-            .flatten()
-            .map(|snapshot| snapshot.capabilities.xhigh);
-        Self {
-            entrypoint,
-            workflows,
-            xhigh,
-        }
-    }
-
-    pub(super) fn visible(self, command: &SlashCommand, native: bool) -> bool {
-        if native
-            && !self.workflows
-            && command.source == CommandSource::Bundled
-            && command.name.string_at("") == Some("workflow-authoring")
-        {
-            return false;
-        }
+    pub(super) fn visible(self, command: &SlashCommand) -> bool {
         entrypoint_visible(command, self.entrypoint)
     }
 }
@@ -68,7 +38,7 @@ pub(super) fn collect(
 }
 
 /// In 2.1.358 the command lists rank *builtin slots* only. For example, a
-/// plugin after deep-research stays in place as compact takes the first slot.
+/// plugin after dataviz stays in place as compact takes the first slot.
 /// The independently assembled skills list keeps discovery order.
 pub(super) fn visible_commands<'a>(
     registry: &'a CommandRegistry,
@@ -79,7 +49,7 @@ pub(super) fn visible_commands<'a>(
     let mut commands = registry
         .headless_init_commands()
         .into_iter()
-        .filter(|command| session.visible(command, registry.uses_native_command_defaults()))
+        .filter(|command| session.visible(command))
         // Keep the first raw name even when that descriptor is not user invocable.
         .filter(|command| {
             command
@@ -109,9 +79,7 @@ fn order_commands(commands: &mut [&SlashCommand]) {
     // Markdown commands from the old commands/ trees form one locale-sorted
     // group after the skills/ trees, spanning user and project directories.
     let group = |command: &SlashCommand| match command.source {
-        CommandSource::Settings(_)
-            if command.native_slash_kind != Some(NativeSlashKind::Workflow) =>
-        {
+        CommandSource::Settings(_) => {
             u8::from(command.loaded_from.as_deref() == Some("commands_DEPRECATED"))
         }
         _ => 2,
@@ -189,10 +157,9 @@ fn project_command(
         aliases.push(projection_from_units(raw_name_units.to_vec())?);
     }
 
-    let mut argument_hint = sdk_argument_hint(command, session);
+    let mut argument_hint = sdk_argument_hint(command);
     if native_defaults
         && command.source == CommandSource::Bundled
-        && command.native_slash_kind.is_none()
         && command.name.string_at("") == Some("code-review")
         && session.entrypoint.is_some_and(|ep| !ep.starts_with("sdk-"))
     {
@@ -250,16 +217,13 @@ fn project_command(
 
 /// Print commands use SDK argument syntax in both product profiles. Preserve
 /// custom hints and never substitute a same-named builtin's interactive hint.
-fn sdk_argument_hint(command: &SlashCommand, session: Session<'_>) -> Utf16JsonProjection {
+fn sdk_argument_hint(command: &SlashCommand) -> Utf16JsonProjection {
     if command.source == CommandSource::Builtin
         && command.native_catalog_order.is_some()
         && command.native_type.is_some()
         && matches!(command.kind, command_api::SlashCommandKind::Builtin { .. })
     {
         let name = command.name.string_at("").unwrap_or_default();
-        if name == "effort" && (!session.workflows || session.xhigh == Some(false)) {
-            return "<low|medium|high|xhigh|max|auto>".into();
-        }
         return command_api::builtin_support::names::builtin_argument_hint(name, true)
             .unwrap_or_default()
             .into();
@@ -319,9 +283,6 @@ fn description_source(command: &SlashCommand) -> Option<(&'static str, &'static 
     if command.native_type != Some(NativeCommandType::Prompt) {
         return None;
     }
-    if command.native_slash_kind == Some(NativeSlashKind::Workflow) {
-        return Some(("workflow", " (dynamic workflow)"));
-    }
     if command.loaded_from.as_deref() == Some("syncedSkills") {
         return None;
     }
@@ -338,14 +299,6 @@ fn native_description(command: &SlashCommand, native_defaults: bool) -> Utf16Jso
     if native_defaults {
         if let Some(description) = command_api::builtins::native_headless_description(command) {
             return description.into();
-        }
-        // The built-in workflow has different SDK and product listings.
-        // A custom workflow can own this name and must retain its own text.
-        if command.source == CommandSource::Bundled
-            && command.native_slash_kind == Some(NativeSlashKind::Workflow)
-            && command.name.string_at("") == Some("deep-research")
-        {
-            return "Deep research harness — fan-out web searches, fetch sources, adversarially verify claims, synthesize a cited report. (dynamic workflow)".into();
         }
     }
     let Some(description_units) = command.description.string_units("") else {
@@ -396,8 +349,7 @@ fn native_reserved_spellings(
                 .native_source
                 .as_ref()
                 .and_then(|source| source.string_at(""))
-                == Some("built-in")
-            && command.native_slash_kind != Some(NativeSlashKind::Workflow);
+                == Some("built-in");
         if !(is_mzo_or_q4_descriptor || is_bundled_skill)
             || !entrypoint_visible(command, entrypoint)
         {
@@ -447,10 +399,9 @@ pub(super) fn entrypoint_visible(command: &SlashCommand, entrypoint: Option<&str
         Some(
             "remote" | "remote_mobile" | "remote_desktop" | "remote_projects" | "remote_cowork",
         ) => !(command.source == CommandSource::Builtin && command.is_hidden),
-        // Local agents retain workflows, scoped product skills and user skills.
+        // Local agents retain scoped product skills and user skills.
         Some("local-agent")
             if command.source == CommandSource::Bundled
-                && command.native_slash_kind != Some(NativeSlashKind::Workflow)
                 && command.loaded_from.as_deref() == Some("bundled")
                 && command.native_source.as_ref().and_then(|s| s.string_at(""))
                     == Some("built-in") =>
@@ -490,48 +441,12 @@ fn projection_from_units(units: Vec<u16>) -> Option<Utf16JsonProjection> {
 }
 
 #[cfg(test)]
-mod native_workflow_projection_tests {
+mod native_command_projection_tests {
     use super::*;
-    use command_api::{CommandFrontmatter, SlashCommandKind};
 
     const SDK: Session<'static> = Session {
         entrypoint: Some("sdk-cli"),
-        workflows: true,
-        xhigh: Some(true),
     };
-
-    #[test]
-    fn workflow_kind_changes_description_but_is_not_an_xan_wire_field() {
-        let command = SlashCommand {
-            name: "deep-research".into(),
-            description: "Run the saved review workflow".into(),
-            source: CommandSource::Settings(lingxi_core::types::SettingsScope::Project),
-            native_type: Some(NativeCommandType::Prompt),
-            native_slash_kind: Some(NativeSlashKind::Workflow),
-            kind: SlashCommandKind::Bundled {
-                frontmatter: CommandFrontmatter::default(),
-                prompt_fn: None,
-            },
-            ..SlashCommand::default()
-        };
-        let name = command.name.string_units("").expect("workflow name");
-        let projected = project_command(&command, &name, &HashSet::new(), SDK, true)
-            .expect("workflow descriptor projects");
-        assert_eq!(
-            projected.string_units("/description"),
-            Some(
-                "Run the saved review workflow (dynamic workflow)"
-                    .encode_utf16()
-                    .collect()
-            )
-        );
-        assert_eq!(projected.string_units("/kind"), None);
-        assert_eq!(projected.string_at("/source"), Some("workflow"));
-        assert_eq!(
-            projected.string_at("/descriptionEnding"),
-            Some(" (dynamic workflow)")
-        );
-    }
 
     #[test]
     fn sdk_priority_reorders_only_builtins_in_their_original_slots() {
@@ -551,7 +466,7 @@ mod native_workflow_projection_tests {
                 CommandSource::Settings(Project),
                 "commands_DEPRECATED",
             ),
-            prompt("deep-research", CommandSource::Bundled, "bundled"),
+            prompt("dataviz", CommandSource::Bundled, "bundled"),
             prompt("fixture:skill", CommandSource::Plugin, "plugin"),
             prompt("code-review", CommandSource::Bundled, "bundled"),
             prompt("clear", CommandSource::Builtin, "builtin"),
@@ -573,7 +488,7 @@ mod native_workflow_projection_tests {
                 "fixture:skill",
                 "clear",
                 "code-review",
-                "deep-research",
+                "dataviz",
                 "mcp__fixture__test"
             ]
         );
@@ -682,20 +597,14 @@ mod native_workflow_projection_tests {
         let mut custom = model.clone();
         custom.argument_hint = Some("[custom]".into());
         custom.native_catalog_order = None;
-        assert_eq!(
-            sdk_argument_hint(&custom, SDK).string_at(""),
-            Some("[custom]")
-        );
+        assert_eq!(sdk_argument_hint(&custom).string_at(""), Some("[custom]"));
         custom.native_catalog_order = model.native_catalog_order;
         custom.source = CommandSource::Plugin;
-        assert_eq!(
-            sdk_argument_hint(&custom, SDK).string_at(""),
-            Some("[custom]")
-        );
+        assert_eq!(sdk_argument_hint(&custom).string_at(""), Some("[custom]"));
     }
 
     #[test]
-    fn sdk_hints_follow_live_capabilities_and_entrypoint_without_mutating_product_rows() {
+    fn sdk_hints_follow_entrypoint_without_mutating_product_rows() {
         let mut registry = CommandRegistry::new();
         command_api::builtins::register_all_builtin_commands(&mut registry);
         command_api::builtins::bundled::register_for_host(&mut registry, true, true);
@@ -710,28 +619,12 @@ mod native_workflow_projection_tests {
             )
             .unwrap()
         };
-        let workflows_off = Session {
-            workflows: false,
-            ..SDK
-        };
-        let authoring = registry.resolve(&"workflow-authoring".into()).unwrap();
-        assert!(!workflows_off.visible(authoring, true));
-        assert!(workflows_off.visible(authoring, false));
-        for session in [
-            workflows_off,
-            Session {
-                xhigh: Some(false),
-                ..SDK
-            },
-        ] {
-            assert_eq!(
-                project("effort", session).string_at("/argumentHint"),
-                Some("<low|medium|high|xhigh|max|auto>")
-            );
-        }
+        assert_eq!(
+            project("effort", SDK).string_at("/argumentHint"),
+            Some("<low|medium|high|xhigh|max|auto>")
+        );
         let remote = Session {
             entrypoint: Some("remote_desktop"),
-            ..SDK
         };
         let review = project("code-review", remote);
         assert_eq!(review.string_at("/argumentHint"), Some("[low|medium|high|xhigh|max] [--fix] [--comment] [<pr#>|<branch>|<path>] [--stack] [--max-findings <n>|all]"));
@@ -746,7 +639,7 @@ mod native_workflow_projection_tests {
     }
 
     #[test]
-    fn local_agent_preserves_product_skills_and_workflows_while_remote_apps_hide_hidden_commands() {
+    fn local_agent_preserves_product_skills_while_remote_apps_hide_hidden_commands() {
         let mut registry = CommandRegistry::new();
         command_api::builtins::bundled::register_for_host(&mut registry, true, true);
         let visible = |name: &str| {
@@ -757,15 +650,6 @@ mod native_workflow_projection_tests {
         assert!(visible("create-bot"));
         assert!(visible("document-authoring"));
         assert!(visible("lingxi-api"));
-        let workflow = SlashCommand {
-            name: "deep-research".into(),
-            source: CommandSource::Bundled,
-            native_slash_kind: Some(NativeSlashKind::Workflow),
-            loaded_from: Some("bundled".into()),
-            native_source: Some("built-in".into()),
-            ..SlashCommand::default()
-        };
-        assert!(entrypoint_visible(&workflow, Some("local-agent")));
         let hidden = SlashCommand {
             name: "agents".into(),
             source: CommandSource::Builtin,
@@ -823,22 +707,11 @@ mod native_workflow_projection_tests {
             source: CommandSource::Bundled,
             ..SlashCommand::default()
         });
-        registry.register_command(SlashCommand {
-            name: "deep-research".into(),
-            description: "Workflow producer descriptor".into(),
-            source: CommandSource::Bundled,
-            loaded_from: Some("bundled".into()),
-            native_source: Some("built-in".into()),
-            native_slash_kind: Some(NativeSlashKind::Workflow),
-            ..SlashCommand::default()
-        });
-
         let reserved = native_reserved_spellings(&registry, None);
         assert!(reserved.contains("native-builtin"));
         assert!(reserved.contains("native display"));
         assert!(reserved.contains("native-alias"));
         assert!(!reserved.contains("host-only-alias"));
         assert!(!reserved.contains("lingxi-only-bundled"));
-        assert!(!reserved.contains("deep-research"));
     }
 }

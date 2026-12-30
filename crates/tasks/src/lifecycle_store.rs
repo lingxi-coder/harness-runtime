@@ -134,19 +134,10 @@ fn project(state: &TaskState, include_started: bool) -> Option<Projection> {
                 generated(json!(agent.is_backgrounded)),
             ));
         }
-        TaskState::LocalWorkflow(workflow) => {
-            if let Some(started) = &mut started {
-                started.push((
-                    "workflow_name".into(),
-                    Utf16JsonProjection::from(workflow.workflow_id.as_str()),
-                ));
-            }
-        }
         _ => {}
     }
     let error = match state {
         TaskState::LocalAgent(agent) => agent.error.as_ref(),
-        TaskState::LocalWorkflow(workflow) => workflow.outcome.error.as_ref(),
         TaskState::LocalFusion(fusion) => fusion.error.as_ref(),
         _ => None,
     };
@@ -229,17 +220,6 @@ fn natural_terminal_receipt(state: &TaskState, status: &str) -> Utf16JsonProject
                 "duration_ms": usage.duration_ms,
             })),
         ));
-    } else if let TaskState::LocalWorkflow(workflow) = state {
-        if workflow.outcome.progress_counts_available {
-            fields.push((
-                "usage".into(),
-                generated(json!({
-                    "total_tokens": workflow.outcome.total_tokens,
-                    "tool_uses": workflow.outcome.total_tool_calls,
-                    "duration_ms": workflow.outcome.duration_ms,
-                })),
-            ));
-        }
     }
     if matches!(state, TaskState::AutoModeScan(_)) {
         fields.push(("skip_transcript".into(), generated(json!(true))));

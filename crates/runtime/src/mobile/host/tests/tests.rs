@@ -509,58 +509,10 @@ use crate::mobile::test_support::{
     HostFakePlatform,
 };
 
-/// Composition regression for the mobile registration path: the Workflow
-/// instance retained by `build_mobile` must use the enforcing policy gate
-/// that the runtime built. A directory at `scriptPath` makes any
-/// pre-authorization read fail, while the settings deny proves the live
-/// Read policy is consulted first.
 #[tokio::test]
-async fn mobile_workflow_script_path_is_read_gated_before_launcher_io() {
-    use permission::PermissionResult;
-    use tool_api::Tool as _;
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let settings_dir = tmp.path().join(branding::DOT_DIR);
-    std::fs::create_dir_all(&settings_dir).expect("settings directory");
-    std::fs::write(
-        settings_dir.join("settings.json"),
-        r#"{"permissions":{"deny":["Read(./secret.js)"]}}"#,
-    )
-    .expect("permission settings");
-    let script_path = tmp.path().join("secret.js");
-    std::fs::create_dir(&script_path).expect("directory path must be unreadable as a script");
-
-    let platform: Arc<dyn lingxi_core::host::Platform> =
-        Arc::new(HostFakePlatform::new(tmp.path().to_path_buf()));
-    let listener: Arc<dyn ClientEventListener> = Arc::new(FakeListener::default());
-    let permission_sink: Arc<dyn PermissionRequestSink> =
-        Arc::new(RecordingPermissionSink::default());
-    let runtime = build_mobile(test_config(tmp.path()), platform, listener, permission_sink)
-        .await
-        .expect("mobile build must succeed without reading scriptPath");
-    let input = source_value(&serde_json::json!({
-        "scriptPath": script_path.to_string_lossy().into_owned()
-    }));
-    let ctx = tool_api::test_support::fresh_ctx();
-
-    runtime
-        .wired_workflow_tool
-        .validate_input(&input, &ctx)
-        .await
-        .expect("scriptPath shape validation must not touch the directory");
-    let decision = runtime
-        .wired_workflow_tool
-        .check_permissions(&input, &ctx)
-        .await;
-    assert!(matches!(decision, PermissionResult::Deny { .. }));
-    let rendered = format!("{decision:?}");
-    assert!(!rendered.contains("secret workflow contents"));
-}
-
-#[tokio::test]
-async fn session_agent_helpers_find_nested_workflow_transcripts() {
+async fn session_agent_helpers_find_nested_transcripts() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let nested = temp.path().join("workflows").join("wf_nested");
+    let nested = temp.path().join("groups").join("nested");
     tokio::fs::create_dir_all(&nested)
         .await
         .expect("create nested transcript dir");
@@ -814,14 +766,14 @@ fn session_agent_transcript_event_is_dropped_after_session_switch() {
 #[test]
 fn session_agent_id_from_nested_transcript_path_requires_agent_jsonl_shape() {
     let agent_id = lingxi_core::types::AgentId::nil().to_string();
-    let transcript_path = format!("/tmp/subagents/workflows/wf_1/agent-{agent_id}.jsonl");
+    let transcript_path = format!("/tmp/subagents/groups/nested/agent-{agent_id}.jsonl");
     assert_eq!(
         super::session_agent_id_from_path(std::path::Path::new(&transcript_path)),
         Some(agent_id)
     );
     assert_eq!(
         super::session_agent_id_from_path(std::path::Path::new(
-            "/tmp/subagents/workflows/wf_1/not-an-agent.txt"
+            "/tmp/subagents/groups/nested/not-an-agent.txt"
         )),
         None
     );
@@ -1197,36 +1149,30 @@ async fn session_agent_fallback_row_keeps_envelope_and_tombstone_leaves_index_ga
 }
 
 #[tokio::test]
-async fn workflow_agent_observer_uses_pinned_origin_session() {
+async fn agent_observer_uses_pinned_origin_session() {
     let listener = Arc::new(FakeListener::default());
     let sink = ListenerSink::arc(listener.clone());
     let session_uuid = Arc::new(std::sync::Mutex::new("session-b".to_string()));
     let observer = MobileSessionAgentObserver::new(sink, session_uuid);
     let agent_id = lingxi_core::types::AgentId::new();
-    let workflow_dir = std::path::PathBuf::from(
-        "/profile/projects/workspace/session-a/subagents/workflows/wf_abcdef",
-    );
-
-    agent::with_transcript_subdir_override(Some(workflow_dir), async {
-        observer
-            .on_event(SubagentObservation::Allocated {
-                agent_id,
-                agent_type: "design".to_string(),
-                name: Some("Design".to_string()),
-                model: "deepseek-flash".to_string(),
-                model_profile: Some("deepseek".to_string()),
-                persistent: false,
-                initial_message_index: 0,
-                origin_session_id: None,
-            })
-            .await;
-    })
-    .await;
+    let owner = lingxi_core::types::SessionId::new();
+    observer
+        .on_event(SubagentObservation::Allocated {
+            agent_id,
+            agent_type: "design".to_string(),
+            name: Some("Design".to_string()),
+            model: "deepseek-flash".to_string(),
+            model_profile: Some("deepseek".to_string()),
+            persistent: false,
+            initial_message_index: 0,
+            origin_session_id: Some(owner),
+        })
+        .await;
 
     assert!(listener.received.lock().await.iter().any(|event| matches!(
         event,
         ClientEvent::SessionAgentUpdated { session_id, agent }
-            if session_id == "session-a" && agent.agent_id == agent_id.to_string()
+            if session_id == &owner.as_uuid().to_string() && agent.agent_id == agent_id.to_string()
     )));
 }
 
@@ -1708,7 +1654,6 @@ async fn mobile_bundled_device_skill_is_prompt_discoverable_after_executor_conve
         None,
         Arc::new(|| Ok(false)),
         None,
-        None,
     );
     let snapshot = provider
         .skill_listing_snapshot()
@@ -1771,9 +1716,7 @@ fn write_plugin_fixture(
 /// P1.8 (§19.2) — the required gate: the command, skill, and agent
 /// surfaces `plugin::PluginManager` materializes into must be the SAME
 /// live objects the model's listing and invocation paths already read —
-/// not copies seeded with equal content — and the pre-existing workflow
-/// task registry must remain the one object both the `Workflow` tool and
-/// the `/workflows` listing command share.
+/// not copies seeded with equal content.
 ///
 /// Every check below is discriminating, not merely descriptive: each one
 /// is answered by mutating state through ONE named surface and observing
@@ -1803,18 +1746,6 @@ async fn listing_and_invocation_share_one_registry() {
     let rt = build_mobile(test_config(tmp.path()), platform, listener, perm_sink)
         .await
         .expect("build_mobile failed");
-
-    // --- Workflow leg: pre-existing sharing, asserted here so all four
-    // §19.2 surfaces are covered by one gate. `WorkflowsHandler` (the
-    // `/workflows` listing command) and `MobileWorkflowLauncher` (what the
-    // `Workflow` tool actually invokes through) must read the SAME
-    // `TaskRegistry`, or a run the tool starts could go unlisted, or a
-    // listed run could be unreachable to invoke against.
-    assert!(
-        Arc::ptr_eq(&rt.task_registry, &rt.workflow_launcher.registry),
-        "the Workflow tool's launcher and the /workflows listing command must \
-             share one live TaskRegistry, not two separately-constructed ones"
-    );
 
     // --- Command/skill leg: materialize a REAL fixture plugin through the
     // VERY `PluginManager` `build_mobile` composed (never a manager the
@@ -2386,279 +2317,6 @@ async fn build_mobile_fires_session_start_against_a_registered_hook() {
     assert_eq!(
         session_start_count, 1,
         "boot must load the SessionStart hook EXACTLY once (no settings-path double-registration): {hooks:?}"
-    );
-}
-
-/// v3 Phase 1: a workflow runs END TO END on mobile — launched through the
-/// same `MobileWorkflowLauncher` the registered Workflow tool holds, the
-/// QuickJS runtime executes the script on its own thread, the task
-/// reaches a terminal status, the spool captures the phase/log output,
-/// and the completion drains exactly once through the task-notification
-/// path the orchestrator's per-turn reminder reads. The script makes no
-/// `agent()` calls, so this exercises registry + launcher + runtime +
-/// status sink without an LLM.
-#[tokio::test]
-async fn workflow_launches_and_completes_on_mobile() {
-    use tool_workflow::WorkflowLauncher as _;
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let platform: Arc<dyn lingxi_core::host::Platform> =
-        Arc::new(HostFakePlatform::new(tmp.path().to_path_buf()));
-    let listener = Arc::new(FakeListener::default());
-    let listener_for_build: Arc<dyn ClientEventListener> = listener.clone();
-    let perm_sink: Arc<dyn PermissionRequestSink> = Arc::new(RecordingPermissionSink::default());
-    let rt = build_mobile(
-        test_config(tmp.path()),
-        platform,
-        listener_for_build,
-        perm_sink,
-    )
-    .await
-    .expect("build_mobile");
-
-    let launcher = crate::mobile::workflow_support::MobileWorkflowLauncher {
-        registry: rt.task_registry.clone(),
-        project_cwd: tmp.path().to_path_buf(),
-        current_cwd: Arc::new(std::sync::Mutex::new(tmp.path().to_path_buf())),
-        lingxi_home: tmp.path().join(".claude"),
-        // The launcher and status sink must share the engine's live
-        // session watermark; a detached fixture uuid would correctly
-        // suppress the completion event as stale.
-        session_uuid: rt.active_session_uuid.clone(),
-        default_model_selection_provider: Arc::new(std::sync::OnceLock::new()),
-        checkpoints: rt.workflow_checkpoints.clone(),
-        status_sink: rt.workflow_status_sink.clone(),
-    };
-    let launched = launcher
-        .launch(tool_workflow::WorkflowLaunchSpec {
-            script: Some(
-                "export const meta = { name: 'phase1-smoke', description: 'p1 smoke' }\n\
-                     phase('Only')\n\
-                     log('hello from quickjs')\n\
-                     return 41 + 1\n"
-                    .into(),
-            ),
-            name: None,
-            script_path: None,
-            args: None,
-            resume_from_run_id: None,
-            session_uuid: None,
-            ..Default::default()
-        })
-        .await
-        .expect("launch succeeds");
-    assert!(
-        launched
-            .run_id
-            .as_deref()
-            .is_some_and(|r| r.starts_with("wf_")),
-        "{launched:?}"
-    );
-    let transcript_dir = launched
-        .transcript_dir
-        .as_deref()
-        .expect("workflow launch returns its transcript directory");
-    assert!(
-        std::path::Path::new(transcript_dir).is_dir(),
-        "launcher must create the transcript directory before a child can append JSONL"
-    );
-
-    // Poll to a terminal status (the script thread is fast; bound the wait).
-    let registry: &dyn lingxi_core::host::task_registry::TaskRegistryHandle = &*rt.task_registry;
-    let mut status = String::new();
-    for _ in 0..100 {
-        let record = registry
-            .get(&launched.task_id)
-            .await
-            .expect("get")
-            .expect("task exists");
-        status = record.status.clone();
-        if status != "pending" && status != "running" {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert_eq!(status, "completed", "the QuickJS run must complete");
-    assert!(
-        listener.received.lock().await.iter().any(|event| matches!(
-            event,
-            ClientEvent::TaskStatusChanged { task_id, status, .. }
-                if task_id == &launched.task_id
-                    && *status == client::protocol::listings::TaskStatusDto::Completed
-        )),
-        "workflow completion must be pushed to the mobile client"
-    );
-
-    // The spool captured the phase header + the log line.
-    let chunk = registry
-        .output(&launched.task_id, None)
-        .await
-        .expect("output");
-    assert!(
-        chunk.content.contains("hello from quickjs"),
-        "spool must carry log() output: {}",
-        chunk.content
-    );
-
-    // Completion surfaces exactly once through the notification drain the
-    // orchestrator's `<task-notification>` reminder consumes.
-    let notes = rt
-        .task_registry
-        .take_pending_task_notifications(
-            lingxi_core::host::task_delivery::TaskDeliveryPolicy::default(),
-        )
-        .await;
-    assert!(
-        notes.iter().any(|n| n.task_id == launched.task_id),
-        "completed workflow must be drained as a task notification: {notes:?}"
-    );
-    let again = rt
-        .task_registry
-        .take_pending_task_notifications(
-            lingxi_core::host::task_delivery::TaskDeliveryPolicy::default(),
-        )
-        .await;
-    assert!(
-        !again.iter().any(|n| n.task_id == launched.task_id),
-        "consume-once: a second drain must not re-surface it"
-    );
-}
-
-#[tokio::test]
-async fn workflow_global_fusion_is_not_exposed_on_mobile() {
-    use tool_workflow::WorkflowLauncher as _;
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let platform: Arc<dyn lingxi_core::host::Platform> =
-        Arc::new(HostFakePlatform::new(tmp.path().to_path_buf()));
-    let listener = Arc::new(FakeListener::default());
-    let listener_for_build: Arc<dyn ClientEventListener> = listener.clone();
-    let perm_sink: Arc<dyn PermissionRequestSink> = Arc::new(RecordingPermissionSink::default());
-    let rt = build_mobile(
-        test_config(tmp.path()),
-        platform,
-        listener_for_build,
-        perm_sink,
-    )
-    .await
-    .expect("build_mobile");
-
-    let launched = rt
-            .workflow_launcher
-            .launch(tool_workflow::WorkflowLaunchSpec {
-                script: Some(
-                    "export const meta = { name: 'fusion-mobile', description: 'mobile fusion gate' }\n\
-                     return await fusion('review this')\n"
-                        .into(),
-                ),
-                ..Default::default()
-            })
-            .await
-            .expect("launch succeeds");
-
-    let registry: &dyn lingxi_core::host::task_registry::TaskRegistryHandle = &*rt.task_registry;
-    let status = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let record = registry
-                .get(&launched.task_id)
-                .await
-                .expect("get")
-                .expect("task exists");
-            if record.status != "pending" && record.status != "running" {
-                break record.status;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("mobile fusion task did not reach a terminal status");
-    assert_eq!(status, "failed");
-
-    let chunk = registry
-        .output(&launched.task_id, None)
-        .await
-        .expect("output");
-    assert!(
-        chunk
-            .content
-            .contains("ReferenceError: fusion is not defined"),
-        "the removed workflow fusion global must remain unavailable: {}",
-        chunk.content
-    );
-}
-
-#[tokio::test]
-async fn workflow_relative_script_path_uses_live_cwd_but_session_files_stay_under_project_root() {
-    use tool_workflow::WorkflowLauncher as _;
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let platform: Arc<dyn lingxi_core::host::Platform> =
-        Arc::new(HostFakePlatform::new(tmp.path().to_path_buf()));
-    let listener = Arc::new(FakeListener::default());
-    let listener_for_build: Arc<dyn ClientEventListener> = listener.clone();
-    let perm_sink: Arc<dyn PermissionRequestSink> = Arc::new(RecordingPermissionSink::default());
-    let rt = build_mobile(
-        test_config(tmp.path()),
-        platform,
-        listener_for_build,
-        perm_sink,
-    )
-    .await
-    .expect("build_mobile");
-
-    let live_dir = tmp.path().join("live");
-    std::fs::create_dir_all(&live_dir).expect("create live dir");
-    std::fs::write(
-        live_dir.join("workflow.js"),
-        "export const meta = { name: 'live-cwd', description: 'relative path' }\nreturn 1\n",
-    )
-    .expect("write workflow");
-    let current_cwd = Arc::new(std::sync::Mutex::new(live_dir.clone()));
-    let launcher = crate::mobile::workflow_support::MobileWorkflowLauncher {
-        registry: rt.task_registry.clone(),
-        project_cwd: tmp.path().to_path_buf(),
-        current_cwd,
-        lingxi_home: tmp.path().join(".claude"),
-        session_uuid: rt.active_session_uuid.clone(),
-        default_model_selection_provider: Arc::new(std::sync::OnceLock::new()),
-        checkpoints: rt.workflow_checkpoints.clone(),
-        status_sink: rt.workflow_status_sink.clone(),
-    };
-
-    let launched = launcher
-        .launch(tool_workflow::WorkflowLaunchSpec {
-            script: None,
-            name: None,
-            script_path: Some("workflow.js".into()),
-            script_path_approval: Some(tool_workflow::WorkflowScriptPathApproval {
-                requested: live_dir.join("workflow.js"),
-                approved: std::fs::canonicalize(live_dir.join("workflow.js"))
-                    .expect("canonical workflow"),
-                root: std::fs::canonicalize(&live_dir).expect("canonical live dir"),
-                relative: "workflow.js".into(),
-            }),
-            args: None,
-            resume_from_run_id: None,
-            session_uuid: None,
-            tool_use_id: None,
-            launched_from_subagent: false,
-            ..Default::default()
-        })
-        .await
-        .expect("launch succeeds");
-
-    assert_eq!(
-        launched.script_path.as_deref(),
-        Some(live_dir.join("workflow.js").to_string_lossy().as_ref())
-    );
-    let transcript_dir = launched
-        .transcript_dir
-        .as_deref()
-        .expect("workflow launch returns its transcript directory")
-        .to_string();
-    assert!(
-        transcript_dir.starts_with(tmp.path().join(".claude").to_string_lossy().as_ref()),
-        "transcript dir must stay anchored at the project session root: {transcript_dir}"
     );
 }
 
@@ -4526,384 +4184,6 @@ fn submit_attach_turn_preserves_terminal_state_when_replay_history_is_truncated(
 }
 
 #[test]
-fn build_mobile_marks_builtin_workflow_guideline_default_when_unset() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let (handle, _listener) = build_submit_handle(tmp.path());
-
-    handle.runtime().block_on(async {
-        let orch: Arc<dyn lingxi_core::host::OrchestratorHandle> =
-            handle.inner.orchestrator.clone();
-        assert!(
-            orch.dynamic_workflows_enabled().await,
-            "mobile should default enableWorkflows to true when no tier sets it"
-        );
-        assert_eq!(
-            orch.workflow_size_guideline().await,
-            "medium",
-            "mobile should retain the built-in workflowSizeGuideline default in session state"
-        );
-        assert!(
-            orch.workflow_size_guideline_is_default().await,
-            "an unset workflowSizeGuideline must remain marked as the built-in default"
-        );
-        assert!(
-            !orch.workflow_size_guideline_managed().await,
-            "mobile has no managed workflow-size tier"
-        );
-    });
-}
-
-#[test]
-fn build_mobile_applies_explicit_workflow_settings_from_user_project_local() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let user_home = tmp.path().join("home").join(branding::DOT_DIR);
-    let project_settings_dir = tmp.path().join(branding::DOT_DIR);
-    std::fs::create_dir_all(&user_home).expect("create user settings dir");
-    std::fs::create_dir_all(&project_settings_dir).expect("create project settings dir");
-    std::fs::write(
-        user_home.join("settings.json"),
-        r#"{"workflowSizeGuideline":"small","enableWorkflows":true}"#,
-    )
-    .expect("write user settings");
-    std::fs::write(
-        project_settings_dir.join("settings.json"),
-        r#"{"workflowSizeGuideline":"large","enableWorkflows":true}"#,
-    )
-    .expect("write project settings");
-    std::fs::write(
-        project_settings_dir.join("settings.local.json"),
-        r#"{"workflowSizeGuideline":"medium","enableWorkflows":false}"#,
-    )
-    .expect("write local settings");
-
-    let mut cfg = test_config(tmp.path());
-    cfg.lingxi_home = user_home;
-    let (handle, _listener) = build_submit_handle_with_config(cfg, tmp.path());
-
-    handle.runtime().block_on(async {
-        let orch: Arc<dyn lingxi_core::host::OrchestratorHandle> =
-            handle.inner.orchestrator.clone();
-        assert!(
-            !orch.dynamic_workflows_enabled().await,
-            "the local enableWorkflows=false override must disable workflows for the session"
-        );
-        assert_eq!(
-            orch.workflow_size_guideline().await,
-            "medium",
-            "the last workflowSizeGuideline tier should win"
-        );
-        assert!(
-            !orch.workflow_size_guideline_is_default().await,
-            "an explicit medium setting must not be mistaken for the built-in default"
-        );
-        assert!(
-            !orch.workflow_size_guideline_managed().await,
-            "mobile should publish workflow size as unmanaged"
-        );
-    });
-}
-
-#[test]
-fn submit_lists_and_loads_nested_workflow_agents() {
-    use futures_util::StreamExt as _;
-    use lingxi_core::host::subagent_spawn::SubagentSpawner as _;
-
-    struct ObservedMobile {
-        mobile: Arc<MobileSessionAgentObserver>,
-        completed: Notify,
-        allocated_outside_workflow_scope: AtomicBool,
-    }
-    #[async_trait]
-    impl SubagentSpawnObserver for ObservedMobile {
-        async fn on_event(&self, event: SubagentObservation) {
-            if matches!(&event, SubagentObservation::Allocated { .. }) {
-                self.allocated_outside_workflow_scope.store(
-                    agent::workflow_transcript_subdir_override().is_none(),
-                    Ordering::SeqCst,
-                );
-            }
-            let completed = matches!(&event, SubagentObservation::Completed { .. });
-            self.mobile.on_event(event).await;
-            if completed {
-                self.completed.notify_one();
-            }
-        }
-    }
-
-    struct TranscriptModel;
-    #[async_trait::async_trait]
-    impl agent::SubagentApiClient for TranscriptModel {
-        async fn stream(
-            &self,
-            _request: agent::api::SubagentApiRequest,
-        ) -> Result<
-            futures_util::stream::BoxStream<
-                'static,
-                Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
-            >,
-            llm_runtime::LlmError,
-        > {
-            let response = llm_runtime::HistoryResponse {
-                id: "nested-workflow-child".into(),
-                model: "claude-sonnet-5".into(),
-                content: vec![llm_runtime::ContentBlock::Text {
-                    text: "nested workflow child".into(),
-                    cache_control: None,
-                    citations: None,
-                }],
-                stop_reason: Some("end_turn".into()),
-                stop_details: None,
-                usage: llm_runtime::ExecutionUsage::default(),
-                cost: None,
-                provider_metadata: lingxi_llm_client::protocol::JsonPayload::default(),
-                resumable: None,
-            };
-            let events = llm_runtime::stream_accumulator::response_to_stream_events(response);
-            Ok(futures_util::stream::iter(events.into_iter().map(Ok)).boxed())
-        }
-    }
-
-    struct NoToolUse;
-    #[async_trait::async_trait]
-    impl lingxi_core::host::ToolInvoker for NoToolUse {
-        async fn invoke(
-            &self,
-            _: &str,
-            _: Utf16JsonProjection,
-            _: lingxi_core::host::tool_invoker::SubagentInvocationContext,
-        ) -> Result<Utf16JsonProjection, lingxi_core::host::tool_invoker::ToolInvokerError>
-        {
-            unreachable!("the scripted child response does not call tools")
-        }
-
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-    }
-    #[async_trait::async_trait]
-    impl lingxi_core::host::BudgetEnforcerHandle for NoToolUse {
-        async fn check_and_charge(&self, _: u64) -> Result<(), lingxi_core::host::BudgetError> {
-            Ok(())
-        }
-
-        async fn snapshot_total_nano_usd(&self) -> u64 {
-            0
-        }
-    }
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let (handle, listener) = build_submit_handle(tmp.path());
-
-    handle.runtime().block_on(async {
-        let session_id = handle.inner.orchestrator.current_session_id().await;
-        let source = handle
-            .inner
-            .session_writer
-            .session_target_path(session_id)
-            .unwrap();
-        let subagents_dir = source.with_extension("").join("subagents");
-        let dir = subagents_dir.join("workflows").join("wf_nested");
-        tokio::fs::create_dir_all(&dir)
-            .await
-            .expect("create nested workflow dir");
-
-        let route_context: Arc<dyn agent::model_resolution::ModelResolutionContextProvider> =
-            Arc::new(|model: &str, profile: Option<&str>| {
-                Ok(agent::model_resolution::ModelResolutionContext {
-                    route: agent::model_resolution::ModelRouteFacts {
-                        model: model.to_string(),
-                        profile: profile.map(str::to_owned),
-                        provider: Some(agent::model_resolution::ModelProviderKind::FirstParty),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-            });
-        let transcript_fs: Arc<dyn lingxi_core::host::FileSystem> = Arc::new(
-            platform_posix_minimal::PosixFileSystem::new(tmp.path().to_path_buf()),
-        );
-        let observer = Arc::new(ObservedMobile {
-            mobile: Arc::new(MobileSessionAgentObserver {
-                transcript_cache: handle.inner.session_agent_transcript_cache.clone(),
-                ..MobileSessionAgentObserver::new(
-                    ListenerSink::arc(listener.clone()),
-                    handle.inner.active_session_uuid.clone(),
-                )
-                .with_transcript_storage(
-                    handle.inner.session_writer.clone(),
-                    handle.lingxi_home.join("projects"),
-                )
-            }),
-            completed: Notify::new(),
-            allocated_outside_workflow_scope: AtomicBool::new(false),
-        });
-        // The workflow still belongs to A when its observer FIFO runs after
-        // the connection has activated B. The FIFO's tokio task has no task-local override.
-        handle
-            .submit(ClientCommand::NewSession {
-                cwd: None,
-                model: None,
-                mode: SessionModeDto::Code,
-            })
-            .await
-            .unwrap();
-        let other_session = handle.inner.orchestrator.current_session_id().await;
-        assert_ne!(other_session, session_id);
-        let spawner = agent::PoolSubagentSpawner::new(Arc::new(agent::StateMachinePool::new(
-            Arc::new(test_harness::mocks::MockRuntimeSpawner::default()),
-            2,
-        )))
-        .with_api_client(Arc::new(TranscriptModel))
-        .with_default_model("claude-sonnet-5")
-        .with_model_resolution_context_provider(route_context)
-        .with_hook_context(session_id, tmp.path().to_path_buf(), Some(subagents_dir))
-        .with_transcript_fs(transcript_fs)
-        .with_spawn_observer(observer.clone())
-        .with_session_interactive(false);
-        let result = agent::with_transcript_subdir_override(Some(dir.clone()), async {
-            spawner
-                .spawn(
-                    lingxi_core::host::SubagentSpawnRequest {
-                        parent_native_query_depth: None,
-                        subagent_type: agent::builtins::WORKFLOW_SUBAGENT_TYPE.into(),
-                        prompt: lingxi_core::types::utf16_json::Utf16JsonProjection::parse(
-                            r#""Nested workflow child""#,
-                        )
-                        .unwrap(),
-                        name: Some("wf child".into()),
-                        origin_session_id: Some(session_id),
-                        ..Default::default()
-                    },
-                    lingxi_core::host::SubagentInheritance {
-                        tool_invoker: Arc::new(NoToolUse),
-                        budget: Arc::new(NoToolUse),
-                    },
-                )
-                .await
-        })
-        .await
-        .expect("run nested workflow child through the production Agent writer");
-        let expected_agent_id = match result {
-            lingxi_core::host::SubagentResult::Completed { agent_id, .. } => agent_id.to_string(),
-            other => panic!("nested workflow child did not complete: {other:?}"),
-        };
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            observer.completed.notified(),
-        )
-        .await
-        .expect("production observer FIFO delivered its terminal event");
-        assert!(observer
-            .allocated_outside_workflow_scope
-            .load(Ordering::SeqCst));
-        let events = listener.received.lock().await.clone();
-        let origin = session_id.as_uuid().to_string();
-        let child_events = events
-            .iter()
-            .filter_map(|event| match event {
-                Ev::SessionAgentUpdated { session_id, agent }
-                    if agent.agent_id == expected_agent_id =>
-                {
-                    Some(session_id)
-                }
-                Ev::SessionAgentMessage {
-                    session_id,
-                    agent_id,
-                    ..
-                } if agent_id == &expected_agent_id => Some(session_id),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert!(!child_events.is_empty());
-        assert!(
-            child_events.iter().all(|session| **session == origin),
-            "pinned origin owns asynchronous notifications"
-        );
-        assert!(
-            observer
-                .mobile
-                .transcript_cache
-                .lock()
-                .await
-                .get(&(origin, expected_agent_id.clone()))
-                .is_none(),
-            "durable terminal bodies retire from memory and remain available on disk"
-        );
-        handle
-            .resume_seeded_test_session(session_id.as_uuid().to_string())
-            .await
-            .unwrap();
-        let transcript_path = dir.join(format!("agent-{expected_agent_id}.jsonl"));
-        let transcript = tokio::fs::read_to_string(&transcript_path)
-            .await
-            .expect("production Agent writer creates the nested transcript");
-        let persisted_indexes = transcript
-            .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .filter_map(|row| row.get("message_index").and_then(serde_json::Value::as_u64))
-            .collect::<Vec<_>>();
-        assert_eq!(persisted_indexes, vec![0, 1]);
-        let metadata_path = std::path::PathBuf::from(format!("{}.meta", transcript_path.display()));
-        let metadata: serde_json::Value = serde_json::from_slice(
-            &tokio::fs::read(&metadata_path)
-                .await
-                .expect("read writer high-water sidecar"),
-        )
-        .expect("parse writer high-water sidecar");
-        assert_eq!(metadata["next_message_index"], 2);
-
-        handle
-            .submit(ClientCommand::ListSessionAgents)
-            .await
-            .expect("list session agents");
-        let listed = listener.received.lock().await.clone();
-        assert!(listed.iter().any(|event| matches!(
-            event,
-            Ev::SessionAgentList { agents, .. }
-                if agents.iter().any(|agent| agent.agent_id == expected_agent_id)
-        )));
-
-        handle
-            .submit(ClientCommand::LoadSessionAgentTranscript {
-                agent_id: expected_agent_id.clone(),
-            })
-            .await
-            .expect("load nested session agent transcript");
-        let loaded = listener.received.lock().await.clone();
-        let (messages, next_message_index) = loaded
-            .iter()
-            .find_map(|event| match event {
-                Ev::SessionAgentTranscript {
-                    agent_id,
-                    messages,
-                    next_message_index,
-                    ..
-                } if agent_id == &expected_agent_id => Some((messages, next_message_index)),
-                _ => None,
-            })
-            .expect("nested session-agent transcript event");
-        assert_eq!(
-            messages
-                .iter()
-                .map(|message| message.message_index)
-                .collect::<Vec<_>>(),
-            vec![0, 1],
-            "loaded rows retain the production writer's stable stream indices"
-        );
-        assert_eq!(*next_message_index, 2);
-        assert!(messages
-            .iter()
-            .any(|message| message.message.blocks.iter().any(|block| {
-                matches!(
-                    block,
-                    client::protocol::message::MessageBlockDto::Text { text }
-                        if text.display().contains("nested workflow child")
-                )
-            })));
-    });
-}
-
-#[test]
 fn submit_task_message_reaches_registry_after_workspace_trust() {
     for trusted in [false, true] {
         let tmp = tempfile::tempdir().unwrap();
@@ -5196,72 +4476,6 @@ fn mobile_human_message_reconstructs_stopped_agent_with_original_identity_and_hi
         assert_eq!(restored.agent_id, id);
     });
     server_thread.join().unwrap();
-}
-
-#[test]
-fn submit_task_stop_skips_second_workflow_status_event() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let (handle, listener) = build_submit_handle(tmp.path());
-
-    handle.runtime().block_on(async {
-        let task_id = handle
-            .inner
-            .task_registry
-            .create(
-                tasks::TaskType::LocalWorkflow,
-                tasks::TaskSpawnInput::LocalWorkflow {
-                    session_uuid: None,
-                    workflow_id: "workflow".to_string(),
-                    script: "return null;".to_string(),
-                    resume_from_run_id: None,
-                    args: None,
-                    run_id: None,
-                    invocation_mode: Some("inline".to_string()),
-                    workflow_source: Some("inline".to_string()),
-                    script_is_verbatim_builtin: Some(false),
-                    transcript_subdir: None,
-                    launched_from_subagent: false,
-                    tool_use_id: None,
-                    creator_teammate_name: None,
-                    creator_team_name: None,
-                    creator_agent_id: None,
-                },
-                Utf16JsonProjection::from("workflow"),
-            )
-            .await
-            .expect("create workflow placeholder");
-        listener
-            .on_event(Ev::TaskStatusChanged {
-                task_id: task_id.clone(),
-                status: client::protocol::listings::TaskStatusDto::Cancelled,
-                origin_session_id: None,
-                error: None,
-            })
-            .await;
-
-        handle
-            .submit(ClientCommand::TaskStop {
-                task_id: task_id.clone(),
-            })
-            .await
-            .expect("task stop succeeds");
-
-        let events = listener.received.lock().await.clone();
-        let stop_events = events
-            .iter()
-            .filter(|event| {
-                matches!(
-                    event,
-                    Ev::TaskStatusChanged { task_id: event_task_id, .. }
-                        if event_task_id == &task_id
-                )
-            })
-            .count();
-        assert_eq!(
-            stop_events, 1,
-            "workflow TaskStop should rely on the sink emission, not emit a second status event"
-        );
-    });
 }
 
 #[test]
@@ -9204,7 +8418,7 @@ fn submit_pause_cancels_only_owned_ask_user_question() {
             })
             .await
             .expect("enqueue main-turn question");
-        // A workflow question arrives while the main turn is already
+        // A background question arrives while the main turn is already
         // active. It must survive the main turn's pause.
         let (unrelated_tx, mut unrelated_rx) = tokio::sync::oneshot::channel::<
             Vec<(
@@ -9221,7 +8435,7 @@ fn submit_pause_cancels_only_owned_ask_user_question() {
                 resp_tx: unrelated_tx,
             })
             .await
-            .expect("enqueue concurrent workflow question");
+            .expect("enqueue concurrent background question");
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
             while handle.ask_user_question_broker.pending_count().await != 2 {
                 tokio::task::yield_now().await;
@@ -9310,7 +8524,7 @@ fn submit_cancel_cancels_only_owned_ask_user_question() {
             })
             .await
             .expect("enqueue main-turn question");
-        // This workflow question is concurrent with the active main turn
+        // This background question is concurrent with the active main turn
         // and must remain available after explicit Cancel.
         let (unrelated_tx, mut unrelated_rx) = tokio::sync::oneshot::channel::<
             Vec<(
@@ -9327,7 +8541,7 @@ fn submit_cancel_cancels_only_owned_ask_user_question() {
                 resp_tx: unrelated_tx,
             })
             .await
-            .expect("enqueue concurrent workflow question");
+            .expect("enqueue concurrent background question");
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
             while handle.ask_user_question_broker.pending_count().await != 2 {
                 tokio::task::yield_now().await;
@@ -11046,7 +10260,7 @@ fn submit_send_prompt_queues_overlapping_turn() {
 }
 
 /// A `AskUserQuestion` response only touches the connection-scoped broker.
-/// It must not wait behind a transition held by the workflow that asked it,
+/// It must not wait behind a transition held by the task that asked it,
 /// otherwise iOS leaves the native question sheet permanently submitting.
 #[test]
 fn submit_question_answer_bypasses_a_held_transition_lock() {

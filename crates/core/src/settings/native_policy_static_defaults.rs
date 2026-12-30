@@ -1173,7 +1173,6 @@ const NATIVE_NULL_REMOVAL_FIELDS: &[&str] = &[
     "disableSkillShellExecution",
     "disableRemoteControl",
     "disableAgentView",
-    "disableWorkflows",
     "disableArtifact",
     "disableBundledSkills",
     "fastModePerSessionOptIn",
@@ -1181,14 +1180,12 @@ const NATIVE_NULL_REMOVAL_FIELDS: &[&str] = &[
     "disableAutoMode",
     "disableDeepLinkRegistration",
     "enableArtifact",
-    "enableWorkflows",
     "syncClaudeAiPlugins",
     "skipDangerousModePermissionPrompt",
     "skipAutoPermissionPrompt",
     "enableAllProjectMcpServers",
     "channelsEnabled",
     "skipWebFetchPreflight",
-    "skipWorkflowUsageWarning",
     "autoUploadSessions",
     "remoteControlAtStartup",
     "autoContinueAtUsageLimit",
@@ -2366,11 +2363,11 @@ mod tests {
 
     #[test]
     fn due_issues_follow_registry_order_not_input_order() {
-        let result = validate(r#"{"defaultShell":"invalid","workflowSizeGuideline":"invalid"}"#);
+        let result = validate(r#"{"defaultShell":"invalid","availableModelsMatch":"invalid"}"#);
         assert_eq!(result.status, NativeStaticSettingsStatus::Invalid);
         assert_eq!(
             result.due_issues[0].path.string_at(""),
-            Some("workflowSizeGuideline")
+            Some("availableModelsMatch")
         );
         assert_eq!(
             result.due_issues[1].path.string_at(""),
@@ -2458,7 +2455,7 @@ mod tests {
     #[test]
     fn due_error_formatter_refuses_to_claim_first_three_without_regex_worker_rows() {
         let result = validate(
-            r#"{"sandbox":{"credentials":{"files":[{"path":"/tmp/key","mode":"mask","extract":"secret=(.*)"}]}},"defaultShell":false,"workflowSizeGuideline":"bad"}"#,
+            r#"{"sandbox":{"credentials":{"files":[{"path":"/tmp/key","mode":"mask","extract":"secret=(.*)"}]}},"defaultShell":false,"availableModelsMatch":"bad"}"#,
         );
         assert_eq!(result.status, NativeStaticSettingsStatus::Invalid);
         assert!(result

@@ -70,14 +70,11 @@ mod local_app_tools;
 pub mod unified_local_apps;
 #[cfg(feature = "mobile")]
 pub mod visualization_host;
-// v3 Phase 1: workflow-on-mobile composition pieces (launcher + deferred
-// invoker), consumed by the `host` build path.
+
 #[cfg(feature = "mobile")]
 mod transcript;
 #[cfg(feature = "mobile")]
 mod turn_durability;
-#[cfg(feature = "mobile")]
-mod workflow_support;
 
 #[cfg(feature = "mobile")]
 mod mcp_transport;

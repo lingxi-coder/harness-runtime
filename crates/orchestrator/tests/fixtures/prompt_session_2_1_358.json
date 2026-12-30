@@ -199,11 +199,11 @@
       "identity": "You are powered by the model named Opus 5. The exact model ID is claude-opus-5. Assistant knowledge cutoff is May 2026.",
       "off": {
         "native_sha256": "b7fd57d8fc08ed69f725ffecbe26c9e54f3cbacab1cb7b177c710ae49aadd412",
-        "host_sha256": "ef7f8fc5a1278d9a0128d1122c3c08752d50f00dd9e068055986f736cd6f9190"
+        "host_sha256": "1d476a6b6a0f47d49484a6ead3165c416115325aeca7eaf0add59d38c2461a47"
       },
       "on": {
         "native_sha256": "46341972951de680512a93a935fa2aeafbaecc947f7f4903d935f7c3e25ac2ec",
-        "host_sha256": "ccba3e8020e730312c83f40704e8b29bfa43ea7a2786bffebf7f9611f377f6d4"
+        "host_sha256": "af615af9817d707f4db65b81c85c431593ab5f479b880a04d3725d8d4277c489"
       }
     },
     {
@@ -422,8 +422,7 @@
         "ScheduleWakeup": "cd114f81a9f24b6e99185422fd9f1d8c7f036a342193005a46deb9eeb3672a77",
         "SendMessage": "cb7fd1ddd5b11a0dd738091389b1ab8f5100267d6621d56940ccdf1cbe9d7baf",
         "Skill": "a58970596b9b917dc98505b2c8936d0bce66f5082b689dec994cb72868d6ddd3",
-        "ToolSearch": "88033eceb421f1c23c30384179560269736bf801904499b601baecfb9ded5ced",
-        "Workflow": "cb4fb44e616065da680d8228b70376828096d4d96f7cb0318db3282c4d641668"
+        "ToolSearch": "88033eceb421f1c23c30384179560269736bf801904499b601baecfb9ded5ced"
       },
       "claude-opus-5-6": {
         "Agent": "75c12458f1f86cb6f8ba4256308ec20260d34211e3167a4953714bdf1f2f7e93",
@@ -438,15 +437,13 @@
         "ScheduleWakeup": "cd114f81a9f24b6e99185422fd9f1d8c7f036a342193005a46deb9eeb3672a77",
         "SendMessage": "cb7fd1ddd5b11a0dd738091389b1ab8f5100267d6621d56940ccdf1cbe9d7baf",
         "Skill": "5995de30f31950e6a6f073bc1e5abd0c2b6224959cfb35e315b3c44bc4eff2de",
-        "ToolSearch": "2b34428bc5e74743b80e95f1d5f90c701918982921faaabcaa950a60002f9da0",
-        "Workflow": "f46024bcd94001ec81ac4c9e5d0bd2ec5e1c866d3943248b59e3a582b4bd71eb"
+        "ToolSearch": "2b34428bc5e74743b80e95f1d5f90c701918982921faaabcaa950a60002f9da0"
       },
       "claude-opus-4-8": {
         "Agent": "ef4c13751976b8e826bfbd082c6ca96f64b6b0af3208fe69914d415af23b59f8",
         "Bash": "e847ed417ae1d5e9332510840d94c43eb377ebc9341e09da389e9120f0e2c5b1",
         "Skill": "a58970596b9b917dc98505b2c8936d0bce66f5082b689dec994cb72868d6ddd3",
-        "ToolSearch": "88033eceb421f1c23c30384179560269736bf801904499b601baecfb9ded5ced",
-        "Workflow": "cb4fb44e616065da680d8228b70376828096d4d96f7cb0318db3282c4d641668"
+        "ToolSearch": "88033eceb421f1c23c30384179560269736bf801904499b601baecfb9ded5ced"
       }
     }
   }

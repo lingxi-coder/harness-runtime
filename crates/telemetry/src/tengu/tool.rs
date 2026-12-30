@@ -144,7 +144,7 @@ pub const SLEEP_COMPLETED: &str = "tengu_tool_sleep_completed";
 /// `tengu_tool_sleep_failed` — `Sleep` invocation rejected/errored (M4-02).
 pub const SLEEP_FAILED: &str = "tengu_tool_sleep_failed";
 
-// -- M4-04 Workflow tools ------------------------------------------------------
+// -- M4-04 Plan and worktree tools ------------------------------------------------------
 //
 // NOTE: claude's TodoWrite emits NO per-tool telemetry (per-call success/error
 // is recorded by the generic tool dispatcher), so the port no longer defines or
@@ -418,7 +418,7 @@ pub const FILE_READ_REREAD: &str = "tengu_file_read_reread";
 /// M3-06 locked the first 40 (less the 6 grep/glob events later removed to
 /// match claude-code, which emits no `tengu_tool_grep_*`/`tengu_tool_glob_*`);
 /// M4-02 appended 9 (powershell/repl/sleep);
-/// M4-03 appended 3 (`web_search`); M4-04 appended 15 workflow events;
+/// M4-03 appended 3 (`web_search`); M4-04 appended 15 planning and worktree events;
 /// M4-05 appended 24 agent/task events; M4-06 appends 6 team events;
 /// M4-07 appends 13 MCP + LSP events; M4-08 appends 24 system events;
 /// CronDelete/CronList append 6 (2 tools × 3 lifecycle stages). The 3
@@ -471,7 +471,7 @@ pub(crate) const NAMES: &[&str] = &[
     SLEEP_STARTED,
     SLEEP_COMPLETED,
     SLEEP_FAILED,
-    // M4-04 Workflow tools (TodoWrite per-tool events removed for 2.1.195 parity)
+    // M4-04 Plan and worktree tools (TodoWrite per-tool events removed for 2.1.195 parity)
     ENTER_PLAN_MODE_STARTED,
     ENTER_PLAN_MODE_COMPLETED,
     ENTER_PLAN_MODE_FAILED,
@@ -577,7 +577,7 @@ pub(crate) const FILE_READ_ANALYTICS_NAMES: &[&str] = &[
 ];
 
 #[cfg(test)]
-mod m4_04_workflow_event_tests {
+mod m4_04_plan_and_worktree_event_tests {
     use super::*;
 
     #[test]
@@ -636,8 +636,8 @@ mod m4_04_workflow_event_tests {
     }
 
     #[test]
-    fn names_array_contains_all_workflow_events() {
-        let workflow = [
+    fn names_array_contains_all_plan_and_worktree_events() {
+        let events = [
             ENTER_PLAN_MODE_STARTED,
             ENTER_PLAN_MODE_COMPLETED,
             ENTER_PLAN_MODE_FAILED,
@@ -655,10 +655,10 @@ mod m4_04_workflow_event_tests {
             WORKTREE_KEPT,
             WORKTREE_REMOVED,
         ];
-        for name in workflow {
+        for name in events {
             assert!(
                 NAMES.contains(&name),
-                "NAMES array missing workflow event: {name}"
+                "NAMES array missing plan or worktree event: {name}"
             );
         }
         assert_eq!(

@@ -32,7 +32,6 @@ fn task(id: &str, kind: &str, agent_type: Option<&str>) -> hooks::HookBackground
         agent_type: agent_type.map(str::to_string),
         server: None,
         tool: None,
-        name: None,
     }
 }
 

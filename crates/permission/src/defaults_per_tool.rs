@@ -10,14 +10,8 @@
 //! defaults to `{behavior:"allow"}`) = 45 tools, plus one synthetic
 //! `<unknown>` fallback.
 //!
-//! LINGXI DIVERGENCE: `Workflow`, a row with no oracle counterpart, reported by
-//! [`is_divergence_tool`]. claude-code gates it behind the `WORKFLOW_SCRIPTS`
-//! feature and it is absent from external builds (see `mode_policy`'s module
-//! doc), so the M5-05 table has no row for it and its default here is a LingXi
-//! decision, NOT oracle parity. It is `AllowByDefault` (the hand-off).
-//!
 //! A product that ships host-owned tools of its own adds their rows with
-//! [`install_tool_default_extension`]; those rows are divergence rows too, and
+//! [`install_tool_default_extension`]; those rows are divergence rows, and
 //! the product keeps its own counts and its own split by reversibility.
 //!
 //! 🚨 `AllowByDefault` is not merely a prompt default: it also short-circuits
@@ -161,40 +155,15 @@ fn init_defaults() -> HashMap<&'static str, PromptDefault> {
     m.insert("WebSearch", DenyByDefault);
     m.insert("Write", DenyByDefault);
 
-    // ---- LINGXI DIVERGENCE: the workflow-script launcher -------------------
-    // NOT oracle parity: claude-code gates `Workflow` behind `WORKFLOW_SCRIPTS`
-    // and external builds never advertise it (`mode_policy` module doc), so the
-    // M5-05 table has no row to copy. Without a row `tool_default` fell through
-    // to the fail-closed `DenyByDefault`, which prompted [y/N] on the single
-    // hand-off of the whole create-app flow — unlike its siblings `Agent` and
-    // `Skill`.
-    //
-    // Two disjoint launch shapes, both already gated below this row
-    // (`WorkflowTool::check_permissions`, tools/workflow/src/lib.rs:1115):
-    //   - a `scriptPath` launch is re-asked as the canonical `Read` tool on the
-    //     resolved file, so a `Read(...)` rule and the symlink checks apply;
-    //   - an inline / named launch reads no caller-selected file and self-allows
-    //     with the reason "Workflow launch — spawned agents are individually
-    //     permissioned".
-    // They are the `else` and the `Some` arms of one `let`, so exactly one runs
-    // per call; neither leaves the launch unchecked.
-    //
-    // `Workflow` is NOT plan-safe (`mode_policy::PLAN_SAFE_TOOLS`), so
-    // [`is_divergence_tool`] keeps Plan mode prompting for it.
-    m.insert("Workflow", AllowByDefault);
-
-    // 45 current oracle tools + the `Workflow` divergence row. A product adds its own rows through
+    // A product adds its own rows through
     // `install_tool_default_extension`; they are not counted here.
-    debug_assert_eq!(m.len(), 46, "tool defaults table must list all 46 tools");
+    debug_assert_eq!(m.len(), 45, "tool defaults table must list all 45 tools");
     m
 }
 
 /// Does this row have NO claude-code counterpart?
 ///
-/// True for `Workflow` (gated behind `WORKFLOW_SCRIPTS` upstream, absent from
-/// external builds) and for every row a product installed. The oracle-parity
-/// split in `tests::table_splits_into_the_parity_set_and_the_divergence`
-/// keys on this, and so does the Plan-mode carve-out in
+/// True for every row a product installed. Used by
 /// `policy_gate::read_only_default_auto_allows`: a divergence row that is not
 /// plan-safe must not be auto-allowed while the user believes they are only
 /// planning. Deliberately NOT extended to the oracle rows — several of them are
@@ -202,7 +171,7 @@ fn init_defaults() -> HashMap<&'static str, PromptDefault> {
 /// change rather than a fix.
 #[must_use]
 pub fn is_divergence_tool(name: &str) -> bool {
-    name == "Workflow" || extension().is_some_and(|ext| ext.rows.contains_key(name))
+    extension().is_some_and(|ext| ext.rows.contains_key(name))
 }
 
 /// Look up the row for a tool name, distinguishing "no row" from "a row that
@@ -226,9 +195,8 @@ pub fn tool_default_row(name: &str) -> Option<PromptDefault> {
 /// could answer "does this ROW name a tool that still exists", because
 /// `TOOL_DEFAULTS` is a private `static` and only single-key lookups were
 /// exported. Three guards constrain the BASE table's composition:
-/// `init_defaults`'s own `debug_assert_eq!(m.len(), 46, …)`, the test
-/// `table_splits_into_the_parity_set_and_the_divergence`'s `oracle == 45` /
-/// `divergence == 1`, and the test
+/// `init_defaults`'s own `debug_assert_eq!(m.len(), 45, …)`, the test
+/// `base_table_contains_only_oracle_tools`, and the test
 /// `the_counts_in_this_module_doc_are_the_counts_in_the_table`'s hand-bumped
 /// bucket counts. None of those numbers moves for the orphan this function
 /// exists for, because every one of them counts the base table alone: delete a
@@ -278,27 +246,6 @@ mod tests {
     #[test]
     fn agent_is_allow_by_default() {
         assert_eq!(tool_default("Agent"), PromptDefault::AllowByDefault);
-    }
-
-    /// `Workflow` is the single hand-off of the create-app flow (and of any
-    /// scripted multi-agent launch). `WorkflowTool::check_permissions` gates it
-    /// below this row in EITHER of two mutually exclusive shapes — a
-    /// `scriptPath` launch is re-asked as the canonical `Read` tool on the
-    /// resolved file, an inline / named launch reads no caller-selected file and
-    /// self-allows because the agents it spawns are individually permissioned —
-    /// so a missing row here would double-prompt with no extra safety. A tool
-    /// absent from this table falls through `tool_default` to the fail-closed
-    /// `DenyByDefault`, unlike its siblings `Agent` and `Skill`.
-    ///
-    /// The Plan-mode consequence is covered by
-    /// `policy_gate::plan_mode_divergence_test`.
-    #[test]
-    fn workflow_is_allow_by_default() {
-        assert_eq!(tool_default("Workflow"), PromptDefault::AllowByDefault);
-        assert!(
-            is_divergence_tool("Workflow"),
-            "Workflow is a divergence row, not oracle parity"
-        );
     }
 
     #[test]
@@ -410,21 +357,8 @@ mod tests {
     }
 
     #[test]
-    fn table_splits_into_the_parity_set_and_the_divergence() {
-        let m = init_defaults();
-        // Splitting the count is strictly stronger than asserting the total:
-        // it catches BOTH a dropped oracle tool and a tool added without being
-        // recorded as a divergence, which a single total hides. The base table
-        // is counted directly: an installed extension must not move these.
-        let oracle = m.keys().filter(|k| **k != "Workflow").count();
-        let divergence = m.keys().filter(|k| **k == "Workflow").count();
-        assert_eq!(oracle, 45, "oracle-parity tool count changed");
-        assert_eq!(divergence, 1, "divergence row count changed");
-        assert_eq!(m.len(), oracle + divergence);
-        // `Workflow` must be booked as a divergence, never as oracle parity:
-        // the M5-05 table has no row for it.
-        assert!(is_divergence_tool("Workflow"));
-        assert!(!is_divergence_tool("Agent"));
+    fn base_table_contains_only_oracle_tools() {
+        assert!(init_defaults().keys().all(|name| !is_divergence_tool(name)));
     }
 
     /// The module doc states the base counts. Assert each one so the
@@ -432,31 +366,10 @@ mod tests {
     #[test]
     fn the_counts_in_this_module_doc_are_the_counts_in_the_table() {
         let m = init_defaults();
-        let count = |divergence: bool, want: PromptDefault| {
-            m.iter()
-                .filter(|(name, value)| (**name == "Workflow") == divergence && **value == want)
-                .count()
-        };
-        assert_eq!(
-            count(false, PromptDefault::DenyByDefault),
-            14,
-            "oracle deny"
-        );
-        assert_eq!(
-            count(false, PromptDefault::AllowByDefault),
-            31,
-            "oracle allow"
-        );
-        assert_eq!(
-            count(true, PromptDefault::AllowByDefault),
-            1,
-            "divergence allow"
-        );
-        assert_eq!(
-            count(true, PromptDefault::DenyByDefault),
-            0,
-            "divergence deny"
-        );
+        let count = |want: PromptDefault| m.values().filter(|v| **v == want).count();
+        assert_eq!(m.len(), 45);
+        assert_eq!(count(PromptDefault::DenyByDefault), 14);
+        assert_eq!(count(PromptDefault::AllowByDefault), 31);
     }
 
     /// An installed extension adds rows and divergence status, nothing else.
@@ -475,7 +388,7 @@ mod tests {
         let names = tool_default_names();
         assert!(names.contains(&"ExtBuild") && names.contains(&"Read"));
         // The base table's own counts are untouched by the extension.
-        assert_eq!(init_defaults().len(), 46);
+        assert_eq!(init_defaults().len(), 45);
         assert!(crate::mode_policy::is_plan_safe_tool("ExtList"));
         assert!(!crate::mode_policy::is_plan_safe_tool("ExtBuild"));
         assert_eq!(

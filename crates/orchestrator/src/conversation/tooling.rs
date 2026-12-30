@@ -822,19 +822,10 @@ impl ConversationOrchestrator {
             .lock()
             .await
             .generation;
-        // Upstream `nre`'s per-call conjunct: the Workflow description may only
-        // point at the `workflow-authoring` skill when this request actually
-        // offers the tool that loads it, and tool filtering can drop `Skill`.
-        // Name-or-alias, matching `Wt(e, o)`.
         let skill_tool_advertised = tools.iter().any(|tool| {
             tool.name() == tool_skill::skill::SKILL_TOOL_NAME
                 || tool.aliases().contains(&tool_skill::skill::SKILL_TOOL_NAME)
         });
-        // The current host has no PolicyVerdictState, so Native's non-tool
-        // workflow-authoring gate is false. Keep the Skill-tool conjunct sourced
-        // from this exact post-filter request vector; do not publish it globally.
-        let workflow_authoring_base_allowed = false;
-        let workflow_authoring_available = workflow_authoring_base_allowed && skill_tool_advertised;
         let bash_precommit_skills =
             match (skill_tool_advertised, &self.prompt_runtime.skill_listing) {
                 (true, Some(provider)) => {
@@ -881,7 +872,6 @@ impl ConversationOrchestrator {
             model_profile: model_profile.clone(),
             output_style_is_default: Some(output_style_is_default),
             plan_mode_hybrid_search: Some(plan_mode_hybrid_search),
-            workflow_authoring_available,
             bash_precommit_skills,
             bash_precommit_session_generation,
             headless_agent_can_continue: native_descriptions
@@ -915,7 +905,6 @@ impl ConversationOrchestrator {
             model_profile: model_profile.clone(),
             output_style_is_default,
             plan_mode_hybrid_search,
-            workflow_authoring_available,
             bash_precommit_skills,
             bash_precommit_session_generation,
             mod_registration_identity,
@@ -995,9 +984,7 @@ impl ConversationOrchestrator {
             for (tool, definition) in tools.iter().zip(&mut wire) {
                 if headless {
                     tool.project_headless_wire(self.config.bare, &prompt_options, definition);
-                } else if !desktop
-                    && !matches!(tool.name(), "Agent" | "Skill" | "Workflow" | "ToolSearch")
-                {
+                } else if !desktop && !matches!(tool.name(), "Agent" | "Skill" | "ToolSearch") {
                     continue;
                 }
                 if self.tools.is_registered_builtin(tool) {

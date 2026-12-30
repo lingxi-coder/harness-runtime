@@ -29,8 +29,6 @@
 //!   — they are gated behind `USER_TYPE==='ant'` / feature flags in TS and are
 //!   absent from external builds, so the external allowlist is byte-faithful
 //!   without them.
-//! - `Workflow` is conditional on the `WORKFLOW_SCRIPTS` feature in TS and is
-//!   not part of this port's tool set, so it is omitted.
 
 /// External read-only / planning-safe allowlist (the `Plan`-mode pass set).
 ///
@@ -312,7 +310,6 @@ mod tests {
             "OverflowTest",
             "VerifyPlanExecution",
             "YoloClassifier",
-            "Workflow",
         ] {
             assert!(!is_plan_safe_tool(t), "{t} is ant/feature-gated, omitted");
         }

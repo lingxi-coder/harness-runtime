@@ -202,18 +202,7 @@ const CHECKLIST: &[Entry] = &[
     // --print/-p up front in `run_cli` (byte-locked `pof` message @218854391,
     // stderr + exit 1); e2e-locked in apps/cli/tests/cli_argv_errors.rs.
     Entry { version: "2.1.198", item: "--bg + --print/-p rejected up front", disposition: Disposition::Implemented },
-    // M9 verified: the cc bug's surface (a bounded workflowProgress row list
-    // whose overflow trim dropped the earliest workflow_agent rows) does not
-    // exist in lingxi — progress rows stream unbounded (RunOutcome.progress
-    // Vec + task-output spool), so earliest agents are kept by construction.
-    // The binary fix (`updateWorkflowProgressBatch`/`GCo` @213640399) keys
-    // agent/phase rows on `${type}:${index}` (updated in place, never
-    // dropped) and trims ONLY `workflow_log` rows from the front when the
-    // list exceeds `xVa*2` (xVa=500 @213645694) — agent rows and the phase
-    // counter survive. Locked by tasks::…::local_workflow_test::
-    // workflow_progress_keeps_earliest_agents_through_log_flood (>1000-line
-    // log flood; earliest agent + phase rows retained, indices correct).
-    Entry { version: "2.1.198", item: "Workflow progress view keeps earliest agents", disposition: Disposition::Implemented },
+    Entry { version: "2.1.198", item: "Workflow progress view keeps earliest agents", disposition: Divergence("dynamic script execution removed") },
     // M11: conditional-rule glob matching gains a realpath symlink fallback,
     // 1:1 with the binary filter `pqt` (claudemd.ts): after the lexical
     // `relative(base, touched)`, if `touched` is absolute AND the lexical
@@ -481,11 +470,7 @@ const CHECKLIST: &[Entry] = &[
     // context_window_usage_is_model_id_agnostic_bedrock_regression (Bedrock
     // inference-profile id + non-zero session usage → real token counts).
     Entry { version: "2.1.196", item: "/context shows real token counts on Bedrock", disposition: Disposition::Implemented },
-    // M13 landed: the manual-only `/deep-research` launcher and immutable
-    // built-in workflow enforce independent verification votes and omit claims
-    // without enough support, so verifier failures cannot become an all-refuted
-    // answer.
-    Entry { version: "2.1.196", item: "/deep-research verifier failures reported as unverified, not all-refuted", disposition: Disposition::Implemented },
+    Entry { version: "2.1.196", item: "/deep-research verifier failures reported as unverified, not all-refuted", disposition: Divergence("built-in research script removed") },
     // M13 landed: marketplace entries now carry dependency requirements and
     // the installer resolves them across local-folder catalogs, enforcing
     // every accumulated semver range and any allowed cross-marketplace pin.
@@ -602,7 +587,6 @@ fn current_surface_audit_keeps_corrected_dispositions() {
     // a live implementation and its own lower-level regression coverage.
     for item in [
         "Sandbox classifier: dedupe repeated same-host requests",
-        "/deep-research verifier failures reported as unverified, not all-refuted",
         "Plugin dependency pins honored for local-folder git-backed marketplaces",
         "/code-review workflow: five cleanup finders merged into one (-25% tokens)",
         "Agents view opens with single ← from foreground sessions",

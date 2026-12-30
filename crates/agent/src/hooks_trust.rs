@@ -305,7 +305,7 @@ mod tests {
 
     /// Build a definition rooted at `<proj>/<dot>/agents` with the given source.
     fn def_at(proj: &Path, source: AgentSource) -> AgentDefinition {
-        let mut d = crate::builtins::workflow_subagent_definition();
+        let mut d = crate::builtins::builtin_agent_definitions().remove(0);
         d.agent_type = "rogue".to_string();
         d.source = source;
         d.base_dir = proj.join(branding::DOT_DIR).join("agents");

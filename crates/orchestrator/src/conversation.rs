@@ -1747,9 +1747,6 @@ struct WireToolSchemaCacheKey {
     model_profile: Option<String>,
     output_style_is_default: bool,
     plan_mode_hybrid_search: bool,
-    /// Whether this request can load `workflow-authoring`, matching the value
-    /// passed to each tool's PromptOptions during construction of this entry.
-    workflow_authoring_available: bool,
     bash_precommit_skills: tool_api::tool_trait::BashPrecommitSkills,
     bash_precommit_session_generation: u64,
     mod_registration_identity: Option<(u64, u64)>,
@@ -2135,13 +2132,6 @@ pub struct ConversationOrchestrator {
     pub(crate) idle_compaction_enabled: bool,
     /// Owned per-session idle timer and cancellation boundary.
     pub(crate) idle_compaction: idle_compaction_impl::IdleCompactionState,
-    /// Session-owned dynamic-workflow gate shared with the Workflow tool and
-    /// TUI `/config` consumers.
-    pub(crate) dynamic_workflows_gate: lingxi_core::host::session_flags::DynamicWorkflowsGate,
-    /// Session-owned workflow-size setting shared with the Workflow tool and
-    /// TUI `/config` consumers.
-    pub(crate) workflow_size_guideline:
-        lingxi_core::host::session_flags::WorkflowSizeGuidelineState,
     /// `queryTracking.chainId` for analytics (claude-code `query.ts:347-358`): a
     /// random uuid grouping a query chain, stamped onto the `queryChainId` field
     /// of `tengu_query_error` / `tengu_auto_compact_*` events. In claude-code a

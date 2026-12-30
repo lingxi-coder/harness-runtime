@@ -1320,11 +1320,6 @@ pub struct SettingsJson {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bash_edit_diff_enabled: Option<bool>,
 
-    /// Scalar field (later source wins). When enabled, a literal `ultracode`
-    /// token in a submitted prompt emits the Workflow authorization reminder.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_keyword_trigger_enabled: Option<bool>,
-
     /// Scalar field (later source wins). Turns the file-based auto-memory
     /// feature (the `# Memory` prompt section + per-turn memdir recall) on or
     /// off. **Unset means ON** — claude-code's gate ends `return!0`
@@ -1376,19 +1371,6 @@ pub struct SettingsJson {
     )]
     #[schemars(with = "Option<BTreeMap<String, ModelSettings>>")]
     pub model_settings: Option<indexmap::IndexMap<String, ModelSettings>>,
-
-    /// Scalar field (later source wins). Session-scoped gate for dynamic
-    /// workflows. Absence resolves to enabled at the composition root, matching
-    /// Claude Code's default-on path when no plan/experiment gate disables it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enable_workflows: Option<bool>,
-
-    /// Scalar field (later source wins). `workflowSizeGuideline` controls the
-    /// advisory fan-out size appended to the Workflow tool prompt. Valid wire
-    /// values are `unrestricted`, `small`, `medium`, and `large`; consumers
-    /// normalize unknown values. Absence resolves to `medium` at the use site.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_size_guideline: Option<String>,
 
     /// Scalar field (later source wins). Telemetry on/off toggle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1466,8 +1448,8 @@ pub struct SettingsJson {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disable_agent_view: Option<bool>,
 
-    /// Scalar field (later source wins). Disable bundled skills and
-    /// workflows while keeping built-in slash commands available. Native
+    /// Scalar field (later source wins). Disable bundled skills
+    /// while keeping built-in slash commands available. Native
     /// validates an optional boolean and applies the false default at use.
     #[serde(
         default,
@@ -3130,19 +3112,6 @@ mod tests {
             );
         }
         assert_eq!(SettingsJson::default().include_code_review_suggestion, None);
-    }
-
-    #[test]
-    fn deserializes_workflow_size_guideline() {
-        let parsed: SettingsJson =
-            serde_json::from_str(r#"{"workflowSizeGuideline":"medium"}"#).unwrap();
-        assert_eq!(parsed.workflow_size_guideline.as_deref(), Some("medium"));
-    }
-
-    #[test]
-    fn deserializes_enable_workflows() {
-        let parsed: SettingsJson = serde_json::from_str(r#"{"enableWorkflows":false}"#).unwrap();
-        assert_eq!(parsed.enable_workflows, Some(false));
     }
 
     #[test]

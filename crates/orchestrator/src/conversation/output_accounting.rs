@@ -1,12 +1,12 @@
 //! Captured main-response participation in the host's shared output book.
 use super::*;
-use lingxi_core::host::{WorkflowOutputEventId, WorkflowOutputScope};
+use lingxi_core::host::{TurnOutputEventId, TurnOutputScope};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone)]
 pub(crate) struct OutputTurn {
-    scope: WorkflowOutputScope,
+    scope: TurnOutputScope,
     failed: Arc<AtomicBool>,
 }
 
@@ -72,7 +72,7 @@ impl MainOutputObservation {
             .and_then(|tokens| {
                 self.turn
                     .scope
-                    .record_legacy(WorkflowOutputEventId::MainResponse(self.event), tokens)
+                    .record_legacy(TurnOutputEventId::MainResponse(self.event), tokens)
                     .map_err(|error| error.to_string())
             });
         result.map_err(|error| {
@@ -488,18 +488,18 @@ mod tests {
         NoOpPermissionGate, StaticMemoryProvider,
     };
     use futures::StreamExt;
-    use lingxi_core::host::{BudgetError, WorkflowOutputAccount, WorkflowOutputScopes};
+    use lingxi_core::host::{BudgetError, TurnOutputAccount, TurnOutputScopes};
     use std::collections::HashMap;
     use std::sync::Mutex;
 
     struct Account {
         session: SessionId,
         generation: MessageId,
-        events: Mutex<HashMap<WorkflowOutputEventId, u64>>,
+        events: Mutex<HashMap<TurnOutputEventId, u64>>,
         /// Fail the next write, standing in for a real storage fault.
         fail_next: AtomicBool,
     }
-    impl WorkflowOutputAccount for Account {
+    impl TurnOutputAccount for Account {
         fn session_id(&self) -> SessionId {
             self.session
         }
@@ -509,11 +509,7 @@ mod tests {
         fn spent(&self) -> u64 {
             self.events.lock().unwrap().values().sum()
         }
-        fn record_legacy(
-            &self,
-            event: WorkflowOutputEventId,
-            tokens: u64,
-        ) -> Result<(), BudgetError> {
+        fn record_legacy(&self, event: TurnOutputEventId, tokens: u64) -> Result<(), BudgetError> {
             if self.fail_next.swap(false, Ordering::AcqRel) {
                 return Err(BudgetError::Internal("ledger volume went away".into()));
             }
@@ -531,18 +527,18 @@ mod tests {
     #[derive(Default)]
     /// `1` rejects scope preparation; `2` arms the next account to fail one write.
     struct Scopes(
-        Mutex<HashMap<SessionId, WorkflowOutputScope>>,
+        Mutex<HashMap<SessionId, TurnOutputScope>>,
         AtomicBool,
         AtomicBool,
     );
     #[async_trait]
-    impl WorkflowOutputScopes for Scopes {
+    impl TurnOutputScopes for Scopes {
         async fn ensure_current(
             &self,
             session: SessionId,
             generation: MessageId,
             max: Option<u64>,
-        ) -> Result<WorkflowOutputScope, BudgetError> {
+        ) -> Result<TurnOutputScope, BudgetError> {
             if self.1.load(Ordering::Acquire) {
                 return Err(BudgetError::Internal("scope preparation rejected".into()));
             }
@@ -556,8 +552,8 @@ mod tests {
             session: SessionId,
             generation: MessageId,
             _: Option<u64>,
-        ) -> Result<WorkflowOutputScope, BudgetError> {
-            let scope = WorkflowOutputScope::new(Arc::new(Account {
+        ) -> Result<TurnOutputScope, BudgetError> {
+            let scope = TurnOutputScope::new(Arc::new(Account {
                 session,
                 generation,
                 events: Mutex::new(HashMap::new()),
@@ -566,7 +562,7 @@ mod tests {
             self.0.lock().unwrap().insert(session, scope.clone());
             Ok(scope)
         }
-        fn capture(&self, session: SessionId) -> Result<WorkflowOutputScope, BudgetError> {
+        fn capture(&self, session: SessionId) -> Result<TurnOutputScope, BudgetError> {
             self.0
                 .lock()
                 .unwrap()
@@ -653,7 +649,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_output_write_does_not_refuse_the_next_turn() {
         let scopes = Arc::new(Scopes::default());
-        let orch = orch(vec![]).with_workflow_output_scopes(scopes.clone());
+        let orch = orch(vec![]).with_turn_output_scopes(scopes.clone());
         let session = orch.session.lock().await.session_id;
         orch.begin_output_turn(MessageId::new()).await.unwrap();
 
@@ -661,7 +657,7 @@ mod tests {
         scopes
             .capture(session)
             .unwrap()
-            .record_legacy(WorkflowOutputEventId::MainResponse(MessageId::new()), 1)
+            .record_legacy(TurnOutputEventId::MainResponse(MessageId::new()), 1)
             .unwrap();
         scopes.2.store(true, Ordering::Release);
         orch.begin_output_turn(MessageId::new()).await.unwrap();
@@ -684,11 +680,11 @@ mod tests {
     #[tokio::test]
     async fn main_output_clear_resume_preserves_existing_scope_and_failed_prepare_is_inert() {
         let scopes = Arc::new(Scopes::default());
-        let orch = orch(vec![]).with_workflow_output_scopes(scopes.clone());
+        let orch = orch(vec![]).with_turn_output_scopes(scopes.clone());
         orch.begin_output_turn(MessageId::new()).await.unwrap();
         let old_session = orch.session.lock().await.session_id;
         let old = scopes.capture(old_session).unwrap();
-        old.record_legacy(WorkflowOutputEventId::MainResponse(MessageId::new()), 13)
+        old.record_legacy(TurnOutputEventId::MainResponse(MessageId::new()), 13)
             .unwrap();
         lingxi_core::host::OrchestratorHandle::clear_session(&orch)
             .await
@@ -739,7 +735,7 @@ mod tests {
     #[tokio::test]
     async fn main_output_rejected_completed_preserves_final_provider_usage() {
         struct Reject;
-        impl WorkflowOutputAccount for Reject {
+        impl TurnOutputAccount for Reject {
             fn session_id(&self) -> SessionId {
                 unreachable!()
             }
@@ -749,14 +745,14 @@ mod tests {
             fn spent(&self) -> u64 {
                 0
             }
-            fn record_legacy(&self, _: WorkflowOutputEventId, _: u64) -> Result<(), BudgetError> {
+            fn record_legacy(&self, _: TurnOutputEventId, _: u64) -> Result<(), BudgetError> {
                 Err(BudgetError::Internal("storage rejected output".into()))
             }
         }
         let failed = Arc::new(AtomicBool::new(false));
         let observation = MainOutputObservation {
             turn: OutputTurn {
-                scope: WorkflowOutputScope::new(Arc::new(Reject)),
+                scope: TurnOutputScope::new(Arc::new(Reject)),
                 failed: failed.clone(),
             },
             event: MessageId::new(),
@@ -801,7 +797,7 @@ mod tests {
             Some("end_turn"),
         );
         response.usage = usage(40, 60);
-        let orch = orch(vec![response]).with_workflow_output_scopes(scopes.clone());
+        let orch = orch(vec![response]).with_turn_output_scopes(scopes.clone());
         orch.run_turn("hello").await.unwrap();
         let session = orch.session.lock().await.session_id;
         assert_eq!(scopes.capture(session).unwrap().spent(), 100);
@@ -848,7 +844,7 @@ mod tests {
                 Arc::new(StaticMemoryProvider::empty()),
                 std::env::temp_dir(),
             )
-            .with_workflow_output_scopes(scopes.clone()),
+            .with_turn_output_scopes(scopes.clone()),
         );
         orch.run_turn_streaming("hello").await.unwrap();
         let session = orch.session.lock().await.session_id;
@@ -860,7 +856,7 @@ mod tests {
     async fn main_output_metadata_only_completion_cannot_erase_retained_output() {
         for explicit_zero in [false, true] {
             let scopes = Arc::new(Scopes::default());
-            let orch = orch(vec![]).with_workflow_output_scopes(scopes.clone());
+            let orch = orch(vec![]).with_turn_output_scopes(scopes.clone());
             orch.begin_output_turn(MessageId::new()).await.unwrap();
             let scope = scopes
                 .capture(orch.session.lock().await.session_id)
@@ -889,7 +885,7 @@ mod tests {
     #[tokio::test]
     async fn main_output_captured_a_survives_b_and_duplicate_finish() {
         let scopes = Arc::new(Scopes::default());
-        let orch = orch(vec![]).with_workflow_output_scopes(scopes.clone());
+        let orch = orch(vec![]).with_turn_output_scopes(scopes.clone());
         orch.begin_output_turn(MessageId::new()).await.unwrap();
         let a = scopes
             .capture(orch.session.lock().await.session_id)
@@ -911,7 +907,7 @@ mod tests {
     #[tokio::test]
     async fn forked_main_observations_count_separate_mod_requests() {
         let scopes = Arc::new(Scopes::default());
-        let orch = orch(vec![]).with_workflow_output_scopes(scopes.clone());
+        let orch = orch(vec![]).with_turn_output_scopes(scopes.clone());
         orch.begin_output_turn(MessageId::new()).await.unwrap();
         let template = orch.capture_main_output().await.unwrap().unwrap();
         let mut first = template.fork();
@@ -931,7 +927,7 @@ mod tests {
 
     #[tokio::test]
     async fn main_output_missing_capture_and_maximum_canonical_counts() {
-        let orch = orch(vec![]).with_workflow_output_scopes(Arc::new(Scopes::default()));
+        let orch = orch(vec![]).with_turn_output_scopes(Arc::new(Scopes::default()));
         assert!(orch.capture_main_output().await.is_err());
         orch.begin_output_turn(MessageId::new()).await.unwrap();
         let mut observation = orch.capture_main_output().await.unwrap().unwrap();
@@ -945,7 +941,7 @@ mod tests {
     #[tokio::test]
     async fn partial_reclassification_uses_latest_canonical_snapshot() {
         let scopes = Arc::new(Scopes::default());
-        let orch = orch(vec![]).with_workflow_output_scopes(scopes.clone());
+        let orch = orch(vec![]).with_turn_output_scopes(scopes.clone());
         orch.begin_output_turn(MessageId::new()).await.unwrap();
         let scope = scopes
             .capture(orch.session.lock().await.session_id)
@@ -963,7 +959,7 @@ mod tests {
     #[tokio::test]
     async fn main_output_stream_partial_drop_retains_only_known_usage() {
         let scopes = Arc::new(Scopes::default());
-        let orch = orch(vec![]).with_workflow_output_scopes(scopes.clone());
+        let orch = orch(vec![]).with_turn_output_scopes(scopes.clone());
         orch.begin_output_turn(MessageId::new()).await.unwrap();
         let scope = scopes
             .capture(orch.session.lock().await.session_id)
@@ -989,7 +985,7 @@ mod tests {
     #[tokio::test]
     async fn main_output_stream_completed_retains_final_cumulative_buckets() {
         let scopes = Arc::new(Scopes::default());
-        let orch = orch(vec![]).with_workflow_output_scopes(scopes.clone());
+        let orch = orch(vec![]).with_turn_output_scopes(scopes.clone());
         orch.begin_output_turn(MessageId::new()).await.unwrap();
         let scope = scopes
             .capture(orch.session.lock().await.session_id)

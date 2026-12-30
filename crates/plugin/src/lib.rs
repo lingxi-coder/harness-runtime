@@ -3,7 +3,7 @@
 //!
 //! Plugins are the most cross-cutting subsystem in the engine: every
 //! component slot they declare (commands / agents / skills / hooks /
-//! output styles / MCP servers / LSP servers / workflows) eventually lands in a
+//! output styles / MCP servers / LSP servers) eventually lands in a
 //! dedicated registry built by Plans 03 / 04 / 09 / 12. This crate owns
 //! the lifecycle and the materialiser; Plan 16 wires the actual fetches.
 //!

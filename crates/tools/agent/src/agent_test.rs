@@ -5118,7 +5118,7 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
     /// [round-4 review, finding 15] `dispatch_async` — the invoker EVERY
     /// background `Agent(...)` spawn actually dispatches through — must mark
     /// its `RegistryToolInvoker` `background_owned`, the same as the
-    /// composition root already does for `local_workflow_invoker` /
+    /// composition root already does for
     /// `fusion_invoker`. Without it, a permission ask this background child
     /// raises is indistinguishable (on the wire, via
     /// `PermissionCheckContext::background_owned`) from one raised by the
@@ -6964,7 +6964,6 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
                 include_examples: true,
                 model: Some("claude-sonnet-4-6".into()),
                 model_profile: None,
-                workflow_authoring_available: false,
                 bash_precommit_skills: Default::default(),
                 bash_precommit_session_generation: 0,
                 ..Default::default()

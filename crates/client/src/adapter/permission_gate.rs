@@ -46,16 +46,15 @@ use std::time::Duration;
 
 use crate::protocol::events::ClientEvent;
 use crate::protocol::permission::{
-    AutoModePromptDto, PermissionKindDto, PermissionOwnerDto,
-    PermissionRequest as PermissionRequestDto, PermissionResolutionDto, PermissionResponseDto,
-    WorkerInfoDto,
+    PermissionKindDto, PermissionOwnerDto, PermissionRequest as PermissionRequestDto,
+    PermissionResolutionDto, PermissionResponseDto, WorkerInfoDto,
 };
 use async_trait::async_trait;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use permission::allow_suggestion::{permission_persistence_rule_set, PermissionPersistenceRuleSet};
 use permission::filesystem::{file_tool_kind, FileToolKind};
 use permission::gate::{
-    AutoModePrompt, PermissionCheckContext, PermissionDecision, PermissionGate, PermissionOutcome,
+    PermissionCheckContext, PermissionDecision, PermissionGate, PermissionOutcome,
     PermissionResponse, PromptWorker,
 };
 use permission::{
@@ -108,7 +107,6 @@ struct ParkedRequest {
     /// Plan confirmations reject combined replies. Other suppressed requests
     /// may downgrade an older client's AllowAlways to a one-time approval.
     suppress_always_allow_rule: bool,
-    auto_mode_prompt: Option<AutoModePrompt>,
     suggested_rule_set: Option<PermissionPersistenceRuleSet>,
 }
 
@@ -370,7 +368,6 @@ impl AdapterPermissionGate {
             input,
             tool_name,
             suppress_always_allow_rule,
-            auto_mode_prompt,
             suggested_rule_set,
             ..
         }) = parked
@@ -380,7 +377,7 @@ impl AdapterPermissionGate {
 
         let mapped = match response {
             PermissionResponseDto::AllowOnce => PermissionResponse::AllowOnce,
-            // Neither direction of the workflow switch accepts a combined action.
+            // Neither direction of the Plan switch accepts a combined action.
             PermissionResponseDto::AllowAlways | PermissionResponseDto::AllowAuto
                 if is_plan_transition(&tool_name) =>
             {
@@ -393,14 +390,7 @@ impl AdapterPermissionGate {
                 PermissionResponse::AllowOnce
             }
             PermissionResponseDto::AllowAlways => PermissionResponse::AllowAlways,
-            PermissionResponseDto::AllowAuto
-                if auto_mode_prompt.is_some() && !suppress_always_allow_rule =>
-            {
-                PermissionResponse::AllowAuto
-            }
-            // A stale or malicious client cannot switch mode unless the engine
-            // marked this request eligible. Keep its explicit approval as a
-            // one-shot grant, with no persistence or mode transition.
+            // Unsolicited Auto replies cannot switch mode or persist a rule.
             PermissionResponseDto::AllowAuto => PermissionResponse::AllowOnce,
             // `#[non_exhaustive]` — any future/`Deny` response fails closed.
             _ => PermissionResponse::Deny,
@@ -559,7 +549,6 @@ impl AdapterPermissionGate {
         let worker = ctx.worker.clone();
         let background_owned = ctx.background_owned;
         let plan_transition = is_plan_transition(name);
-        let auto_mode_prompt = ctx.auto_mode_prompt.filter(|_| !plan_transition);
         let suggested_rule_set = ctx
             .permission_suggestions
             .as_ref()
@@ -657,7 +646,6 @@ impl AdapterPermissionGate {
                     tool_name: name.to_string(),
                     owner: owner.clone(),
                     suppress_always_allow_rule,
-                    auto_mode_prompt,
                     suggested_rule_set,
                 },
             );
@@ -686,9 +674,6 @@ impl AdapterPermissionGate {
             }),
             owner: owner.map(|owner| owner.wire),
             suppress_always_allow_rule,
-            auto_mode_prompt: auto_mode_prompt.map(|prompt| match prompt {
-                AutoModePrompt::WorkflowBash => AutoModePromptDto::WorkflowBash,
-            }),
         };
         self.sink.emit_request(request).await;
 
@@ -739,16 +724,12 @@ impl AdapterPermissionGate {
         // Step 5: map the resolved response → decision (the AllowAlways rule was
         // already persisted in `resolve`, unless this request suppressed it).
         match response {
-            PermissionResponse::AllowOnce | PermissionResponse::AllowAlways => {
-                PermissionOutcome::Allow {
-                    updated_input: None,
-                    permission_updates,
-                    decision_classification: None,
-                }
-            }
-            // Eligibility was validated against the parked request in resolve().
-            PermissionResponse::AllowAuto => PermissionOutcome::AllowAuto {
+            PermissionResponse::AllowOnce
+            | PermissionResponse::AllowAlways
+            | PermissionResponse::AllowAuto => PermissionOutcome::Allow {
                 updated_input: None,
+                permission_updates,
+                decision_classification: None,
             },
             PermissionResponse::Deny => PermissionOutcome::Deny {
                 reason: "user denied via permission dialog".into(),
@@ -982,13 +963,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn eligible_auto_response_is_rich_outcome_without_session_rule() {
+    async fn unsolicited_auto_response_only_allows_once() {
         let sink = MockRequestSink::arc();
         let gate = Arc::new(AdapterPermissionGate::new(sink.clone()));
-        let ctx = PermissionCheckContext {
-            auto_mode_prompt: Some(AutoModePrompt::WorkflowBash),
-            ..PermissionCheckContext::default()
-        };
+        let ctx = PermissionCheckContext::default();
         let g = gate.clone();
         let task = tokio::spawn(async move {
             g.check_with_context(
@@ -1001,19 +979,13 @@ mod tests {
 
         wait_for_pending(&gate, 1).await;
         let request = sink.last().await;
-        assert_eq!(
-            request.auto_mode_prompt,
-            Some(AutoModePromptDto::WorkflowBash)
-        );
         assert!(
             gate.resolve(request.request_id, PermissionResponseDto::AllowAuto, "Bash")
                 .await
         );
         assert!(matches!(
             task.await.unwrap(),
-            PermissionOutcome::AllowAuto {
-                updated_input: None
-            }
+            PermissionOutcome::Allow { permission_updates, .. } if permission_updates.is_empty()
         ));
         assert!(gate.session_allow_rules().lock().await.is_empty());
     }
@@ -1038,10 +1010,7 @@ mod tests {
                 g.check_with_context(
                     "EnterPlanMode",
                     &source_fixture(&json!({})),
-                    &PermissionCheckContext {
-                        auto_mode_prompt: Some(AutoModePrompt::WorkflowBash),
-                        ..Default::default()
-                    },
+                    &PermissionCheckContext::default(),
                 )
                 .await
             });
@@ -1052,7 +1021,6 @@ mod tests {
                 PermissionKindDto::ToolUseConfirm { tool_name, .. } if tool_name == "EnterPlanMode"
             ));
             assert!(request.suppress_always_allow_rule);
-            assert_eq!(request.auto_mode_prompt, None);
             assert!(gate.resolve(request.request_id, reply, "").await);
             let outcome = task.await.unwrap();
             if reply == PermissionResponseDto::AllowOnce {
@@ -1093,14 +1061,8 @@ mod tests {
         {
             let g = gate.clone();
             let task = tokio::spawn(async move {
-                g.check_exit_plan_mode(
-                    &format!("Plan {index}"),
-                    &PermissionCheckContext {
-                        auto_mode_prompt: Some(AutoModePrompt::WorkflowBash),
-                        ..Default::default()
-                    },
-                )
-                .await
+                g.check_exit_plan_mode(&format!("Plan {index}"), &PermissionCheckContext::default())
+                    .await
             });
             wait_for_pending(&gate, 1).await;
             let request = sink.last().await;
@@ -1111,7 +1073,6 @@ mod tests {
                 }
             );
             assert!(request.suppress_always_allow_rule);
-            assert_eq!(request.auto_mode_prompt, None);
             // Both main and side chat route by id. A wrong tool-name hint
             // must not change the decision or grant persistence.
             assert!(gate.resolve(request.request_id, reply, "Bash").await);
@@ -1650,7 +1611,7 @@ mod tests {
                 "Write",
                 &json!({"file_path": "/tmp/foreground"}),
                 Some(PromptWorker {
-                    name: "main_workflow".into(),
+                    name: "main_agent".into(),
                     team: None,
                     is_async: true,
                 }),
@@ -1667,7 +1628,7 @@ mod tests {
         let wire = request.owner.unwrap();
         assert_eq!(wire.session_id.as_deref(), Some("mounted-session"));
         assert_eq!(wire.turn_id, Some(11));
-        assert_eq!(wire.worker_name.as_deref(), Some("main_workflow"));
+        assert_eq!(wire.worker_name.as_deref(), Some("main_agent"));
         assert_eq!(gate.cancel_owner(owner).await, vec![request.request_id]);
         assert!(matches!(
             worker.await.unwrap(),
@@ -1853,7 +1814,6 @@ mod tests {
                 tool_name: "Bash".to_string(),
                 owner: None,
                 suppress_always_allow_rule: false,
-                auto_mode_prompt: None,
                 suggested_rule_set: None,
             },
         );
@@ -1893,7 +1853,6 @@ mod tests {
                 tool_name: "Bash".to_string(),
                 owner: None,
                 suppress_always_allow_rule: false,
-                auto_mode_prompt: None,
                 suggested_rule_set: None,
             },
         );

@@ -17,7 +17,7 @@ fn product_branded_golden() -> String {
         })
         .collect();
     assert_eq!(rows.len(), 76);
-    for name in ["/login", "/logout", "/agents"] {
+    for name in ["/login", "/logout", "/agents", "/workflows"] {
         assert!(rows.remove(name).is_some());
     }
     let mut measured = 0;
@@ -44,8 +44,8 @@ fn product_branded_golden() -> String {
         rows.insert(name, label);
         measured += 1;
     }
-    assert_eq!(measured, 55);
-    assert_eq!(rows.len(), 74);
+    assert_eq!(measured, 54);
+    assert_eq!(rows.len(), 73);
     let mut expected = String::from("Commands:\n");
     for (name, description) in rows {
         expected.push_str(&format!("  {name:<20}  {description}\n"));
@@ -80,7 +80,7 @@ fn product_projection_preserves_host_commands_and_omits_hidden_rows() {
     };
     let screen = render_help_screen();
     assert!(screen.starts_with("Commands:\n"));
-    assert_eq!(screen.matches('\n').count(), 75);
+    assert_eq!(screen.matches('\n').count(), 74);
     for name in ["team-onboarding", "auto-mode-setup", "voice", "desktop"] {
         assert!(screen.contains(&format!("  /{name} ")));
     }

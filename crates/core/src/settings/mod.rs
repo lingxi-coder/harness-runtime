@@ -1291,14 +1291,14 @@ mod load_tests {
         std::fs::create_dir_all(&project_dir).unwrap();
         std::fs::create_dir_all(&custom_home).unwrap();
         let user_path = custom_home.join("settings.json");
-        std::fs::write(&user_path, r#"{"workflowSizeGuideline":"large"}"#).unwrap();
+        std::fs::write(&user_path, r#"{"model":"large"}"#).unwrap();
 
         let eff = Settings::load_with_layers_from_user_path(
             LoadInputs {
                 env: &BTreeMap::new(),
                 project_dir: &project_dir,
                 defaults: SettingsJson {
-                    workflow_size_guideline: Some("medium".to_string()),
+                    model: Some("medium".to_string()),
                     ..Default::default()
                 },
             },
@@ -1312,12 +1312,9 @@ mod load_tests {
         )
         .unwrap();
 
+        assert_eq!(eff.settings.model.as_deref(), Some("large"));
         assert_eq!(
-            eff.settings.workflow_size_guideline.as_deref(),
-            Some("large")
-        );
-        assert_eq!(
-            eff.effective_for("workflowSizeGuideline")
+            eff.effective_for("model")
                 .and_then(|source| source.contributors.last()),
             Some(&tracer::Source::User)
         );
@@ -1339,24 +1336,23 @@ mod load_tests {
 
         std::fs::write(
             user_dir.join("settings.json"),
-            r#"{"model":"user-model","workflowSizeGuideline":"small","providers":{"userOnly":{"type":"openai"}}}"#,
+            r#"{"model":"user-model","providers":{"userOnly":{"type":"openai"}}}"#,
         )
         .unwrap();
         std::fs::write(
             project_subdir.join("settings.json"),
-            r#"{"model":"project-model","workflowSizeGuideline":"large","providers":{"projectOnly":{"baseUrl":"https://project.example"},"shared":{"baseUrl":"https://project.example"}}}"#,
+            r#"{"model":"project-model","providers":{"projectOnly":{"baseUrl":"https://project.example"},"shared":{"baseUrl":"https://project.example"}}}"#,
         )
         .unwrap();
         std::fs::write(
             project_subdir.join("settings.local.json"),
-            r#"{"model":"local-model","workflowSizeGuideline":"small","providers":{"localOnly":{"apiKeyEnv":"LOCAL_KEY"},"shared":{"apiKeyEnv":"LOCAL_KEY"}}}"#,
+            r#"{"model":"local-model","providers":{"localOnly":{"apiKeyEnv":"LOCAL_KEY"},"shared":{"apiKeyEnv":"LOCAL_KEY"}}}"#,
         )
         .unwrap();
         std::env::set_var("HOME", tmp.path().join("home_layers"));
 
         let cli_layer: SettingsJson = serde_json::from_value(json!({
             "model": "cli-model",
-            "workflowSizeGuideline": "large",
             "providers": {
                 "cliOnly": { "type": "openai" },
                 "shared": { "timeout": 30 }
@@ -1365,7 +1361,6 @@ mod load_tests {
         .unwrap();
         let managed_layer: SettingsJson = serde_json::from_value(json!({
             "model": "managed-model",
-            "workflowSizeGuideline": "medium",
             "providers": {
                 "managedOnly": { "region": "managed" },
                 "shared": { "region": "managed" }
@@ -1388,12 +1383,7 @@ mod load_tests {
         .unwrap();
         assert_eq!(eff.settings.model.as_deref(), Some("managed-model"));
         assert_eq!(
-            eff.settings.workflow_size_guideline.as_deref(),
-            Some("medium"),
-            "managed > flag > local > project > user"
-        );
-        assert_eq!(
-            eff.effective_for("workflowSizeGuideline")
+            eff.effective_for("model")
                 .and_then(|source| source.contributors.last()),
             Some(&tracer::Source::Managed)
         );

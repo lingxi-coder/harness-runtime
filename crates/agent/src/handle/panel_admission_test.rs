@@ -125,7 +125,7 @@ async fn panel_admission_whole_group_runs_two_children_at_zero_unreserved_capaci
     }));
     let mut permits = reserve(&spawner, 2).await.into_permits();
     assert_eq!(pool.slot_count().await, 0, "reservation is not allocation");
-    let first = spawner.spawn_workflow_with_observer_admitted(
+    let first = spawner.spawn_with_watchdog_admitted(
         request(),
         inherit(),
         None,
@@ -133,7 +133,7 @@ async fn panel_admission_whole_group_runs_two_children_at_zero_unreserved_capaci
         Default::default(),
         permits.pop().unwrap(),
     );
-    let second = spawner.spawn_workflow_with_observer_admitted(
+    let second = spawner.spawn_with_watchdog_admitted(
         request(),
         inherit(),
         None,
@@ -160,19 +160,12 @@ async fn panel_admission_wrong_pool_and_unpolled_future_return_original_permit()
     let other = PoolSubagentSpawner::new(pool(1));
     let permit = reserve(&source, 1).await.into_permits().pop().unwrap();
     assert!(other
-        .spawn_workflow_with_observer_admitted(
-            request(),
-            inherit(),
-            None,
-            None,
-            Default::default(),
-            permit
-        )
+        .spawn_with_watchdog_admitted(request(), inherit(), None, None, Default::default(), permit)
         .await
         .is_err());
     drop(reserve(&other, 1).await);
     let permit = reserve(&source, 1).await.into_permits().pop().unwrap();
-    let unpolled = source.spawn_workflow_with_observer_admitted(
+    let unpolled = source.spawn_with_watchdog_admitted(
         request(),
         inherit(),
         None,
@@ -197,18 +190,11 @@ async fn panel_admission_context_rejection_and_running_cancellation_return_capac
         .with_default_model_selection_provider(Arc::new(|| Ok(None)));
     let permit = reserve(&unavailable, 1).await.into_permits().pop().unwrap();
     assert!(unavailable
-        .spawn_workflow_with_observer_admitted(
-            request(),
-            inherit(),
-            None,
-            None,
-            Default::default(),
-            permit
-        )
+        .spawn_with_watchdog_admitted(request(), inherit(), None, None, Default::default(), permit)
         .await
         .is_err());
     let permit = reserve(&spawner, 1).await.into_permits().pop().unwrap();
-    let mut running = Box::pin(spawner.spawn_workflow_with_observer_admitted(
+    let mut running = Box::pin(spawner.spawn_with_watchdog_admitted(
         request(),
         inherit(),
         None,

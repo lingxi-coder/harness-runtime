@@ -167,9 +167,9 @@ impl EffortLevel {
 /// are always present in that order; the per-task-type extras are appended
 /// after `description` (claude switches on `n.type`):
 /// `local_bash` → `command`; `local_agent` → `agent_type`;
-/// `monitor_mcp` / `mcp_task` → `server`, `tool`; `local_workflow` → `name`.
+/// `monitor_mcp` / `mcp_task` → `server`, `tool`.
 /// Each task type sets a disjoint subset, so declaration order
-/// (`command < agent_type < server < tool < name`) reproduces every
+/// (`command < agent_type < server < tool`) reproduces every
 /// claude case byte-exactly. The wire `type` value is claude's
 /// kind-label map `O1o` (e.g. `local_bash` → `"shell"`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,9 +201,6 @@ pub struct HookBackgroundTask {
     /// `monitor_mcp` / `mcp_task`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tool: Option<String>,
-    /// `local_workflow` only.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub name: Option<String>,
 }
 
 /// One entry in a `Stop` / `SubagentStop` payload `session_crons` array

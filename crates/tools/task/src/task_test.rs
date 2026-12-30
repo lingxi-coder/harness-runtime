@@ -456,7 +456,6 @@ mod tests {
         assert!(validate_task_id("d000abcde").is_ok());
         assert!(validate_task_id("r12345678").is_ok());
         assert!(validate_task_id("t12345678").is_ok());
-        assert!(validate_task_id("w12345678").is_ok());
         assert!(validate_task_id("m12345678").is_ok());
         assert!(validate_task_id("f12345678").is_ok());
     }
@@ -473,8 +472,8 @@ mod tests {
     #[test]
     fn task_id_regex_matches_fresh_generated() {
         use regex::Regex;
-        let re = Regex::new(r"^[bartwmdksfe][0-9a-z]{8}$").unwrap();
-        for c in ['b', 'a', 'r', 't', 'w', 'm', 'd', 'k', 'f'] {
+        let re = Regex::new(r"^[bartmdksfe][0-9a-z]{8}$").unwrap();
+        for c in ['b', 'a', 'r', 't', 'm', 'd', 'k', 'f'] {
             let id = fresh_task_id(c);
             assert!(re.is_match(&id), "generated id {id} fails regex");
             assert!(validate_task_id(&id).is_ok());
@@ -490,7 +489,6 @@ mod tests {
                 "local_agent",
                 "remote_agent",
                 "in_process_teammate",
-                "local_workflow",
                 "monitor_mcp",
                 "monitor_ws",
                 "mcp_task",

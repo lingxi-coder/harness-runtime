@@ -218,8 +218,8 @@ pub mod tool_hooks;
 pub mod tool_invoker;
 pub mod tool_use_lifecycle;
 pub mod traffic_mode;
+pub mod turn_output;
 pub mod uds_inbox;
-pub mod workflow_output;
 pub use session_retention::{
     SessionRetentionError, SessionRetentionGate, SessionRetentionPin, SessionRetirement,
 };
@@ -363,7 +363,7 @@ pub use orchestrator::{
 };
 pub use panel_pool::{PanelPoolLease, PanelPoolPermit};
 pub use permission_gate::{
-    AutoModePrompt, ClassifierOnlyOnBlock, ClassifierOnlyOutcome, ClassifierOnlyPolicy,
+    ClassifierOnlyOnBlock, ClassifierOnlyOutcome, ClassifierOnlyPolicy,
     ClassifierOnlyReviewRequest, NativeMcpDenyContext, NativeMcpDenyRule, PermissionDecision,
     PermissionDenial, PermissionGate, PermissionRequestSource,
 };
@@ -389,9 +389,9 @@ pub use share::{ShareError, SharePayload, ShareResult, SharingService};
 pub use skill_loader::{SkillLoad, SkillLoader};
 pub use stt::SttTranscript;
 pub use subagent_spawn::{
-    StructuredOutputMode, SubagentInheritance, SubagentObservation, SubagentResult,
-    SubagentSpawnError, SubagentSpawnObserver, SubagentSpawnRequest, SubagentSpawner,
-    SubagentUsage, SubagentUsageRecorder, WorkflowQueryWatchdog,
+    StructuredOutputMode, SubagentInheritance, SubagentObservation, SubagentQueryWatchdog,
+    SubagentResult, SubagentSpawnError, SubagentSpawnObserver, SubagentSpawnRequest,
+    SubagentSpawner, SubagentUsage, SubagentUsageRecorder,
 };
 pub use swarm::{PaneId, PanePosition, SwarmBackend, SwarmError, SwarmHandle, SwarmLayout};
 pub use task_registry::{
@@ -407,10 +407,8 @@ pub use tool_invoker::{
 };
 pub use tool_use_lifecycle::{ToolUseLifecycleTracker, ToolUseRemoval, ToolUseRemovalReason};
 pub use tts::TtsAudio;
+pub use turn_output::{TurnOutputAccount, TurnOutputEventId, TurnOutputScope, TurnOutputScopes};
 pub use voice::VoiceRecording;
-pub use workflow_output::{
-    WorkflowOutputAccount, WorkflowOutputEventId, WorkflowOutputScope, WorkflowOutputScopes,
-};
 #[allow(unused_imports)]
 pub use worktree::*;
 pub use worktree::{WorktreeError, WorktreeHandle, WorktreeInfo, WorktreeManager};

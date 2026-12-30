@@ -1020,7 +1020,6 @@ impl ConversationOrchestrator {
                 powershell: base_has("PowerShell"),
                 worker_fanout: lingxi_core::host::subagent_spawn::max_subagent_spawn_depth() > 1,
                 skill: has("Skill"),
-                workflow: has("Workflow"),
                 peers: has("ListAgents"),
                 comms,
                 force_inherit_model: env_enabled(

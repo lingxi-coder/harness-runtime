@@ -5,7 +5,7 @@
 //! `tengu_events.json` fixture (that snapshot mirrors an OLDER claude event
 //! set; adding entries would break the byte-parity lock). They are also NOT
 //! `tengu_*` events — they are LingXi-native `lingxi_queue_*` observability
-//! events, mirroring how `tengu::workflow::NAMES` is kept apart.
+//! events.
 //!
 //! The string values are duplicated as `&str` literals in
 //! `msgqueue::telemetry_recorder` (the actual emit site, which keeps msgqueue

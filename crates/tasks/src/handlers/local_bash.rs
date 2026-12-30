@@ -271,16 +271,6 @@ pub trait TaskStatusSink: Send + Sync {
     ) {
     }
 
-    /// Record a workflow's result/failure/usage payload before its terminal
-    /// status is published. Registry-backed sinks override this; standalone
-    /// handlers remain payload-agnostic.
-    async fn set_workflow_outcome(
-        &self,
-        _task_id: &str,
-        _outcome: lingxi_core::host::task_registry::WorkflowTerminalOutcome,
-    ) {
-    }
-
     /// Record a Fusion run's sanitized final text before its terminal status.
     /// Registry-backed sinks override this; standalone sinks stay no-ops.
     async fn set_fusion_outcome(&self, _task_id: &str, _run_id: String, _final_text: String) {}
@@ -331,21 +321,6 @@ pub trait TaskStatusSink: Send + Sync {
         status: TaskStatus,
     ) {
         self.set_fusion_outcome(task_id, run_id, final_text).await;
-        self.set_status(task_id, status).await;
-    }
-
-    /// Atomically publish a workflow's terminal payload plus terminal status.
-    ///
-    /// Registry-backed sinks override this so a workflow outcome cannot be
-    /// observed in the "payload written, status still non-terminal" window.
-    /// Defaulted to the historical two-step sequence for standalone sinks.
-    async fn finish_workflow_terminal(
-        &self,
-        task_id: &str,
-        outcome: lingxi_core::host::task_registry::WorkflowTerminalOutcome,
-        status: TaskStatus,
-    ) {
-        self.set_workflow_outcome(task_id, outcome).await;
         self.set_status(task_id, status).await;
     }
 
@@ -1287,22 +1262,9 @@ mod tests {
 
         let result = handler
             .spawn(
-                TaskSpawnInput::LocalWorkflow {
-                    session_uuid: None,
-                    workflow_id: "wf".into(),
-                    script: String::new(),
-                    resume_from_run_id: None,
-                    args: None,
-                    run_id: None,
-                    invocation_mode: None,
-                    workflow_source: None,
-                    script_is_verbatim_builtin: None,
-                    transcript_subdir: None,
-                    launched_from_subagent: false,
-                    tool_use_id: None,
-                    creator_teammate_name: None,
-                    creator_team_name: None,
-                    creator_agent_id: None,
+                TaskSpawnInput::MonitorMcp {
+                    server_name: "test".into(),
+                    watch: vec![],
                 },
                 make_ctx(fs),
             )

@@ -201,7 +201,6 @@ fn product_prompt_token(suffix: &str) -> String {
 pub struct MobileDiskSkillLoader {
     registry: Arc<RwLock<CommandRegistry>>,
     session_mode: SessionMode,
-    command_snapshot_provider: Option<command_api::CommandSnapshotProvider>,
     session_id: Option<String>,
     prompt_cwd: Option<Arc<tool_api::SessionCwd>>,
     skill_usage_session: Option<command_api::skill_usage::SkillUsageSession>,
@@ -218,7 +217,6 @@ impl MobileDiskSkillLoader {
         Self {
             registry,
             session_mode,
-            command_snapshot_provider: None,
             session_id: None,
             prompt_cwd: None,
             skill_usage_session: None,
@@ -248,16 +246,6 @@ impl MobileDiskSkillLoader {
         self
     }
 
-    /// Refresh cwd-scoped command rows before this loader reads the registry.
-    #[must_use]
-    pub fn with_command_snapshot_provider(
-        mut self,
-        provider: command_api::CommandSnapshotProvider,
-    ) -> Self {
-        self.command_snapshot_provider = Some(provider);
-        self
-    }
-
     /// Share the session-scoped lifetime usage recorder with slash dispatch.
     #[must_use]
     pub fn with_skill_usage_session(
@@ -284,7 +272,6 @@ impl MobileDiskSkillLoader {
         Self {
             registry,
             session_mode,
-            command_snapshot_provider: None,
             session_id,
             prompt_cwd: Some(tool_api::SessionCwd::new(cwd.to_path_buf(), Vec::new())),
             skill_usage_session: None,
@@ -344,9 +331,6 @@ impl ToolSkillLoader for MobileDiskSkillLoader {
     // Supply canonical names for the Skill tool's unknown-name suggestions.
     // Read the live registry and apply the same visibility rules as load().
     async fn list_names(&self) -> Vec<Utf16JsonProjection> {
-        if let Some(provider) = &self.command_snapshot_provider {
-            provider().await;
-        }
         let registry = self.registry.read().await;
         registry
             .list_all()
@@ -359,9 +343,6 @@ impl ToolSkillLoader for MobileDiskSkillLoader {
     }
 
     async fn load(&self, name: &Utf16JsonProjection) -> Result<Option<SkillDescriptor>, ToolError> {
-        if let Some(provider) = &self.command_snapshot_provider {
-            provider().await;
-        }
         let reg = self.registry.read().await;
         Ok(reg.resolve(name).and_then(|cmd| {
             (reg.session_skill_allowed(cmd) && self.session_allows(cmd))
@@ -411,13 +392,6 @@ impl AgentSkillLoader for MobileDiskSkillLoader {
         child_available_tool_names: &[Utf16JsonProjection],
         cancellation: lingxi_core::host::CancellationToken,
     ) -> Result<Option<SkillLoad>, String> {
-        if let Some(provider) = &self.command_snapshot_provider {
-            tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => return Err("Agent skill preload cancelled".into()),
-                _ = provider() => {}
-            }
-        }
         let registry = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err("Agent skill preload cancelled".into()),
@@ -459,7 +433,6 @@ impl AgentSkillLoader for MobileDiskSkillLoader {
                             is_preload: true,
                             main_loop_model: model,
                             available_tool_names: Some(child_available_tool_names),
-                            workflow_authoring_base_allowed: false,
                         },
                     )
                     .map_err(|error| error.to_string())?

@@ -18,8 +18,6 @@ pub enum TaskType {
     RemoteAgent,
     /// Teammate agent sharing the runtime process.
     InProcessTeammate,
-    /// Local workflow (deterministic graph).
-    LocalWorkflow,
     /// MCP server monitor.
     MonitorMcp,
     /// WebSocket monitor wire type and internal command-monitor handler key.
@@ -46,7 +44,6 @@ impl TaskType {
             Self::LocalAgent => 'a',
             Self::RemoteAgent => 'r',
             Self::InProcessTeammate => 't',
-            Self::LocalWorkflow => 'w',
             Self::MonitorMcp => 'm',
             // 2.1.263: WebSocket monitors use s; command monitors mint b.
             Self::Monitor => 's',

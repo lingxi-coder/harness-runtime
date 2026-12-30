@@ -1072,7 +1072,6 @@ impl orchestrator::StopHookSnapshotProvider for RunningGoalBackgroundTask {
             agent_type: None,
             server: None,
             tool: None,
-            name: None,
         }]
     }
     async fn session_crons(&self) -> Vec<hooks::HookSessionCron> {

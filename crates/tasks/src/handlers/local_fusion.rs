@@ -32,8 +32,7 @@ const HANDLER_NAME: &str = "local_fusion";
 /// `cancel.cancelled()` branch — CANCELLED telemetry, `Cancelled` progress,
 /// `run_panels`' abort+join, explicit lease release) after firing `cancel`,
 /// before falling back to `runtime.cancel` (a hard `JoinHandle::abort()` that
-/// would skip all of that — F012). Mirrors `local_workflow`'s
-/// `cancel_workflow_worker`.
+/// would skip all of that — F012).
 const FUSION_KILL_COMPLETION_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How long host shutdown waits for handler-owned Fusion workers that already
@@ -87,7 +86,7 @@ async fn wait_for_worker_completion(mut completion: watch::Receiver<bool>) {
 /// `cancel()` the worker, then wait up to [`FUSION_KILL_COMPLETION_GRACE`] for
 /// its own completion signal before falling back to `runtime.cancel` (a hard
 /// abort that bypasses `FusionOrchestrator::run`'s cooperative cancel branch —
-/// F012). Mirrors `local_workflow::cancel_workflow_worker`.
+/// F012).
 async fn cancel_fusion_worker(rec: WorkerCancel) -> Result<(), TaskError> {
     rec.control.cancel().cancel();
     let completion = wait_for_worker_completion(rec.completion_rx.clone());
@@ -272,8 +271,7 @@ async fn finalize_fusion_outcome(
 /// `FusionUsage` and sums main's four billable buckets (`input +
 /// cache_write + cache_read + output`, matching `local_agent.rs`); this arm
 /// has only `FusionProgress::realized_output_tokens` — OUTPUT tokens alone,
-/// because that is the single figure the progress channel carries (it exists
-/// for the workflow budget bridge, which charges from it). So the value
+/// because that is the single figure the progress channel carries. The value
 /// below is a true LOWER BOUND on the run's total, not the total, and is
 /// reported that way rather than reporting nothing at all. Widening it would
 /// mean widening `fusion::progress::emit_with_realized_tokens` to carry a

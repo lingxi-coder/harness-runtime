@@ -310,15 +310,6 @@ impl client::adapter::ClientEventListener for BlockingSideChatEndListener {
             released.await;
         }
     }
-
-    async fn on_workflow_progress(
-        &self,
-        _origin_session_id: String,
-        _task_id: String,
-        _run_id: String,
-        _progress: client::protocol::listings::WorkflowProgressDto,
-    ) {
-    }
 }
 
 #[test]

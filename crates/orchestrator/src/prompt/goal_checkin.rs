@@ -27,7 +27,7 @@
 //!     !(t.type==="local_agent"&&t.agentType==="main-session")&&(xXo(t)||IXo(t)))}
 //!   ```
 //!   `xXo` = a non-terminal agent-ish task (`j2b = {local_agent, remote_agent,
-//!   in_process_teammate, local_workflow}`), `IXo` = a non-terminal `local_bash`,
+//!   in_process_teammate}`), `IXo` = a non-terminal `local_bash`,
 //!   `rR` = an observer agent.
 //! * turn-end call site @**292174788**:
 //!   ```js
@@ -188,24 +188,22 @@ pub const TASK_LINE_CHAR_CAP: usize = 120;
 ///
 /// These are the labels `crate::stop_hook_snapshot::build_background_tasks`
 /// emits (claude-code `O1o`), i.e. already mapped from the wire task types:
-/// `local_agent`→`subagent`, `local_workflow`→`workflow`, `local_bash`→`shell`,
+/// `local_agent`→`subagent`, `local_bash`→`shell`,
 /// `in_process_teammate`→`teammate`, `remote_agent`→`cloud session`.
 /// The snapshot's `monitor` label means `monitor_mcp` / `monitor_ws`, which
 /// 2.1.263 `n3t` / `r3t` excludes. A `local_bash` monitor is projected as
 /// `shell` and already participates. `MCP task` and `dream` are excluded too.
-pub const DEFERRING_TASK_LABELS: &[&str] =
-    &["subagent", "workflow", "shell", "teammate", "cloud session"];
+pub const DEFERRING_TASK_LABELS: &[&str] = &["subagent", "shell", "teammate", "cloud session"];
 
 /// The `A9t` half of [`DEFERRING_TASK_LABELS`] — the agent-ish task types, in
 /// this port's already-mapped label vocabulary. Upstream's predicate tests the
 /// wire type against `w = new Set(["local_agent","remote_agent",
-/// "in_process_teammate","local_workflow"])`; its complement within the
+/// "in_process_teammate"])`; its complement within the
 /// deferring set is the single `v9t` type `local_bash` (`"shell"` here).
 ///
 /// Used by `tengu_goal_evaluated`'s deferred branch, which reports the two
 /// counts separately rather than as a total and a remainder.
-pub const GOAL_EVAL_AGENT_TASK_LABELS: &[&str] =
-    &["subagent", "workflow", "teammate", "cloud session"];
+pub const GOAL_EVAL_AGENT_TASK_LABELS: &[&str] = &["subagent", "teammate", "cloud session"];
 
 /// `w5(e, t)` @281369905 — truncate to `t` UTF-16 code units and append the
 /// dropped-character count:

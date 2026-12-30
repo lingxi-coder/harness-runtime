@@ -293,8 +293,6 @@ pub(super) async fn init_command_projections(
             .native_catalog_user_agent
             .as_ref()
             .and_then(|ua| ua.entrypoint.as_deref()),
-        workflows: runtime.orchestrator.dynamic_workflows_enabled().await,
-        xhigh: None,
     };
     let registry = runtime.dispatcher.registry();
     let registry = registry.read().await;
@@ -316,7 +314,7 @@ pub(super) async fn init_command_projections(
     let skills = registry
         .headless_init_skills()
         .into_iter()
-        .filter(|command| session.visible(command, registry.uses_native_command_defaults()))
+        .filter(|command| session.visible(command))
         .filter(|command| !visibility.command_is_off(command))
         .filter(|command| {
             command
@@ -1426,7 +1424,7 @@ async fn run_stream_json_print_inner(
         last_error_published: false,
         last_result_failed: false,
     };
-    // Native holds closed-input results while delegated agents/workflows or
+    // Native holds closed-input results while delegated agents or
     // their completion notifications remain; suggestions share this boundary.
     // The one-shot print driver already ran the schema tool in this query.
     // Transfer its validated source without starting another model turn or
@@ -1829,11 +1827,9 @@ async fn run_stream_json_input_loop_inner(
                         match init_command_visibility() {
                             Ok(visibility) => {
                                 init_commands_dispatcher.refresh_command_snapshot().await;
-                                let session = initialize_commands::Session::for_control(
-                                    init_entrypoint.as_deref(),
-                                    ctrl_orch.as_ref(),
-                                )
-                                .await;
+                                let session = initialize_commands::Session {
+                                    entrypoint: init_entrypoint.as_deref(),
+                                };
                                 let registry = init_commands_registry.read().await;
                                 initialize_commands::collect(&registry, &visibility, session)
                             }

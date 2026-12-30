@@ -4131,7 +4131,6 @@ mod read_file_state_tests {
             "Skill",
             "StructuredOutput",
             "ListAgents",
-            "Workflow",
             "ReadNotifications",
             "subscribe_pr_activity",
             "unsubscribe_pr_activity",

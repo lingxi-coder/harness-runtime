@@ -92,7 +92,7 @@ pub const REPL_SESSION_ENDED: &str = "tengu_repl_session_ended";
 /// `turnId`, `turnCounter`, `queryChainId`, `queryDepth`.
 ///
 /// Kept OUT of the count-locked [`NAMES`] / `ALL_EVENT_NAMES` (a post-fixture
-/// addition), mirroring how `kairos`/`queue`/`workflow` event names sit apart
+/// addition), mirroring how `kairos`/`queue` event names sit apart
 /// from the frozen registry — so adding it does not perturb the 363-entry
 /// completeness lock.
 pub const POST_AUTOCOMPACT_TURN: &str = "tengu_post_autocompact_turn";
@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn post_autocompact_turn_name_locked_and_out_of_frozen_names() {
         assert_eq!(POST_AUTOCOMPACT_TURN, "tengu_post_autocompact_turn");
-        // Kept apart from the count-locked registry (like kairos/queue/workflow).
+        // Kept apart from the count-locked registry (like kairos/queue).
         assert!(!NAMES.contains(&POST_AUTOCOMPACT_TURN));
     }
 }

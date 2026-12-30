@@ -758,7 +758,6 @@ async fn populate_stop_hook_snapshot_stamps_both_arrays_when_wired() {
             agent_type: None,
             server: None,
             tool: None,
-            name: None,
         }],
         crons: vec![HookSessionCron {
             id: "c1".into(),
@@ -833,11 +832,6 @@ async fn task_notification_reminder_folds_in_then_drains_once() {
         killed_by: None,
         worktree_path: None,
         worktree_branch: None,
-        workflow_failures: Vec::new(),
-        workflow_agent_count: None,
-        workflow_total_tokens: None,
-        workflow_total_tool_calls: None,
-        workflow_duration_ms: None,
         ..Default::default()
     };
     let orch = orch_with(reg, None).with_task_notifications(Arc::new(OnceTaskNotifications(

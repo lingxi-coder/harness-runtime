@@ -91,8 +91,6 @@ desktop = [
     "dep:local-app",
     "dep:tool-skill",
     "dep:tool-agent",
-    "dep:tool-workflow",
-    "workflow",
     "dep:tool-mcp",
     "dep:tool-lsp",
     "dep:tool-worktree",
@@ -119,8 +117,6 @@ mobile = [
     "dep:telemetry",
     "dep:platform-posix-minimal",
     "dep:memory",
-    "dep:tool-workflow",
-    "workflow",
     "dep:provider-config",
     "dep:mcp-wire",
     "dep:rooted-fs",
@@ -181,11 +177,6 @@ android-computer-use = [
 fusion = [
     "engine",
     "dep:fusion",
-]
-
-workflow = [
-    "engine",
-    "dep:workflow",
 ]
 
 collaboration = [
@@ -282,13 +273,11 @@ visualization = { path = "../visualization", optional = true }
 private-page = { path = "../private-page", optional = true }
 local-app = { path = "../local-app", optional = true }
 tool-web = { path = "../tools/web", optional = true }
-tool-workflow = { path = "../tools/workflow", optional = true }
 tool-worktree = { path = "../tools/worktree", optional = true }
 tracing = { version = "0.1", optional = true }
 uniffi = { workspace = true, optional = true }
 url = { version = "2", optional = true }
 uuid = { version = "1.10", optional = true }
-workflow = { path = "../workflow", optional = true }
 
 [target."cfg(unix)".dependencies]
 nix = { version = "0.27", default-features = false, features = ["fs", "user"], optional = true }

@@ -13,10 +13,7 @@
 //! # Threat model
 //!
 //! A function hook is *plugin-supplied code that runs automatically*, without a
-//! prompt, on an event the user did not initiate. That is strictly more
-//! dangerous than the workflow engine's JS, which runs a script the user wrote
-//! and explicitly asked to run. ⛔ Do not reuse the workflow engine here on the
-//! grounds that "the port already runs JS".
+//! prompt, on an event the user did not initiate.
 //!
 //! # The model: deny by default, and nothing is granted
 //!

@@ -1334,7 +1334,7 @@ async fn persistent_stop_keeps_mcp_cleanup_owed_when_deallocation_fails() {
 }
 
 /// G007 / F012: dropping the `spawn` future mid-flight (Fusion panel
-/// timeout/cancel racing `spawn_workflow_with_observer`, or any other
+/// timeout/cancel racing `spawn_with_watchdog`, or any other
 /// future combinator that drops it) must not silently hard-abort the
 /// runner. `SpawnDeallocGuard`'s early-drop path must give the runner a
 /// grace window to reach its own cooperative terminal write (so the
@@ -4073,12 +4073,12 @@ async fn explicit_provider_qualified_spawn_does_not_require_live_selection() {
         .with_default_model("claude-opus-4-7")
         .with_default_model_selection_provider(Arc::new(|| Ok(None)));
     let request: SubagentSpawnRequest = serde_json::from_value(serde_json::json!({
-        "subagent_type": "workflow-subagent",
+        "subagent_type": "general-purpose",
         "prompt": "design the app",
         "model": "deepseek-flash",
         "model_profile": "deepseek"
     }))
-    .expect("provider-qualified workflow request");
+    .expect("provider-qualified subagent request");
 
     let context = spawner
         .build_subagent_context(&request, dummy_inherit(), false)
@@ -4110,12 +4110,12 @@ async fn provider_qualified_spawn_still_obeys_managed_model_restriction() {
             )))
         }));
     let request: SubagentSpawnRequest = serde_json::from_value(serde_json::json!({
-        "subagent_type": "workflow-subagent",
+        "subagent_type": "general-purpose",
         "prompt": "design the app",
         "model": "deepseek-flash",
         "model_profile": "deepseek"
     }))
-    .expect("provider-qualified workflow request");
+    .expect("provider-qualified subagent request");
 
     let context = spawner
         .build_subagent_context(&request, dummy_inherit(), false)
@@ -4680,9 +4680,7 @@ async fn agent_listing_surfaces_builtins_with_tools_description() {
     let spawner = test_spawner(pool);
     let entries = spawner.agent_listing().await;
     // Every LISTED built-in, sorted by type: general-purpose,
-    // statusline-setup, Explore, Plan, lingxi-code-guide. `workflow-subagent` is in the roster
-    // as the workflow runtime's resolution entry but is never advertised —
-    // the oracle's `cre()` has never held it (see `agent_listing_entries`).
+    // statusline-setup, Explore, Plan, lingxi-code-guide.
     assert_eq!(entries.len(), listed_builtin_count());
     let by: std::collections::HashMap<&str, &SubagentListingEntry> =
         entries.iter().map(|e| (e.agent_type.as_str(), e)).collect();
@@ -5001,36 +4999,8 @@ fn tools_description_maps_empty_explicit_to_none() {
     assert_eq!(crate::tools_description(&def), "None");
 }
 
-/// How many built-ins the model-facing listing actually carries. The
-/// ROSTER (`builtin_agent_definitions`) is one longer: it also holds
-/// `workflow-subagent`, which exists only so the workflow runtime can
-/// resolve its own private type. The oracle declares that definition in the
-/// workflow chunk and never in `cre()`, so it must not reach either
-/// catalog — see `agent_listing_entries`.
 fn listed_builtin_count() -> usize {
-    builtin_agent_definitions()
-        .iter()
-        .filter(|d| d.agent_type != WORKFLOW_SUBAGENT_TYPE)
-        .count()
-}
-
-/// The roster keeps `workflow-subagent` (the workflow path resolves against
-/// it); the listing must not. Asserted on the NAME, not on a count, so a
-/// later roster change cannot quietly re-advertise it.
-#[test]
-fn agent_listing_entries_never_advertises_the_workflow_subagent() {
-    let defs = builtin_agent_definitions();
-    assert!(
-        defs.iter().any(|d| d.agent_type == WORKFLOW_SUBAGENT_TYPE),
-        "premise: the roster is the workflow runtime's resolution registry",
-    );
-    let entries = crate::agent_listing_entries(&defs);
-    assert!(
-        !entries
-            .iter()
-            .any(|e| e.agent_type == WORKFLOW_SUBAGENT_TYPE),
-        "`workflow-subagent` is not a catalog agent and must never be advertised to the model",
-    );
+    builtin_agent_definitions().len()
 }
 
 #[test]
@@ -5603,21 +5573,8 @@ async fn session_retarget_resolver_failure_cannot_fall_back_to_boot_session() {
     }));
     let mut request = minimal_spawn_request("new main B");
     request.origin_session_id = Some(b);
-    assert!(
-        matches!(spawner.spawn(request.clone(), dummy_inherit()).await,
-            Err(SubagentSpawnError::Runtime(message)) if message == "directory denied")
-    );
-    let workflow_dir = std::path::PathBuf::from("/sessions")
-        .join(a.as_uuid().to_string())
-        .join("subagents/workflows/pinned");
-    let (ctx, _) = with_transcript_subdir_override(
-        Some(workflow_dir.clone()),
-        spawner.build_subagent_context(&request, dummy_inherit(), false),
-    )
-    .await
-    .unwrap();
-    assert_eq!(ctx.transcript_subdir, workflow_dir);
-    assert_eq!(ctx.hook_session_id, a);
+    assert!(matches!(spawner.spawn(request, dummy_inherit()).await,
+            Err(SubagentSpawnError::Runtime(message)) if message == "directory denied"));
 }
 
 #[tokio::test]
@@ -5641,8 +5598,7 @@ async fn session_retarget_pins_real_child_transcripts_and_allocation_ownership()
             text_response("a completed"),
             text_response("b completed"),
             text_response("old a nested completed"),
-            text_response("workflow completed"),
-            text_response("restored workflow completed"),
+            text_response("restored child completed"),
         ])),
         calls: AtomicUsize::new(0),
     }))
@@ -5690,37 +5646,13 @@ async fn session_retarget_pins_real_child_transcripts_and_allocation_ownership()
             .exists());
         spawned.push((agent_id, owner, path));
     }
-    let workflow_dir = session_dir(a).join("workflows/run-a");
-    std::fs::create_dir_all(&workflow_dir).unwrap();
-    let mut request = minimal_spawn_request("workflow stays in A");
-    request.origin_session_id = Some(b);
-    let agent_id = with_transcript_subdir_override(Some(workflow_dir.clone()), async {
-        let (ctx, _) = spawner
-            .build_subagent_context(&request, dummy_inherit(), false)
-            .await
-            .unwrap();
-        assert_eq!(ctx.hook_session_id, a);
-        assert_eq!(ctx.origin_session_id, Some(a));
-        assert_eq!(ctx.transcript_subdir, workflow_dir);
-        let SubagentResult::Completed { agent_id, .. } =
-            spawner.spawn(request, dummy_inherit()).await.unwrap()
-        else {
-            panic!("workflow must complete")
-        };
-        agent_id
-    })
-    .await;
-    let workflow_path = workflow_dir.join(format!("agent-{agent_id}.jsonl"));
-    assert!(std::fs::read_to_string(&workflow_path)
-        .unwrap()
-        .contains("workflow stays in A"));
-    spawned.push((agent_id, a, workflow_path.clone()));
-    // Restore outside the workflow task-local scope while B is active.
+    // Restore an existing child from A while B is active.
+    let (agent_id, _, transcript_path) = spawned[0].clone();
     let mut restore = minimal_spawn_request("");
     restore.origin_session_id = Some(b);
     restore.resumed_history = Some(vec![ConversationMessage::user(
         MessageId::new(),
-        "restore old workflow".into(),
+        "restore child in A".into(),
     )]);
     let (restored_id, mut events) = spawner
         .restore_persistent_with_observer(agent_id, restore, dummy_inherit(), observer.clone())
@@ -5733,14 +5665,14 @@ async fn session_retarget_pins_real_child_transcripts_and_allocation_ownership()
                 return;
             }
         }
-        panic!("restored workflow must complete");
+        panic!("restored child must complete");
     })
     .await
     .unwrap();
     spawner.stop(&agent_id).await.unwrap();
-    assert!(std::fs::read_to_string(&workflow_path)
+    assert!(std::fs::read_to_string(&transcript_path)
         .unwrap()
-        .contains("restored workflow completed"));
+        .contains("restored child completed"));
     for (agent_id, _, path) in &spawned {
         assert_eq!(
             StreamingSubagentSpawner::transcript_path(&spawner, *agent_id).as_ref(),
@@ -5778,47 +5710,6 @@ async fn session_retarget_pins_real_child_transcripts_and_allocation_ownership()
     })
     .await
     .expect("allocation ownership matches actual transcript ownership");
-}
-
-#[tokio::test]
-async fn workflow_transcript_override_stays_pinned_across_session_retarget() {
-    let pool = test_pool();
-    let active_dir = Arc::new(Mutex::new(std::path::PathBuf::from(
-        "/sessions/a/subagents",
-    )));
-    let provider_dir = active_dir.clone();
-    let spawner = test_spawner(pool)
-        .with_hook_context(
-            lingxi_core::types::SessionId::nil(),
-            std::path::PathBuf::new(),
-            Some(std::path::PathBuf::from("/sessions/fallback/subagents")),
-        )
-        .with_subagents_dir_provider(Arc::new(move || {
-            provider_dir.lock().ok().map(|dir| dir.clone())
-        }));
-
-    assert_eq!(
-        spawner.resolved_subagents_dir().as_deref(),
-        Some(std::path::Path::new("/sessions/a/subagents"))
-    );
-    *active_dir.lock().unwrap() = std::path::PathBuf::from("/sessions/b/subagents");
-    assert_eq!(
-        spawner.resolved_subagents_dir().as_deref(),
-        Some(std::path::Path::new("/sessions/b/subagents"))
-    );
-
-    let workflow_dir =
-        std::path::PathBuf::from("/sessions/a/subagents/workflows/wf_launch_session");
-    let pinned = with_transcript_subdir_override(Some(workflow_dir.clone()), async {
-        spawner.resolved_transcript_subdir()
-    })
-    .await;
-    assert_eq!(pinned, Some(workflow_dir));
-    assert_eq!(
-        spawner.resolved_transcript_subdir().as_deref(),
-        Some(std::path::Path::new("/sessions/b/subagents")),
-        "the workflow override must be task-scoped and leave ordinary agents on the active session"
-    );
 }
 
 /// Canceling a persistent launch while the pool is paused after the runner

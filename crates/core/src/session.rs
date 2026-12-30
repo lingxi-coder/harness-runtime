@@ -260,15 +260,6 @@ pub struct SessionState {
         skip_serializing_if = "crate::host::NativeRequestHistoryMetadata::is_empty"
     )]
     pub native_request_history: crate::host::NativeRequestHistoryMetadata,
-    /// Persisted Ultracode reminder state. The transcript replay path
-    /// reconstructs these fields from the meta reminder messages, so cold
-    /// resume and in-process resume continue the same sparse cadence.
-    #[serde(default)]
-    pub ultracode_active: bool,
-    /// Number of non-meta user turns since the last Ultracode enter/sparse
-    /// reminder.
-    #[serde(default)]
-    pub ultracode_non_meta_turns_since_reminder: u32,
     /// Plan-mode flag (M4-04). Flipped by `EnterPlanModeTool` /
     /// `ExitPlanModeTool`. Defaults to `false` on deserialize.
     #[serde(default)]
@@ -401,8 +392,6 @@ impl SessionState {
             active_goal: None,
             message_timing: MessageTimingState::default(),
             native_request_history: crate::host::NativeRequestHistoryMetadata::default(),
-            ultracode_active: false,
-            ultracode_non_meta_turns_since_reminder: 0,
             plan_mode: false,
             plan_mode_transition: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             plan_mode_generation: 0,

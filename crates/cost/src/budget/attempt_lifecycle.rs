@@ -143,7 +143,7 @@ impl BudgetEnforcer {
     pub async fn begin_model_attempt(
         &self,
         intent: AttemptIntent,
-        output: &lingxi_core::host::WorkflowOutputScope,
+        output: &lingxi_core::host::TurnOutputScope,
         max_reserved_nano_usd: u64,
         profile_permit: tokio::sync::OwnedSemaphorePermit,
     ) -> Result<CostBudgetAttempt, lingxi_core::host::BudgetError> {

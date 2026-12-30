@@ -217,7 +217,7 @@ fn event_goldens() -> Vec<(&'static str, ClientEvent)> {
         ("event/side_chat_list.json", ClientEvent::SideChatList {side_ids:vec!["side-1".into()]}),
         ("event/side_chat_snapshot.json", ClientEvent::SideChatSnapshot {side_id:"side-1".into(),events_json:vec![r#"{"type":"turn_started","turn_id":1}"#.into()]}),
         ("event/side_chat_event.json", ClientEvent::SideChatEvent {side_id:"side-1".into(),event_json:r#"{"type":"turn_started","turn_id":1}"#.into()}),
-        ("event/side_chat_permission.json", ClientEvent::SideChatPermission {side_id:"side-1".into(),request: PermissionRequest {request_id:7,kind:PermissionKindDto::ToolUseConfirm {tool_name:"Bash".into(),tool_input_json:r#"{"command":"pwd"}"#.into(),default_allow:false},worker:None,owner:None,suppress_always_allow_rule:false,auto_mode_prompt:None}}),
+        ("event/side_chat_permission.json", ClientEvent::SideChatPermission {side_id:"side-1".into(),request: PermissionRequest {request_id:7,kind:PermissionKindDto::ToolUseConfirm {tool_name:"Bash".into(),tool_input_json:r#"{"command":"pwd"}"#.into(),default_allow:false},worker:None,owner:None,suppress_always_allow_rule:false}}),
         ("event/side_chat_submitted.json", ClientEvent::SideChatSubmitted {side_id:"side-1".into(),request_id:"submit-1".into()}),
         ("event/side_chat_ended.json", ClientEvent::SideChatEnded {side_id:"side-1".into()}),
         ("event/side_chat_error.json", ClientEvent::SideChatError {request_id:None,side_id:Some("side-1".into()),message:"side chat is closing".into()}),
@@ -434,15 +434,6 @@ fn event_goldens() -> Vec<(&'static str, ClientEvent)> {
                         state: PlanTaskStateDto::Pending,
                     },
                 ],
-            },
-        ),
-        (
-            "event/workflow_resumed.json",
-            ClientEvent::WorkflowResumed {
-                previous_task_id: "w12345678".to_string(),
-                task: canonical_task_row(),
-                run_id: "wf_abcdef".to_string(),
-                origin_session_id: Some("session-1".to_string()),
             },
         ),
         (
@@ -1725,12 +1716,6 @@ fn command_goldens() -> Vec<(&'static str, ClientCommand)> {
             },
         ),
         (
-            "command/resume_workflow.json",
-            ClientCommand::ResumeWorkflow {
-                task_id: "w12345678".to_string(),
-            },
-        ),
-        (
             // Ordered pairs serialize as the established JSON answer object.
             "command/answer_ask_user_question.json",
             ClientCommand::AnswerAskUserQuestion {
@@ -2211,7 +2196,6 @@ fn permission_request_goldens() -> Vec<(&'static str, PermissionRequest)> {
                 worker: None,
                 owner: None,
                 suppress_always_allow_rule: false,
-                auto_mode_prompt: None,
             },
         ),
         (
@@ -2224,7 +2208,6 @@ fn permission_request_goldens() -> Vec<(&'static str, PermissionRequest)> {
                 worker: None,
                 owner: None,
                 suppress_always_allow_rule: false,
-                auto_mode_prompt: None,
             },
         ),
         (
@@ -2235,7 +2218,6 @@ fn permission_request_goldens() -> Vec<(&'static str, PermissionRequest)> {
                 worker: None,
                 owner: None,
                 suppress_always_allow_rule: false,
-                auto_mode_prompt: None,
             },
         ),
         (
@@ -2254,7 +2236,6 @@ fn permission_request_goldens() -> Vec<(&'static str, PermissionRequest)> {
                 }),
                 owner: None,
                 suppress_always_allow_rule: false,
-                auto_mode_prompt: None,
             },
         ),
     ]
@@ -2558,7 +2539,6 @@ fn canonical_task_row() -> TaskRowDto {
         task_type: "bash".to_string(),
         status: TaskStatusDto::Running,
         description: ClientTextDto::from_utf8("run the test suite"),
-        can_resume: false,
         started_at_ms: None,
         error: None,
         stage: None,

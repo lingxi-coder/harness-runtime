@@ -1990,20 +1990,11 @@ pub(crate) struct CompactionRuntime {
     /// an await.
     pub(crate) total_tokens_ledger:
         std::sync::Mutex<crate::prompt::total_tokens::TotalTokensLedger>,
-    /// Shared output-token pool backing a workflow script's `budget.spent()`.
-    /// Every successful main-loop API response adds its output tokens here (in
-    /// [`Self::record_response_input_tokens`]); a launched `LocalWorkflowHandler`
-    /// is handed this same `Arc` so its subagents add theirs too. `budget.spent()`
-    /// then reads the union — the main loop plus every workflow — matching
-    /// claude-code's shared per-turn pool (cumulative over the session; exact for
-    /// the dominant single-directive case).
+    /// Cumulative main-loop output for sessions without scoped token accounting.
     pub(crate) output_token_pool: Arc<std::sync::atomic::AtomicU64>,
     /// Turn-start output baseline (claude-code `xtr`, set by `UAc(e)` each turn):
     /// the cumulative [`Self::output_token_pool`] value captured at the START of
-    /// the current turn. A launched workflow's `budget.spent()` reads
-    /// `pool - baseline` = `getTurnSpent()` (output spent THIS turn), so prior
-    /// turns' output is excluded. Updated by each turn driver as its per-turn
-    /// token counter resets to 0.
+    /// the current turn.
     pub(crate) turn_start_output_baseline: Arc<std::sync::atomic::AtomicU64>,
     /// claude-code `D = Date.now()` — stamped at the top of the query generator
     /// (`Nfr`, `src_163219561.js` @163219699) and read by the analytics events
@@ -2528,7 +2519,6 @@ pub(crate) struct ModelRuntime {
     /// Live main-loop effort. Unlike `config.effort`, this can change through
     /// stream-json control requests and in-place resume.
     pub(crate) current_effort: std::sync::RwLock<Option<String>>,
-    pub(crate) ultracode_enabled: std::sync::atomic::AtomicBool,
     /// Provider-neutral live reasoning selection for subsequent requests.
     pub(crate) current_reasoning_selection:
         std::sync::RwLock<lingxi_core::host::ReasoningSelection>,
@@ -2589,7 +2579,7 @@ pub(crate) struct ModelRuntime {
     /// resolves. `None` on hosts without observer agents.
     pub(crate) observer_pairings:
         Option<Arc<lingxi_core::host::observer_pairing::ObserverPairings>>,
-    pub(crate) output_scopes: Option<Arc<dyn lingxi_core::host::WorkflowOutputScopes>>,
+    pub(crate) output_scopes: Option<Arc<dyn lingxi_core::host::TurnOutputScopes>>,
     pub(crate) output_turn: std::sync::Mutex<Option<super::output_accounting_impl::OutputTurn>>,
     /// Session-pinned response finalizer scope captured before provider work.
     /// It remains fixed across hot-session switches until the switch
@@ -2662,7 +2652,6 @@ impl ModelRuntime {
         current_effort: Option<String>,
         current_reasoning_selection: lingxi_core::host::ReasoningSelection,
         current_effort_explicit: bool,
-        ultracode: bool,
     ) -> Self {
         Self {
             prompt_cache_ledger: tokio::sync::Mutex::new(
@@ -2670,7 +2659,6 @@ impl ModelRuntime {
             ),
             prompt_cache_capture: llm_runtime::prompt_cache::RequestCapture::default(),
             current_effort: std::sync::RwLock::new(current_effort),
-            ultracode_enabled: std::sync::atomic::AtomicBool::new(ultracode),
             current_reasoning_selection: std::sync::RwLock::new(current_reasoning_selection),
             current_effort_explicit: std::sync::atomic::AtomicBool::new(current_effort_explicit),
             current_effort_from_resume: std::sync::atomic::AtomicBool::new(false),

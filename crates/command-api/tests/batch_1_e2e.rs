@@ -73,15 +73,15 @@ async fn help_dispatch() {
             assert!(text.starts_with("Commands:\n"));
             assert!(!text.contains("  /agents "));
             assert!(text.contains("  /auto-mode-setup "));
-            // Current product catalog: one header plus 74 visible command rows
-            // (81 builtins minus 8 hidden commands, plus bundled `/doctor`).
+            // Current product catalog: one header plus 73 visible command rows
+            // (80 builtins minus 8 hidden commands, plus bundled `/doctor`).
             // The Native team-onboarding row is visible; hidden/disabled rows stay out.
             assert!(
                 text.lines()
                     .any(|line| line.starts_with("  /team-onboarding ")),
                 "the source-visible Native team-onboarding command must appear"
             );
-            assert_eq!(text.matches('\n').count(), 75);
+            assert_eq!(text.matches('\n').count(), 74);
         }
         other => panic!("{other:?}"),
     }

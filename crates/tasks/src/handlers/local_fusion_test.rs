@@ -312,8 +312,7 @@ impl FusionExecutor for ProgressEmittingExecutor {
     }
 }
 
-/// Blocks in `run()` until the fusion inheritance's cancel token fires (the
-/// same pattern `local_workflow_test::BlockingFusionExecutor` uses), then
+/// Blocks in `run()` until the fusion inheritance's cancel token fires, then
 /// returns `Err(Cancelled)`. Signals `started` once it has actually entered
 /// `run()`, so a test can wait for the worker to be genuinely in-flight
 /// before calling `kill`.

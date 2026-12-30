@@ -83,7 +83,7 @@ pub fn merge(
         // Scalar Override (later source wins) — `disableAgentView` (M-03), same
         // as `enableArtifact`.
         disable_agent_view: next.disable_agent_view.or(prev.disable_agent_view),
-        // Scalar Override (later source wins) — Native bundled skill/workflow
+        // Scalar Override (later source wins) — Native bundled skill
         // catalog gate. The consumer supplies the false default when absent.
         disable_bundled_skills: next.disable_bundled_skills.or(prev.disable_bundled_skills),
         disable_all_hooks: next.disable_all_hooks.or(prev.disable_all_hooks),
@@ -148,9 +148,6 @@ pub fn merge(
             .agent_push_notif_enabled
             .or(prev.agent_push_notif_enabled),
         task_output_max_chars: next.task_output_max_chars.or(prev.task_output_max_chars),
-        workflow_keyword_trigger_enabled: next
-            .workflow_keyword_trigger_enabled
-            .or(prev.workflow_keyword_trigger_enabled),
         auto_memory_enabled: next.auto_memory_enabled.or(prev.auto_memory_enabled),
         auto_memory_directory: next.auto_memory_directory.or(prev.auto_memory_directory),
         auto_dream_enabled: next.auto_dream_enabled.or(prev.auto_dream_enabled),
@@ -185,10 +182,6 @@ pub fn merge(
             .include_code_review_suggestion
             .or(prev.include_code_review_suggestion),
         bash_edit_diff_enabled: next.bash_edit_diff_enabled.or(prev.bash_edit_diff_enabled),
-        enable_workflows: next.enable_workflows.or(prev.enable_workflows),
-        workflow_size_guideline: next
-            .workflow_size_guideline
-            .or(prev.workflow_size_guideline),
         model: next.model.or(prev.model),
         // Managed model-restriction keys (H-BIN-08). `availableModels` (array)
         // and `enforceAvailableModels` (scalar) are scalar-override — CC's
@@ -2203,8 +2196,6 @@ mod tests {
             language: Some(Utf16JsonProjection::parse(r#""English""#).unwrap()),
             proxy_auth_helper: Some(Utf16JsonProjection::parse(r#""/old/proxy-helper""#).unwrap()),
             telemetry_enabled: Some(false),
-            enable_workflows: Some(true),
-            workflow_size_guideline: Some("small".into()),
             ..Default::default()
         };
         let next = SettingsJson {
@@ -2213,8 +2204,6 @@ mod tests {
             language: Some(Utf16JsonProjection::parse(r#""Français""#).unwrap()),
             proxy_auth_helper: Some(Utf16JsonProjection::parse(r#""/new/proxy-helper""#).unwrap()),
             telemetry_enabled: None,
-            enable_workflows: Some(false),
-            workflow_size_guideline: Some("large".into()),
             ..Default::default()
         };
         let merged = merge(prev, next);
@@ -2246,16 +2235,6 @@ mod tests {
             merged.telemetry_enabled,
             Some(false),
             "next is None, so prev survives"
-        );
-        assert_eq!(
-            merged.enable_workflows,
-            Some(false),
-            "enableWorkflows is scalar-override"
-        );
-        assert_eq!(
-            merged.workflow_size_guideline.as_deref(),
-            Some("large"),
-            "workflowSizeGuideline is scalar-override"
         );
     }
 

@@ -155,7 +155,7 @@ pub enum AgentListLocalFactUpdate {
 pub struct TaskCreateInput {
     /// Wire string for the task type — one of TEN: the nine claude-code
     /// variants (`local_bash`, `local_agent`, `remote_agent`,
-    /// `in_process_teammate`, `local_workflow`, `monitor_mcp`, `monitor_ws`,
+    /// `in_process_teammate`, `monitor_mcp`, `monitor_ws`,
     /// `mcp_task`, `dream`) plus LingXi's own `local_fusion`. The oracle's
     /// tenth, `auto_mode_scan` (prefix `e`), tracks environment reconnaissance.
     pub task_type: String,
@@ -488,7 +488,7 @@ pub struct TaskRecord {
     /// A persistent teammate is waiting for the leader's plan decision.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_plan_approval: bool,
-    /// 9-char `[bartwmdksfe][0-9a-z]{8}` task id.
+    /// 9-char `[bartmdksfe][0-9a-z]{8}` task id.
     pub task_id: String,
     /// Task type wire string.
     pub task_type: String,
@@ -588,13 +588,6 @@ pub struct TaskRecord {
     /// Additive default `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
-    /// `local_workflow` only: the workflow name, surfaced as the
-    /// `background_tasks[].name` field (claude-code `Lic`'s
-    /// `r.name = n.workflowName`). The port carries a `workflow_id` rather than a
-    /// separate display name, so the id is used. `None` for every other task
-    /// type. Additive default `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
     /// `local_agent` only: the skill this agent IS, when a `context: fork`
     /// skill launched it (claude `forkedSkillName`). Keys the live-duplicate
     /// guard — a skill already running as a live fork does not fork again — and
@@ -616,8 +609,7 @@ pub struct TaskRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_backgrounded: Option<bool>,
     /// Terminal failure reason for a task whose `status` is `failed`, when the
-    /// producing handler reported one. `local_workflow` fills it from
-    /// [`WorkflowTerminalOutcome::error`] and `local_agent` from the agent's
+    /// producing handler reported one. `local_agent` fills it from the agent's
     /// recorded error; every other task type leaves it `None`. Appended field
     /// (default `None`) — the clients render it next to `description` so a
     /// failed background task is not a bare id.
@@ -669,7 +661,6 @@ impl Default for TaskRecord {
             killed_by: None,
             server: None,
             tool: None,
-            name: None,
             forked_skill_name: None,
             is_backgrounded: None,
             error: None,
@@ -677,58 +668,6 @@ impl Default for TaskRecord {
             agent_facts: None,
         }
     }
-}
-
-/// A `local_workflow` run projected for the interactive `/workflows` picker
-/// ("Browse running and completed workflows"). Richer than [`TaskRecord`]: it
-/// surfaces the `wf_…` run id, the launcher-minted current phase step, and the
-/// start/end wall-clock (epoch millis) so the picker can show elapsed time.
-/// These come from the concrete [`crate::host::task_registry::TaskRegistryHandle`]
-/// impl's access to the full task state; the trait's default `list_workflows`
-/// fills only what the reduced [`TaskRecord`] carries.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct WorkflowRecord {
-    /// 9-char task id (`w…`) — the handle key for `output`/`kill`.
-    pub task_id: String,
-    /// The effective `wf_…` run id, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_id: Option<String>,
-    /// Display name — the workflow's `meta.name` / `workflow_id`.
-    pub name: String,
-    /// Status wire string (`pending`/`running`/`paused`/`completed`/`failed`/`killed`).
-    pub status: String,
-    /// The workflow's launch description (script summary), when present.
-    #[serde(default)]
-    pub description: String,
-    /// Index of the currently-executing phase step (0-based).
-    #[serde(default)]
-    pub current_step: usize,
-    /// Wall-clock start (epoch millis), when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_at_ms: Option<u64>,
-    /// Wall-clock end (epoch millis) for a terminal run, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ended_at_ms: Option<u64>,
-    /// Stored script source for a saveable dynamic workflow run. Claude keeps
-    /// the resolved script on every live workflow task, regardless of whether
-    /// it was launched inline, by name, or by path.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub script: Option<String>,
-    /// Script path needed by an explicitly resumed paused workflow.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub script_path: Option<String>,
-    /// Serialized workflow args needed by an explicitly resumed paused workflow.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub args: Option<String>,
-    /// Distinct workflow agents known for this run. Terminal runs surface the
-    /// runtime's aggregate count; live runs may leave this `0` until the TUI
-    /// enriches from the spool/progress feed.
-    #[serde(default)]
-    pub agent_count: u64,
-    /// Aggregate workflow tokens when the runtime has them. Live runs may leave
-    /// this `0` until progress updates land.
-    #[serde(default)]
-    pub total_tokens: u64,
 }
 
 /// Everything a terminating `local_agent` run reports beyond its status — the
@@ -808,56 +747,6 @@ pub struct AgentRunUsage {
     pub tool_uses: u64,
     /// `totalDurationMs` → `<duration_ms>`.
     pub duration_ms: u64,
-}
-
-/// Everything a terminating `local_workflow` run reports beyond its status.
-/// Claude keeps the script result, non-fatal item failures, and aggregate usage
-/// as separate notification fields; keeping them together here makes the
-/// status-sink update atomic with the terminal transition.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct WorkflowTerminalOutcome {
-    /// The script's serialized return value, if it returned one.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "crate::types::utf16_json::raw_json_serde::serialize_option",
-        deserialize_with = "crate::types::utf16_json::raw_json_serde::deserialize_option"
-    )]
-    pub result: Option<Utf16JsonProjection>,
-    /// Non-fatal `parallel()` / `pipeline()` diagnostics.
-    #[serde(default)]
-    pub failures: Vec<String>,
-    /// Fatal script/engine error, if the workflow failed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    /// Number of real `agent()` calls, including cached calls.
-    #[serde(default)]
-    pub agent_count: u64,
-    /// Aggregate terminal subagent tokens.
-    #[serde(default)]
-    pub total_tokens: u64,
-    /// Aggregate terminal subagent tool calls.
-    #[serde(default)]
-    pub total_tool_calls: u64,
-    /// End-to-end workflow duration.
-    #[serde(default)]
-    pub duration_ms: u64,
-    /// Terminal workflow-agent counts used by Claude's enriched `<usage>`.
-    #[serde(default)]
-    pub agents_done: u64,
-    /// Terminal workflow agents that failed.
-    #[serde(default)]
-    pub agents_error: u64,
-    /// Terminal workflow agents that were skipped.
-    #[serde(default)]
-    pub agents_skipped: u64,
-    /// Successful workflow agents whose result was structurally empty.
-    #[serde(default)]
-    pub agents_empty_result: u64,
-    /// Whether the terminal counts above came from real workflow progress
-    /// instrumentation instead of a default zero-fill.
-    #[serde(default)]
-    pub progress_counts_available: bool,
 }
 
 /// A terminal task that has not yet been surfaced to the model, snapshotted at
@@ -966,47 +855,6 @@ pub struct TaskNotification {
     /// to continue)`. Additive default `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_turns_reached: Option<u64>,
-    /// `local_workflow`: non-fatal per-item diagnostics rendered in a separate
-    /// `<failures>` section, never appended to `<result>`.
-    #[serde(default)]
-    pub workflow_failures: Vec<String>,
-    /// `local_workflow`: aggregate workflow usage fields.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_agent_count: Option<u64>,
-    /// `local_workflow`: aggregate terminal subagent token count.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_total_tokens: Option<u64>,
-    /// `local_workflow`: aggregate terminal subagent tool-call count.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_total_tool_calls: Option<u64>,
-    /// `local_workflow`: end-to-end workflow duration in milliseconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_duration_ms: Option<u64>,
-    /// `local_workflow`: session-owned persisted script path and run identity,
-    /// used to render recovery/diagnostics instructions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_script_path: Option<String>,
-    /// `local_workflow`: stable run identifier used by resume instructions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_run_id: Option<String>,
-    /// `local_workflow`: serialized workflow arguments used by rerun instructions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_args: Option<String>,
-    /// `local_workflow`: directory containing per-agent transcript journals.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_transcript_dir: Option<String>,
-    /// Terminal workflow-agent counters included inside `<usage>`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_agents_done: Option<u64>,
-    /// `local_workflow`: number of failed terminal agent calls.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_agents_error: Option<u64>,
-    /// `local_workflow`: number of skipped terminal agent calls.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_agents_skipped: Option<u64>,
-    /// `local_workflow`: number of terminal agent calls with empty results.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_agents_empty_result: Option<u64>,
     /// `local_fusion`: provider profiles that received prompt data on this
     /// run (parent's profile plus any cross-provider panels) → the optional
     /// `<egress-profiles>` line. Never includes model names, only profile
@@ -1041,19 +889,6 @@ impl Default for TaskNotification {
             monitor_housekeeping: false,
             mcp: None,
             max_turns_reached: None,
-            workflow_failures: Vec::new(),
-            workflow_agent_count: None,
-            workflow_total_tokens: None,
-            workflow_total_tool_calls: None,
-            workflow_duration_ms: None,
-            workflow_script_path: None,
-            workflow_run_id: None,
-            workflow_args: None,
-            workflow_transcript_dir: None,
-            workflow_agents_done: None,
-            workflow_agents_error: None,
-            workflow_agents_skipped: None,
-            workflow_agents_empty_result: None,
             egress_profiles: Vec::new(),
         }
     }
@@ -1551,7 +1386,7 @@ pub trait TaskRegistryHandle: Send + Sync {
         }
     }
 
-    /// A terminal agent/workflow may still have an execution loop to stop.
+    /// A terminal agent may still have an execution loop to stop.
     async fn has_live_task_loop(&self, _id: &str) -> bool {
         false
     }
@@ -1570,42 +1405,6 @@ pub trait TaskRegistryHandle: Send + Sync {
 
     /// List tasks, optionally filtered.
     async fn list(&self, filter: TaskListFilter) -> Result<Vec<TaskRecord>, TaskRegistryError>;
-
-    /// List `local_workflow` runs (running, adopted-paused, and completed) for the
-    /// `/workflows` picker. The default impl derives them from [`Self::list`],
-    /// filling only the reduced [`TaskRecord`] fields; the concrete
-    /// `TaskRegistry` impl overrides this to add the `wf_…` run id, phase step,
-    /// and start/end timestamps from the full task state. Defaulted so existing
-    /// mock handles compile unchanged (frozen-trait idiom).
-    async fn list_workflows(&self) -> Result<Vec<WorkflowRecord>, TaskRegistryError> {
-        let records = self.list(TaskListFilter::default()).await?;
-        Ok(records
-            .into_iter()
-            .filter(|r| r.task_type == "local_workflow")
-            .map(|r| {
-                // WorkflowRecord feeds the human-facing workflow picker, not
-                // the TaskList/TaskStop model DTOs. Keep its legacy String
-                // fields as an explicit display boundary while the canonical
-                // task description remains a Source projection above.
-                let description = r.description.string_at("").unwrap_or_default().to_owned();
-                WorkflowRecord {
-                    task_id: r.task_id,
-                    run_id: None,
-                    name: r.name.unwrap_or_else(|| description.clone()),
-                    status: r.status,
-                    description,
-                    current_step: 0,
-                    started_at_ms: None,
-                    ended_at_ms: None,
-                    script: None,
-                    script_path: None,
-                    args: None,
-                    agent_count: 0,
-                    total_tokens: 0,
-                }
-            })
-            .collect())
-    }
 
     /// Apply a patch (currently: status transition).
     async fn update(
@@ -1665,11 +1464,6 @@ pub trait TaskRegistryHandle: Send + Sync {
     /// unchanged.
     async fn set_agent_outcome(&self, _id: &str, _outcome: AgentTerminalOutcome) {}
 
-    /// Record a terminating `local_workflow`'s result, failures, and usage
-    /// before its terminal status is published. Defaulted for existing hosts
-    /// and mocks that do not expose workflow notifications.
-    async fn set_workflow_outcome(&self, _id: &str, _outcome: WorkflowTerminalOutcome) {}
-
     /// Spawn a real background monitor and return its registry task id.
     /// Start a passive WebSocket monitor using the host's vetted transport.
     async fn spawn_websocket_monitor(
@@ -1709,8 +1503,8 @@ pub trait TaskRegistryHandle: Send + Sync {
     /// session reaches `--max-budget-usd`.
     ///
     /// Claude Code 2.1.217's `rcr` budget cleanup selects running
-    /// `local_agent` tasks unless `isBackgrounded === false`, plus running
-    /// `local_workflow` tasks. It deliberately leaves shell, MCP, remote-agent,
+    /// `local_agent` tasks unless `isBackgrounded === false`.
+    /// It deliberately leaves shell, MCP, remote-agent,
     /// and foreground-agent tasks alone. Keep the selection here at the shared
     /// registry boundary so the print and stream-json turn drivers cannot drift
     /// from one another.
@@ -1742,7 +1536,7 @@ pub trait TaskRegistryHandle: Send + Sync {
             .into_iter()
             .filter(|task| match task.task_type.as_str() {
                 "local_agent" => task.is_backgrounded != Some(false),
-                "local_workflow" | "local_fusion" => true,
+                "local_fusion" => true,
                 _ => false,
             })
             .map(|task| task.task_id)
@@ -2399,30 +2193,6 @@ mod tests {
     }
 
     #[test]
-    fn workflow_terminal_outcome_result_serde_preserves_exact_utf16_units() {
-        let units = vec![u16::from(b'R'), 0xDFFF, u16::from(b'S')];
-        let result =
-            Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units.clone())
-                .expect("fixture is a valid root-string projection");
-        let outcome = WorkflowTerminalOutcome {
-            result: Some(result),
-            ..Default::default()
-        };
-
-        let encoded = serde_json::to_string(&outcome).expect("outcome serializes as JSON");
-        assert!(encoded.contains(r#""result":"R\udfffS""#), "{encoded}");
-        let decoded: WorkflowTerminalOutcome =
-            serde_json::from_str(&encoded).expect("raw source result deserializes");
-        assert_eq!(
-            decoded
-                .result
-                .as_ref()
-                .and_then(|value| value.string_units("")),
-            Some(units)
-        );
-    }
-
-    #[test]
     fn task_and_background_bash_descriptions_preserve_exact_source_units() {
         let task_units = vec![u16::from(b'T'), 0xD800, u16::from(b'K')];
         let task_description = Utf16JsonProjection::root_string(
@@ -2745,15 +2515,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ceiling_teardown_stops_local_fusion_alongside_agent_and_workflow() {
+    async fn ceiling_teardown_stops_local_fusion_alongside_agent() {
         // Finding G003(b): before `local_fusion` was added to this match, the
         // `_ => false` arm made a running Fusion run invisible to
         // `--max-budget-usd`'s ceiling teardown — it kept spending past the
-        // cap while `local_agent`/`local_workflow` tasks correctly stopped.
+        // cap while `local_agent` tasks correctly stopped.
         let registry = FixedRoster {
             tasks: vec![
                 running("a1", "local_agent"),
-                running("w1", "local_workflow"),
                 running("f1", "local_fusion"),
                 running("b1", "local_bash"),
                 running("m1", "mcp_task"),
@@ -2767,13 +2536,13 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(count, 3, "local_agent + local_workflow + local_fusion");
+        assert_eq!(count, 2, "local_agent + local_fusion");
         assert_eq!(before_stop_calls.load(Ordering::SeqCst), 1);
         let mut killed = registry.killed.lock().unwrap().clone();
         killed.sort();
         assert_eq!(
             killed,
-            vec!["a1".to_string(), "f1".to_string(), "w1".to_string()],
+            vec!["a1".to_string(), "f1".to_string()],
             "local_bash and mcp_task must be left alone; local_fusion must be stopped"
         );
     }

@@ -69,18 +69,7 @@ fn stateful_2_1_220_oracle_inventory_is_pinned() {
     let fixture = backlog_contracts();
     let contracts = &fixture["pinned_contracts"];
 
-    assert_eq!(
-        contracts["ultracode"]["transitions"],
-        serde_json::json!(["enter", "sparse", "exit"])
-    );
-    assert_eq!(contracts["ultracode"]["default_sparse_cadence"], 10);
     assert_eq!(contracts["observer"]["default_max_depth"], 3);
-    assert_eq!(
-        contracts["deep_research"]["stages"],
-        serde_json::json!(["Scope", "Search", "Fetch", "Verify", "Synthesize"])
-    );
-    assert_eq!(contracts["deep_research"]["votes_per_claim"], 3);
-    assert_eq!(contracts["deep_research"]["max_fetch"], 15);
     assert_eq!(
         contracts["opus_5_bash_addition"],
         "Command output is displayed to you, not reliably to the user."

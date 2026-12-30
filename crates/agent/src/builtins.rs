@@ -347,39 +347,6 @@ pub fn web_fetch_agent_definition() -> AgentDefinition {
     d
 }
 
-// ── Workflow-subagent prompts (byte-identical to Claude Code 2.1.245) ──
-
-/// kBp — `workflow-subagent` system prompt (no schema / default path).
-///
-/// Byte-verified against the v2.1.245 binary. The em-dashes are U+2014;
-/// the quotes around "Done." and "Sent." are straight ASCII `"`.
-/// Returned by `Oho.getSystemPrompt`.
-pub const WORKFLOW_SUBAGENT_PROMPT: &str = "You are a subagent spawned by a workflow orchestration script. Use the tools available to complete the task.\n\nCRITICAL: Your final text response is returned **verbatim** as a string to the calling script \u{2014} it is your return value, not a message to a human.\n- Output the literal result (data, JSON, text). Do NOT output confirmations like \"Done.\" or \"Sent.\"\n- If asked for JSON, return ONLY the raw JSON \u{2014} no code fences, no prose, no markdown.\n- Do NOT use SendUserMessage to deliver your answer. Put your answer in your final text response.\n- Be concise. The script will parse your output.";
-
-/// xBp — `workflow-subagent` system prompt when a `schema` IS provided.
-///
-/// Byte-verified against the v2.1.245 binary. The `${Lp}` placeholder is
-/// the StructuredOutput tool name — bind it at construction time to
-/// [`orchestrator::STRUCTURED_OUTPUT_TOOL_NAME`] (`"StructuredOutput"`).
-/// Returned by `DBp.getSystemPrompt`.
-pub const WORKFLOW_SUBAGENT_SCHEMA_PROMPT_TEMPLATE: &str = "You are a subagent spawned by a workflow orchestration script. Use the tools available to complete the task.\n\nCRITICAL: You MUST call the ${Lp} tool exactly once to return your final answer. The tool's input schema defines the required shape.\n- Do your work (Read files, run commands, etc.), then call ${Lp} with your answer.\n- Do NOT put your answer in a text response. The script reads ONLY the ${Lp} tool call.\n- If the schema validation fails, read the error and call ${Lp} again with a corrected shape.\n- After calling ${Lp} successfully, end your turn. No acknowledgment needed.";
-
-/// The resolved xBp — `${Lp}` replaced with the actual StructuredOutput tool
-/// name (`"StructuredOutput"`). Use this const directly; it is the literal
-/// string the model sees.
-pub const WORKFLOW_SUBAGENT_SCHEMA_PROMPT: &str = "You are a subagent spawned by a workflow orchestration script. Use the tools available to complete the task.\n\nCRITICAL: You MUST call the StructuredOutput tool exactly once to return your final answer. The tool's input schema defines the required shape.\n- Do your work (Read files, run commands, etc.), then call StructuredOutput with your answer.\n- Do NOT put your answer in a text response. The script reads ONLY the StructuredOutput tool call.\n- If the schema validation fails, read the error and call StructuredOutput again with a corrected shape.\n- After calling StructuredOutput successfully, end your turn. No acknowledgment needed.";
-
-/// HBp — non-schema subagent NOTE addendum (§3).
-/// Appended to a user-specified agentType's system prompt for non-schema runs.
-/// Byte-verified against the v2.1.245 binary.
-pub const WORKFLOW_SUBAGENT_NON_SCHEMA_ADDENDUM: &str = "\n\n---\n\nNOTE: You are running inside a workflow script. Your final text response is returned verbatim as a string to the calling script \u{2014} it is your return value, not a message to a human. Output the literal result; do not output confirmations like \"Done.\" Be concise \u{2014} the script will parse your output.";
-
-/// IBp — schema subagent NOTE addendum (§4).
-/// Appended to a user-specified agentType's system prompt for schema runs.
-/// Byte-verified against the v2.1.245 binary.
-/// `${Lp}` is resolved to `StructuredOutput`.
-pub const WORKFLOW_SUBAGENT_SCHEMA_ADDENDUM: &str = "\n\n---\n\nNOTE: You are running inside a workflow script. You MUST return your final answer by calling the StructuredOutput tool exactly once \u{2014} the tool's input schema defines the required shape. Do your work, then call StructuredOutput; do NOT put your answer in a text response (the script reads ONLY the tool call). If validation fails, read the error and call StructuredOutput again with a corrected shape.";
-
 /// claude `vto` (@1495xxx) — the built-in `Explore` agent's FULL `whenToUse`,
 /// the text a NON-lean session renders and the one every non-listing surface
 /// (the SDK's `bKe`, `claude-code-guide`'s custom-agent block) reads.
@@ -404,66 +371,6 @@ pub fn when_to_use_lean(def: &AgentDefinition) -> Option<&'static str> {
     match def.agent_type.as_str() {
         "Explore" => Some(EXPLORE_WHEN_TO_USE_LEAN),
         _ => None,
-    }
-}
-
-/// The workflow runtime's private subagent type (oracle `bn.agentType`,
-/// src_173804794.js @34591).
-///
-/// It is deliberately NOT part of the model-facing catalog: the oracle declares
-/// it in the workflow chunk, never in `cre()`. `crate::agent_listing_entries`
-/// filters it out of both listings by this name.
-pub const WORKFLOW_SUBAGENT_TYPE: &str = "workflow-subagent";
-
-/// Tools disallowed for the workflow-subagent in Claude Code 2.1.245.
-///
-/// Resolves: `i1` → `"SendUserMessage"`, `ns` → `"Agent"`, `SI` → `"Workflow"`.
-pub fn workflow_subagent_disallowed() -> Vec<String> {
-    ["SendUserMessage", "Agent", "Workflow"]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect()
-}
-
-/// Build the `workflow-subagent` builtin agentdef from Claude Code 2.1.245.
-///
-/// `tools: ["*"]` (All policy, use_exact_tools: false), disallowed =
-/// `[SendUserMessage, Agent, Workflow]`, system prompt = kBp.
-///
-/// The schema-variant (`DBp`) is the same struct with `system_prompt = xBp`;
-/// it is constructed by the workflow runtime at spawn time.
-#[must_use]
-pub fn workflow_subagent_definition() -> AgentDefinition {
-    AgentDefinition {
-        omit_instructions: false,
-        cache_ttl: None,
-        agent_type: WORKFLOW_SUBAGENT_TYPE.to_string(),
-        when_to_use: "Internal subagent for workflow script orchestration.".to_string(),
-        tools: AgentToolPolicy::All {
-            use_exact_tools: false,
-        },
-        max_turns: BUILTIN_AGENT_MAX_TURNS,
-        model: AgentModel::Inherit,
-        permission_mode: AgentPermissionMode::Bubble,
-        source: AgentSource::BuiltIn,
-        base_dir: "built-in".into(),
-        system_prompt: Some(WORKFLOW_SUBAGENT_PROMPT.to_string().into()),
-        mcp_servers: vec![],
-        frontmatter_hooks: vec![],
-        icon: None,
-        allowed_tools: vec![],
-        worktree_requirement: None,
-        disallowed_tools: workflow_subagent_disallowed(),
-        skills: vec![],
-        required_mcp_servers: vec![],
-        background: false,
-        isolation: None,
-        memory: None,
-        effort: None,
-        initial_prompt: None,
-        color: None,
-        observer: None,
-        offer_provider: None,
     }
 }
 
@@ -624,8 +531,8 @@ fn def(
 /// `claude-code/src/tools/AgentTool/built-in/*.ts` (3P/non-ant defaults).
 ///
 /// Retains the upstream order (general-purpose, statusline-setup, Explore,
-/// Plan, [web-fetch], workflow-subagent), then adds LingXi's read-only guide.
-/// There are six entries by default and seven when [`web_fetch_agent_enabled`]
+/// Plan, [web-fetch]), then adds LingXi's read-only guide.
+/// There are five entries by default and six when [`web_fetch_agent_enabled`]
 /// is true (claude `vyt()`'s `if(xgi())t.push(Hlr)` arm, @287981417). The web-fetch
 /// gate is OFF by default.
 /// The caller indexes by `agent_type`, so order is cosmetic.
@@ -634,9 +541,7 @@ fn def(
 /// local oracle binary (2.1.220/221/223 all 0-hit) — a stale-leaked-TS phantom,
 /// removed. The oracle `rJe` roster additionally carries `claude-code-guide`
 /// and a `claude` catch-all — both deliberately excluded as the multi-provider
-/// divergence (see module docs). The oracle registers `workflow-subagent` via
-/// the workflow path rather than `builtInAgents`; the port keeps it here as
-/// its resolution registry.
+/// divergence (see module docs).
 /// Whether Explore and Plan are included in the agent catalog.
 /// `LINGXI_DISABLE_EXPLORE_PLAN_AGENTS` withdraws both entries.
 #[must_use]
@@ -809,10 +714,6 @@ pub fn builtin_agent_definitions_with_gates(
     if include_web_fetch {
         defs.push(web_fetch_agent_definition());
     }
-    // workflow-subagent has disallowed_tools, which the `def` helper doesn't
-    // support (it always sets disallowed_tools: vec![]). Use the dedicated
-    // constructor instead.
-    defs.push(workflow_subagent_definition());
     defs.push(lingxi_code_guide_definition());
     defs
 }
@@ -1122,12 +1023,12 @@ mod tests {
     }
 
     #[test]
-    fn has_six_builtins_with_unique_types() {
-        // Web fetch is off by default. The roster is Native's five entries
+    fn has_five_builtins_with_unique_types() {
+        // Web fetch is off by default. The roster is Native's four entries
         // plus LingXi's documentation guide. Use the gated arm so a sibling
         // test can never leak `LINGXI_WEB_FETCH_AGENT` into this one.
         let defs = builtin_agent_definitions_gated(false);
-        assert_eq!(defs.len(), 6);
+        assert_eq!(defs.len(), 5);
         let mut names: Vec<&str> = defs.iter().map(|d| d.agent_type.as_str()).collect();
         names.sort_unstable();
         assert_eq!(
@@ -1138,7 +1039,6 @@ mod tests {
                 "general-purpose",
                 "lingxi-code-guide",
                 "statusline-setup",
-                "workflow-subagent",
             ]
         );
     }
@@ -1287,7 +1187,7 @@ mod tests {
         );
 
         let defs = builtin_agent_definitions_gated(true);
-        assert_eq!(defs.len(), 7, "gate ON adds exactly one built-in");
+        assert_eq!(defs.len(), 6, "gate ON adds exactly one built-in");
         let wf = find(&defs, WEB_FETCH_AGENT_TYPE);
         // `Hlr`: tools:[cm] / model:"inherit" / color:"blue" / source built-in.
         assert!(
@@ -1296,7 +1196,7 @@ mod tests {
         assert!(matches!(wf.model, AgentModel::Inherit));
         assert_eq!(wf.color.as_deref(), Some("blue"));
         assert!(matches!(wf.source, AgentSource::BuiltIn));
-        // Registration order: after Plan, before the port-local workflow agent.
+        // Registration order: after Plan, before the documentation guide.
         let order: Vec<&str> = defs.iter().map(|d| d.agent_type.as_str()).collect();
         assert_eq!(
             order,
@@ -1306,7 +1206,6 @@ mod tests {
                 "Explore",
                 "Plan",
                 "web-fetch",
-                "workflow-subagent",
                 "lingxi-code-guide",
             ]
         );
@@ -1343,7 +1242,7 @@ mod tests {
         // forkSubagent.ts:45). LingXi's added guide does not change that rule.
         let defs = builtin_agent_definitions_gated(false);
         assert!(!defs.iter().any(|d| d.agent_type == "fork"));
-        assert_eq!(defs.len(), 6);
+        assert_eq!(defs.len(), 5);
     }
 
     #[test]
@@ -1497,100 +1396,5 @@ mod tests {
         assert!(!safe.iter().any(|n| n == "statusline-setup"));
         assert!(safe.iter().any(|n| n == "Explore"));
         assert_eq!(safe.len(), names.len() - 1);
-    }
-
-    // ── workflow-subagent tests (Task 1, oracle: agentdef-and-validation.md) ──
-
-    #[test]
-    fn workflow_subagent_exists_with_correct_when_to_use() {
-        let defs = builtin_agent_definitions();
-        let d = find(&defs, "workflow-subagent");
-        assert_eq!(
-            d.when_to_use,
-            "Internal subagent for workflow script orchestration."
-        );
-    }
-
-    #[test]
-    fn workflow_subagent_disallowed_tools_exact() {
-        let defs = builtin_agent_definitions();
-        let d = find(&defs, "workflow-subagent");
-        let mut got = d.disallowed_tools.clone();
-        got.sort_unstable();
-        assert_eq!(
-            got,
-            vec![
-                "Agent".to_string(),
-                "SendUserMessage".to_string(),
-                "Workflow".to_string()
-            ],
-            "disallowedTools must be [SendUserMessage, Agent, Workflow] (sorted: Agent, SendUserMessage, Workflow)"
-        );
-    }
-
-    #[test]
-    fn workflow_subagent_tools_policy_is_all() {
-        let defs = builtin_agent_definitions();
-        let d = find(&defs, "workflow-subagent");
-        assert!(
-            matches!(
-                d.tools,
-                AgentToolPolicy::All {
-                    use_exact_tools: false
-                }
-            ),
-            "tools must be All (use_exact_tools: false), got {:?}",
-            d.tools
-        );
-    }
-
-    #[test]
-    fn workflow_subagent_system_prompt_equals_kbp() {
-        // kBp verbatim from oracle §1 (agentdef-and-validation.md).
-        // Em-dashes are U+2014; quotes around Done./Sent. are straight ASCII ".
-        let expected = "You are a subagent spawned by a workflow orchestration script. Use the tools available to complete the task.\n\nCRITICAL: Your final text response is returned **verbatim** as a string to the calling script \u{2014} it is your return value, not a message to a human.\n- Output the literal result (data, JSON, text). Do NOT output confirmations like \"Done.\" or \"Sent.\"\n- If asked for JSON, return ONLY the raw JSON \u{2014} no code fences, no prose, no markdown.\n- Do NOT use SendUserMessage to deliver your answer. Put your answer in your final text response.\n- Be concise. The script will parse your output.";
-        let defs = builtin_agent_definitions();
-        let d = find(&defs, "workflow-subagent");
-        let got = d
-            .system_prompt
-            .as_ref()
-            .and_then(|prompt| prompt.string_at(""))
-            .expect("system_prompt must be Some");
-        assert_eq!(
-            got, expected,
-            "workflow-subagent system prompt must equal kBp verbatim"
-        );
-    }
-
-    #[test]
-    fn workflow_subagent_source_is_builtin() {
-        let defs = builtin_agent_definitions();
-        let d = find(&defs, "workflow-subagent");
-        assert!(matches!(d.source, AgentSource::BuiltIn));
-        assert_eq!(d.base_dir.as_os_str(), "built-in");
-    }
-
-    #[test]
-    fn workflow_subagent_schema_prompt_binds_structured_output_name() {
-        // xBp verbatim from oracle §2 (agentdef-and-validation.md).
-        // ${Lp} resolved to "StructuredOutput" (orchestrator::STRUCTURED_OUTPUT_TOOL_NAME).
-        // Byte-verified against the v2.1.245 binary.
-        let expected = "You are a subagent spawned by a workflow orchestration script. Use the tools available to complete the task.\n\nCRITICAL: You MUST call the StructuredOutput tool exactly once to return your final answer. The tool's input schema defines the required shape.\n- Do your work (Read files, run commands, etc.), then call StructuredOutput with your answer.\n- Do NOT put your answer in a text response. The script reads ONLY the StructuredOutput tool call.\n- If the schema validation fails, read the error and call StructuredOutput again with a corrected shape.\n- After calling StructuredOutput successfully, end your turn. No acknowledgment needed.";
-        assert_eq!(
-            WORKFLOW_SUBAGENT_SCHEMA_PROMPT, expected,
-            "xBp must equal the verbatim oracle §2 string (${{Lp}} resolved to StructuredOutput)"
-        );
-        // Belt-and-suspenders: confirm no unreplaced placeholder survives.
-        assert!(
-            !WORKFLOW_SUBAGENT_SCHEMA_PROMPT.contains("${Lp}"),
-            "xBp must have the Lp placeholder resolved"
-        );
-    }
-
-    #[test]
-    fn workflow_subagent_model_is_inherit() {
-        let defs = builtin_agent_definitions();
-        let d = find(&defs, "workflow-subagent");
-        assert!(matches!(d.model, AgentModel::Inherit));
     }
 }

@@ -66,18 +66,10 @@ fn levels(snapshot: &EffortCommandSnapshot) -> Vec<&'static str> {
         .map(|(_, level)| level)
         .collect()
 }
-fn valid_options(snapshot: &EffortCommandSnapshot, ultra_available: bool) -> String {
-    format!(
-        "{}, auto{}",
-        levels(snapshot).join(", "),
-        if ultra_available {
-            ", ultracode [on|off]"
-        } else {
-            ""
-        }
-    )
+fn valid_options(snapshot: &EffortCommandSnapshot) -> String {
+    format!("{}, auto", levels(snapshot).join(", "))
 }
-fn usage(snapshot: &EffortCommandSnapshot, ultra_available: bool) -> String {
+fn usage(snapshot: &EffortCommandSnapshot) -> String {
     let lines = levels(snapshot)
         .into_iter()
         .map(|level| {
@@ -94,18 +86,8 @@ fn usage(snapshot: &EffortCommandSnapshot, ultra_available: bool) -> String {
         })
         .collect::<String>();
     format!(
-        "Usage: /effort [{}|auto{}]\n\nEffort levels:\n{lines}- auto: Use the default effort level for your model{}",
+        "Usage: /effort [{}|auto]\n\nEffort levels:\n{lines}- auto: Use the default effort level for your model",
         levels(snapshot).join("|"),
-        if ultra_available {
-            "|ultracode [on|off]"
-        } else {
-            ""
-        },
-        if ultra_available {
-            "\n\nUltracode (any effort level, this session only):\n- ultracode [on|off]: dynamic workflows on every task"
-        } else {
-            ""
-        }
     )
 }
 fn observed_value(snapshot: &EffortCommandSnapshot, environment: Option<&str>) -> Option<Value> {
@@ -115,11 +97,10 @@ fn observed_value(snapshot: &EffortCommandSnapshot, environment: Option<&str>) -
         None => snapshot.primary.clone(),
     }
 }
-fn current(snapshot: &EffortCommandSnapshot, environment: Option<&str>, ultra_on: bool) -> String {
-    let suffix = if ultra_on { " · Ultracode on" } else { "" };
+fn current(snapshot: &EffortCommandSnapshot, environment: Option<&str>) -> String {
     if let Some(value) = observed_value(snapshot, environment) {
         format!(
-            "Current effort level: {} ({}){suffix}",
+            "Current effort level: {} ({})",
             display_value(&value),
             description(&value)
         )
@@ -136,7 +117,7 @@ fn current(snapshot: &EffortCommandSnapshot, environment: Option<&str>, ultra_on
             ""
         };
         format!(
-            "Effort level: auto (currently {}{org}){suffix}",
+            "Effort level: auto (currently {}{org})",
             snapshot.displayed(environment)
         )
     }
@@ -330,63 +311,16 @@ impl BuiltinCommandHandler for EffortHandler {
                 };
             }
         };
-        let ultra_available =
-            self.handle.dynamic_workflows_enabled().await && snapshot.capabilities.xhigh;
         let environment = std::env::var(branding::EFFORT_LEVEL_ENV).ok();
-        let ultra_on = self.handle.ultracode_enabled().await && ultra_available;
         let display = if matches!(args, "help" | "-h" | "--help") {
-            usage(&snapshot, ultra_available)
+            usage(&snapshot)
         } else if args == "current" || args == "status" {
-            current(&snapshot, environment.as_deref(), ultra_on)
+            current(&snapshot, environment.as_deref())
         } else if args.is_empty() {
-            format!(
-                "Usage: /effort <{}|auto{}>",
-                levels(&snapshot).join("|"),
-                if ultra_available {
-                    "|ultracode [on|off]"
-                } else {
-                    ""
-                }
-            )
+            format!("Usage: /effort <{}|auto>", levels(&snapshot).join("|"),)
         } else {
             let lower = args.to_lowercase();
-            let tokens = lower
-                .split(lingxi_core::host::effort::javascript_whitespace)
-                .filter(|token| !token.is_empty())
-                .collect::<Vec<_>>();
-            let ultra = match tokens.as_slice() {
-                ["ultracode"] | ["ultracode", "on"] => Some(true),
-                ["ultracode", "off"] => Some(false),
-                _ => None,
-            };
-            if let Some(enabled) = ultra {
-                if enabled && !self.handle.dynamic_workflows_enabled().await {
-                    format!(
-                        "Ultracode needs dynamic workflows enabled (see /config). Valid options are: {}",
-                        valid_options(&snapshot, ultra_available)
-                    )
-                } else if enabled && !snapshot.capabilities.xhigh {
-                    format!(
-                        "Ultracode isn't available on {}. Valid options are: {}",
-                        snapshot.model,
-                        valid_options(&snapshot, ultra_available)
-                    )
-                } else if let Err(error) = self.handle.set_ultracode_enabled(enabled).await {
-                    format!("Failed to set ultracode: {error}")
-                } else {
-                    let effort = observed_value(&snapshot, environment.as_deref())
-                        .filter(|value| !value.is_null())
-                        .map(|value| display_value(&value))
-                        .unwrap_or_else(|| snapshot.displayed(environment.as_deref()));
-                    if enabled {
-                        format!(
-                            "Ultracode on (this session only): dynamic workflows on every task. Effort stays {effort}."
-                        )
-                    } else {
-                        format!("Ultracode off. Effort stays {effort}.")
-                    }
-                }
-            } else if lower == "auto" || lower == "unset" {
+            if lower == "auto" || lower == "unset" {
                 self.set_native(&snapshot, None, environment.as_deref())
                     .await
             } else if let Some(level) = parsed_level(args) {
@@ -395,7 +329,7 @@ impl BuiltinCommandHandler for EffortHandler {
             } else {
                 format!(
                     "Invalid argument: {args}. Valid options are: {}",
-                    valid_options(&snapshot, ultra_available)
+                    valid_options(&snapshot)
                 )
             }
         };
@@ -579,10 +513,6 @@ mod tests {
                 model_source: None,
                 ..Default::default()
             });
-            mock.set_dynamic_workflows_gate(input["workflow"].as_bool().unwrap(), false);
-            mock.set_ultracode_enabled(input["ultracode"].as_bool().unwrap())
-                .await
-                .unwrap();
             let state = EffortState {
                 settings_cap: input["state"]["settings_cap"].as_str().map(str::to_owned),
                 catalog_default: input["state"].get("catalog_default").cloned(),
@@ -645,11 +575,6 @@ mod tests {
                 session_json(&snapshot.session),
                 expected["state"]["sessionEffort"],
                 "case {index} session"
-            );
-            assert_eq!(
-                mock.ultracode_enabled().await,
-                expected["state"]["ultracode"].as_bool().unwrap(),
-                "case {index} ultracode"
             );
             let bytes = std::fs::read_to_string(&path).unwrap();
             let writes = expected["writes"].as_array().unwrap();

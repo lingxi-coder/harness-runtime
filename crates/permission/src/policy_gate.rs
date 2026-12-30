@@ -41,7 +41,7 @@
 use crate::classifier::{reason_allows_classifier, AutoModeClassifierVerdict};
 use crate::defaults_per_tool::tool_default;
 use crate::gate::{
-    AutoModePrompt, ClassifierOnlyOnBlock, ClassifierOnlyOutcome, ClassifierOnlyPolicy,
+    ClassifierOnlyOnBlock, ClassifierOnlyOutcome, ClassifierOnlyPolicy,
     ClassifierOnlyReviewRequest, HandoffReview, MatchedAskRule, ModToolCheckDecision,
     ModToolCheckVerdict, PermissionAbort, PermissionCheckContext, PermissionDecision,
     PermissionDecisionSource, PermissionGate, PermissionOutcome, PermissionResolution,
@@ -62,7 +62,7 @@ use crate::result::{
 use crate::rule::{PermissionBehavior, PermissionRule, PermissionRuleSource, PermissionRuleValue};
 use async_trait::async_trait;
 use lingxi_core::host::permission_gate as core_permission;
-use lingxi_core::host::permission_gate::{NativeAutoClassifierVerdict, PermissionRequestSource};
+use lingxi_core::host::permission_gate::NativeAutoClassifierVerdict;
 use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonProjection};
 #[cfg(test)]
 use serde_json::Value;
@@ -1348,66 +1348,17 @@ impl PolicyPermissionGate {
         }
     }
 
-    fn auto_prompt_for_ask(
-        &self,
-        mode: PermissionMode,
-        name: &str,
-        input: &Utf16JsonProjection,
-        reason: &PermissionDecisionReason,
-        ctx: &PermissionCheckContext,
-    ) -> Option<AutoModePrompt> {
-        if !self.can_request_auto_mode()
-            || ctx.hook_ask_floor
-            || ctx.suppress_always_allow_rule
-            || ctx.matched_ask_rule.is_some()
-            || ctx.request_source != Some(PermissionRequestSource::WorkflowAgent)
-            || ctx.classifier_approvable != Some(true)
-            || !matches!(mode, PermissionMode::Default | PermissionMode::AcceptEdits)
-            || name != "Bash"
-            || input.object_entries().is_none()
-        {
-            return None;
-        }
-        let command = crate::source_input::exact_string_field(input, "command")?;
-        let command_lower = command.to_ascii_lowercase();
-        if command_lower.contains("powershell") || command_lower.contains("pwsh") {
-            return None;
-        }
-        // Keep the reason argument in the eligibility seam so future policy
-        // producers cannot accidentally bypass their classifier provenance.
-        matches!(classifier_approvable(reason), Some(true)).then_some(AutoModePrompt::WorkflowBash)
-    }
-
-    /// Consume an engine-authorized Auto response at the policy boundary.
-    ///
-    /// The prompt transport only reports the user's selection; this gate owns
-    /// the live permission mode. Keep the availability check and mode write
-    /// behind `set_permission_mode`, whose mode lock closes the settings race
-    /// before committing `Auto`. A stale or malicious Auto response is still a
-    /// one-shot approval, while an eligible response that cannot transition is
-    /// denied rather than pretending that Auto was enabled.
-    async fn consume_auto_outcome(
-        &self,
-        outcome: PermissionOutcome,
-        ctx: &PermissionCheckContext,
-    ) -> PermissionOutcome {
+    // A transport response cannot change the live permission mode.
+    fn one_shot_outcome(outcome: PermissionOutcome) -> PermissionOutcome {
         let PermissionOutcome::AllowAuto { updated_input } = outcome else {
             return outcome;
         };
-        if ctx.auto_mode_prompt.is_none() || ctx.suppress_always_allow_rule {
-            return PermissionOutcome::Allow {
-                updated_input,
-                permission_updates: Vec::new(),
-                decision_classification: Some(
-                    lingxi_core::host::permission_gate::ToolDecisionClassification::UserTemporary,
-                ),
-            };
-        }
-        match PermissionGate::set_permission_mode(self, "auto").await {
-            Ok(()) => PermissionOutcome::AllowAuto { updated_input },
-            Err(reason) => PermissionOutcome::Deny {
-                reason: reason.into(),
-            },
+        PermissionOutcome::Allow {
+            updated_input,
+            permission_updates: Vec::new(),
+            decision_classification: Some(
+                lingxi_core::host::permission_gate::ToolDecisionClassification::UserTemporary,
+            ),
         }
     }
 
@@ -2273,7 +2224,6 @@ impl PolicyPermissionGate {
                     let mut prompt_ctx = ctx.clone();
                     apply_ask_context(&mut prompt_ctx, &result);
                     prompt_ctx.suppress_always_allow_rule = true;
-                    prompt_ctx.auto_mode_prompt = None;
                     return Ok(
                         match self
                             .check_prompt_transport(name, input, &prompt_ctx, mode)
@@ -2422,8 +2372,6 @@ impl PolicyPermissionGate {
                     // for an unrelated Ask.
                     ctx2.classifier_approvable = classifier_approvable(reason);
                     ctx2.matched_ask_rule = matched_ask_rule(metadata);
-                    ctx2.auto_mode_prompt =
-                        self.auto_prompt_for_ask(mode, name, input, reason, &ctx2);
                     // Tool-specific policy producers take precedence; retain an
                     // explicitly supplied transport context only when the
                     // permission result has no structured value.
@@ -2433,12 +2381,9 @@ impl PolicyPermissionGate {
                     if metadata.blocked_path.is_some() {
                         ctx2.blocked_path = metadata.blocked_path.clone();
                     }
-                    let outcome = self
-                        .consume_auto_outcome(
-                            self.check_prompt_transport(name, input, &ctx2, mode).await,
-                            &ctx2,
-                        )
-                        .await;
+                    let outcome = Self::one_shot_outcome(
+                        self.check_prompt_transport(name, input, &ctx2, mode).await,
+                    );
                     if let PermissionOutcome::Allow {
                         permission_updates, ..
                     } = &outcome
@@ -2453,9 +2398,6 @@ impl PolicyPermissionGate {
                         if !permission_updates.is_empty() {
                             self.apply_permission_updates(permission_updates);
                         }
-                    }
-                    if matches!(&outcome, PermissionOutcome::AllowAuto { .. }) {
-                        self.record_auto_mode_non_deny(mode);
                     }
                     Ok(outcome)
                 }
@@ -3072,14 +3014,12 @@ fn read_only_default_auto_allows(
         return false;
     }
     // LINGXI DIVERGENCE, narrowly scoped to the rows that have no oracle
-    // counterpart (`defaults_per_tool::is_divergence_tool`: `Workflow` plus
-    // whatever rows a product installed).
+    // counterpart (`defaults_per_tool::is_divergence_tool`).
     //
     // `AllowByDefault` short-circuits the Plan-mode backstop, so a mutating
     // tool that is auto-allowed for convenience would RUN while the user
     // believes they are only planning — a product's long build, an app put on
-    // screen, and `Workflow` fans out a whole crew of side-effecting agents
-    // (`WorkflowTool::is_read_only` answers `false`). `PLAN_SAFE_TOOLS` (plus
+    // screen, or other side effects. `PLAN_SAFE_TOOLS` (plus
     // the product's own plan-safe list) is the existing statement of what may
     // run in Plan mode, and none of these are in it.
     //
@@ -3648,8 +3588,6 @@ impl PermissionGate for PolicyPermissionGate {
         }
         prompt_context.classifier_approvable = classifier_approvable(&reason);
         prompt_context.matched_ask_rule = matched_ask_rule(&metadata);
-        prompt_context.auto_mode_prompt =
-            self.auto_prompt_for_ask(mode, name, input, &reason, &prompt_context);
         if metadata.permission_suggestions.is_some() {
             prompt_context.permission_suggestions = metadata.permission_suggestions;
         }
@@ -3661,13 +3599,10 @@ impl PermissionGate for PolicyPermissionGate {
         // `resolve_tool_check_execution`. Do not re-authorize or re-run the
         // classifier here; carry the captured result's prompt metadata directly
         // to the same transport that `decide_outcome_with_context` would reach.
-        let outcome = self
-            .consume_auto_outcome(
-                self.check_prompt_transport(name, input, &prompt_context, mode)
-                    .await,
-                &prompt_context,
-            )
-            .await;
+        let outcome = Self::one_shot_outcome(
+            self.check_prompt_transport(name, input, &prompt_context, mode)
+                .await,
+        );
         match &outcome {
             PermissionOutcome::Allow {
                 permission_updates, ..
@@ -3756,7 +3691,6 @@ impl PermissionGate for PolicyPermissionGate {
         )])
         .expect("one unique plan field is a valid object");
         let mut ctx2 = ctx.clone();
-        ctx2.auto_mode_prompt = None;
         ctx2.suppress_always_allow_rule = true;
         self.inner
             .check_with_context("ExitPlanMode", &input, &ctx2)
@@ -3790,12 +3724,8 @@ impl PermissionGate for PolicyPermissionGate {
             .as_deref()
             .and_then(PermissionMode::from_policy_wire)
             .unwrap_or_else(|| self.effective_mode_for_tool(name));
-        let outcome = self
-            .consume_auto_outcome(
-                self.check_prompt_transport(name, input, ctx, mode).await,
-                ctx,
-            )
-            .await;
+        let outcome =
+            Self::one_shot_outcome(self.check_prompt_transport(name, input, ctx, mode).await);
         match &outcome {
             PermissionOutcome::Allow {
                 permission_updates, ..
@@ -4960,6 +4890,7 @@ mod plan_mode_divergence_test {
     }
 
     fn gate_in(mode: PermissionMode, inner: Arc<CountingInner>) -> PolicyPermissionGate {
+        crate::defaults_per_tool::install_test_extension();
         let rules = crate::loader::permission_rules_from_settings_json(
             r#"{ "permissions": {} }"#,
             PermissionRuleSource::Settings(lingxi_core::types::SettingsScope::Local),
@@ -4969,26 +4900,20 @@ mod plan_mode_divergence_test {
         PolicyPermissionGate::new(policy, inner)
     }
 
-    /// `Workflow` is `AllowByDefault` so the create-app hand-off does not
-    /// double-prompt — but `AllowByDefault` also short-circuits the Plan-mode
-    /// backstop, and a workflow fans out side-effecting agents. It is not in
-    /// `PLAN_SAFE_TOOLS`, so Plan mode must still reach the prompt transport.
+    /// A mutating extension tool must still prompt during planning.
     #[tokio::test]
-    async fn plan_mode_still_gates_the_workflow_launcher() {
+    async fn plan_mode_still_gates_an_extension_tool() {
         let inner = CountingInner::new(PermissionDecision::Deny {
             reason: "planning".into(),
         });
         let gate = gate_in(PermissionMode::Plan, inner.clone());
 
         let decision = gate
-            .check(
-                "Workflow",
-                &Utf16JsonProjection::parse(r#"{"scriptPath":"/w/build.js"}"#).unwrap(),
-            )
+            .check("ExtBuild", &Utf16JsonProjection::parse("{}").unwrap())
             .await;
         assert!(
             matches!(decision, PermissionDecision::Deny { .. }),
-            "a workflow launch must not run in plan mode, got {decision:?}"
+            "an extension build must not run in plan mode, got {decision:?}"
         );
         assert_eq!(
             inner.calls(),
@@ -4998,24 +4923,18 @@ mod plan_mode_divergence_test {
         );
     }
 
-    /// The other half of the row: outside Plan mode the hand-off is still
-    /// frictionless, and the prompt transport is never touched. Without this
-    /// the test above would pass just as well with the row reverted.
     #[tokio::test]
-    async fn default_mode_auto_allows_the_workflow_launcher_without_prompting() {
+    async fn default_mode_auto_allows_an_extension_tool_without_prompting() {
         let inner = CountingInner::new(PermissionDecision::Deny {
             reason: "should not be reached".into(),
         });
         let gate = gate_in(PermissionMode::Default, inner.clone());
 
         assert_eq!(
-            gate.check(
-                "Workflow",
-                &Utf16JsonProjection::parse(r#"{"scriptPath":"/w/build.js"}"#).unwrap()
-            )
-            .await,
+            gate.check("ExtBuild", &Utf16JsonProjection::parse("{}").unwrap(),)
+                .await,
             PermissionDecision::Allow,
-            "the create-app hand-off must not double-prompt"
+            "the extension tool must not double-prompt"
         );
         assert_eq!(
             inner.calls(),

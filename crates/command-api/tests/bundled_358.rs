@@ -57,7 +57,6 @@ fn bundled_prompt_bodies_match_print_358() {
                         is_preload: false,
                         main_loop_model: Some("claude-sonnet-4-6"),
                         available_tool_names: None,
-                        workflow_authoring_base_allowed: false,
                     },
                 )
                 .unwrap(),

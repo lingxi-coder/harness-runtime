@@ -41,7 +41,7 @@ pub mod task_trait;
 
 pub use handlers::{
     escape_xml, fusion_result_xml, DreamHandler, InProcessTeammateHandler, LocalAgentHandler,
-    LocalBashHandler, LocalFusionHandler, LocalWorkflowHandler, MonitorHandler, MonitorMcpHandler,
+    LocalBashHandler, LocalFusionHandler, MonitorHandler, MonitorMcpHandler,
 };
 pub use id::{generate_task_id, TaskType};
 pub use registry::{

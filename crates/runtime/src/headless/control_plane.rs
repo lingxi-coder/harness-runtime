@@ -1024,12 +1024,7 @@ impl StdioControlPermissionGate {
                     .expect("generated suppression flag is valid JSON"),
             ));
         }
-        // Eligibility is computed by the engine and carried opaquely to the
-        // host. Do not let a client infer an Auto action from tool name/input.
         if !plan_transition {
-            if let Some(prompt) = ctx.auto_mode_prompt {
-                fields.push(("auto_mode_prompt".to_owned(), prompt.as_wire().into()));
-            }
             if let Some(suggestions) = &ctx.permission_suggestions {
                 fields.push(("permission_suggestions".to_owned(), suggestions.clone()));
             }
@@ -1125,26 +1120,17 @@ impl StdioControlPermissionGate {
                     }
                     return self.map_payload(payload).await.validate_plan_approval();
                 }
-                let mut outcome = self.map_payload(payload).await;
-                if matches!(&outcome, PermissionOutcome::AllowAuto { .. })
-                    && (ctx.auto_mode_prompt.is_none() || ctx.suppress_always_allow_rule)
-                {
-                    // A stale/malicious host response cannot switch mode unless
-                    // the engine explicitly marked this request eligible. Keep
-                    // the current approval as a one-shot allow.
-                    outcome = match outcome {
-                        PermissionOutcome::AllowAuto { updated_input } => {
-                            PermissionOutcome::Allow {
-                                updated_input,
-                                permission_updates: Vec::new(),
-                                decision_classification: Some(
-                                    lingxi_core::host::permission_gate::ToolDecisionClassification::UserTemporary,
-                                ),
-                            }
-                        }
-                        other => other,
-                    };
-                }
+                // A host response may approve this request, but cannot switch modes.
+                let mut outcome = match self.map_payload(payload).await {
+                    PermissionOutcome::AllowAuto { updated_input } => PermissionOutcome::Allow {
+                        updated_input,
+                        permission_updates: Vec::new(),
+                        decision_classification: Some(
+                            lingxi_core::host::permission_gate::ToolDecisionClassification::UserTemporary,
+                        ),
+                    },
+                    other => other,
+                };
                 if ctx.suppress_always_allow_rule {
                     // A stale or malicious host can still return an
                     // AllowAlways-shaped response (`user_permanent` and/or
@@ -2672,9 +2658,6 @@ mod tests {
                 let gate = StdioControlPermissionGate::new(plane.clone());
                 let check = tokio::spawn(async move {
                     let ctx = PermissionCheckContext {
-                        auto_mode_prompt: Some(
-                            lingxi_core::host::permission_gate::AutoModePrompt::WorkflowBash,
-                        ),
                         permission_suggestions: Some(source(
                             json!([{"type":"setMode","mode":"auto"}]),
                         )),
@@ -2691,7 +2674,6 @@ mod tests {
                     serde_json::from_str(&outbound_line(rx.recv().await.unwrap())).unwrap();
                 assert_eq!(frame["request"]["tool_name"], name);
                 assert_eq!(frame["request"]["suppress_always_allow_rule"], true);
-                assert!(frame["request"].get("auto_mode_prompt").is_none());
                 assert!(frame["request"].get("permission_suggestions").is_none());
                 let request_id = frame["request_id"].as_str().unwrap();
                 plane
@@ -2707,21 +2689,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn eligible_auto_response_is_forwarded_without_permission_updates() {
+    async fn auto_response_is_limited_to_one_shot_approval() {
         let (plane, mut rx) = plane_with_channel();
         let gate = StdioControlPermissionGate::new(plane.clone());
         let input = source(json!({"command": "echo hi"}));
-        let ctx = PermissionCheckContext {
-            auto_mode_prompt: Some(
-                lingxi_core::host::permission_gate::AutoModePrompt::WorkflowBash,
-            ),
-            ..PermissionCheckContext::default()
-        };
+        let ctx = PermissionCheckContext::default();
         let check =
             tokio::spawn(async move { gate.check_with_context("Bash", &input, &ctx).await });
         let line = outbound_line(rx.recv().await.unwrap());
         let frame: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(frame["request"]["auto_mode_prompt"], "workflow_bash");
         let request_id = frame["request_id"].as_str().unwrap().to_string();
         plane
             .resolve_response(&success_response(
@@ -2731,9 +2707,7 @@ mod tests {
             .await;
         assert!(matches!(
             check.await.unwrap(),
-            PermissionOutcome::AllowAuto {
-                updated_input: None
-            }
+            PermissionOutcome::Allow { updated_input: None, permission_updates, .. } if permission_updates.is_empty()
         ));
     }
 

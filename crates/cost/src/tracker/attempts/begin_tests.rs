@@ -1,7 +1,7 @@
 use super::*;
 use crate::budget::{BudgetConfig, BudgetEnforcer, BudgetExceedPolicy};
 use crate::{AttemptDisposition, AttemptIntent, AttemptReceipt};
-use lingxi_core::host::WorkflowOutputScope;
+use lingxi_core::host::TurnOutputScope;
 use lingxi_core::types::MessageId;
 use tokio::sync::Semaphore;
 
@@ -10,7 +10,7 @@ async fn setup(
 ) -> (
     Arc<CostTracker>,
     BudgetEnforcer,
-    WorkflowOutputScope,
+    TurnOutputScope,
     mpsc::Receiver<AttemptPersistRequest>,
     Arc<Semaphore>,
 ) {
@@ -27,7 +27,7 @@ async fn setup(
         tracker.clone(),
     );
     let scope = enforcer
-        .workflow_output_scopes()
+        .turn_output_scopes()
         .begin_turn(
             tracker.session_id().await,
             MessageId::new(),
@@ -142,7 +142,7 @@ fn acknowledge_at_revision(
 async fn start(
     tracker: &CostTracker,
     enforcer: &BudgetEnforcer,
-    scope: &WorkflowOutputScope,
+    scope: &TurnOutputScope,
     permits: &Arc<Semaphore>,
     id: &str,
     run_limit: u64,

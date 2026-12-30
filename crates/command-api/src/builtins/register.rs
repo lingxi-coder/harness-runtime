@@ -97,11 +97,6 @@ pub fn register_all_builtin_commands(reg: &mut CommandRegistry) {
 
     register_interactive_only_commands(reg);
 
-    // `/workflows` opens a full-screen picker in the TUI. Other registry
-    // consumers get the same empty/unavailable copy until their composition
-    // root overwrites this fallback with the live task-registry projection.
-    reg.register_builtin_handler(Arc::new(crate::builtins::WorkflowsHandler::new()));
-
     // `/powerup` is a local lesson view. The headless registry renders the
     // list/detail text and persists completions; the same builtin name remains
     // available to the TUI's registry-backed slash dispatcher.
@@ -191,7 +186,6 @@ pub(crate) fn native_builtin_catalog_order(name: &str) -> Option<usize> {
         "tasks",
         "autofix-pr",
         "teleport",
-        "workflows",
         "team-onboarding",
     ];
     ORDER.iter().position(|candidate| *candidate == name)
@@ -232,7 +226,7 @@ fn native_builtin_metadata(name: &str) -> (Option<crate::model::NativeCommandTyp
         | "permissions" | "plan" | "plugin" | "powerup" | "privacy-settings"
         | "rate-limit-options" | "release-notes" | "remote-env" | "resume" | "session"
         | "skills" | "status" | "subtask" | "tasks" | "teleport" | "terminal-setup" | "theme"
-        | "tui" | "ultraplan" | "upgrade" | "workflows" => (Some(LocalJsx), false, false),
+        | "tui" | "ultraplan" | "upgrade" => (Some(LocalJsx), false, false),
         _ => (None, false, false),
     }
 }
@@ -664,10 +658,10 @@ mod registry_tests {
     use crate::model::CommandResult;
 
     #[test]
-    fn register_all_registers_exactly_81_product_builtin_names() {
+    fn register_all_registers_exactly_80_product_builtin_names() {
         let mut reg = CommandRegistry::new();
         register_all_builtin_commands(&mut reg);
-        assert_eq!(BUILTIN_COMMAND_NAMES.len(), 81);
+        assert_eq!(BUILTIN_COMMAND_NAMES.len(), 80);
         for name in BUILTIN_COMMAND_NAMES {
             assert!(
                 reg.resolve(&(*name).into()).is_some(),
@@ -678,6 +672,7 @@ mod registry_tests {
             // Account authentication is managed by the provider-account API.
             "login",
             "logout",
+            "workflows",
             "commit",
             "doctor",
             "commit-push-pr",

@@ -1,9 +1,8 @@
 use super::cleanup::McpCleanupGuard;
 use super::{
-    workflow_transcript_subdir_override, PoolSubagentSpawner, SubagentPromptContext,
-    APPEND_SUBAGENT_PROMPT_GATE_ENV, APPEND_SUBAGENT_PROMPT_VALUE_ENV, FUSION_RESERVED_AGENT_TYPE,
+    PoolSubagentSpawner, SubagentPromptContext, APPEND_SUBAGENT_PROMPT_GATE_ENV,
+    APPEND_SUBAGENT_PROMPT_VALUE_ENV, FUSION_RESERVED_AGENT_TYPE,
 };
-use crate::builtins::WORKFLOW_SUBAGENT_TYPE;
 use crate::context::SubagentContext;
 use crate::definition::{
     AgentDefinition, AgentIsolation, AgentModel, AgentPermissionMode, AgentSource, AgentToolPolicy,
@@ -178,23 +177,6 @@ pub fn agent_listing_candidates(defs: &[AgentDefinition]) -> Vec<AgentOfferCandi
     let mut by_type: HashMap<String, &AgentDefinition> = HashMap::new();
     for def in defs {
         if def.agent_type == lingxi_core::host::FUSION_PANEL_TYPE {
-            continue;
-        }
-        // `workflow-subagent` is NOT a catalog agent. The oracle declares it
-        // (`bn`, src_173804794.js @34591) inside the workflow chunk and hands it
-        // straight to the workflow runtime; `cre()` — the built-in roster the
-        // listing is built from — never contains it, so no oracle session has
-        // ever advertised it to the model. The port keeps it in
-        // `builtin_agent_definitions` as the workflow path's resolution
-        // registry, which put an extra
-        // `- workflow-subagent: Internal subagent for workflow script
-        // orchestration. (Tools: All tools except SendUserMessage, Agent,
-        // Workflow)` line into BOTH model-facing catalogs (the inline Agent tool
-        // prompt and the `agent_listing_delta` reminder) and made an internal
-        // type selectable via `subagent_type`. Drop it here — the one place both
-        // catalogs are built — rather than from the registry the workflow runtime
-        // resolves against.
-        if def.agent_type == WORKFLOW_SUBAGENT_TYPE {
             continue;
         }
         // [Finding 25] `fusion` is reserved for the Fusion Agent surface (see
@@ -1259,7 +1241,6 @@ impl PoolSubagentSpawner {
                 .get(&agent_id)
                 .cloned()
         });
-        let workflow_dir = workflow_transcript_subdir_override();
         let origin_session_id = restored_transcript
             .as_ref()
             .and_then(|(_, owner)| *owner)
@@ -1366,13 +1347,13 @@ impl PoolSubagentSpawner {
         if let Some(selection) = &child_selection {
             def.model = AgentModel::Explicit(selection.model.clone());
         }
-        // Per-spawn system-prompt override (workflow xBp / DBp): replace the
+        // Per-spawn system-prompt override: replace the
         // resolved definition's body with the caller's override BEFORE the Notes
         // trailer is appended by `make_subagent_context`.
         if let Some(override_prompt) = &request.system_prompt_override {
             def.system_prompt = Some(override_prompt.clone());
         }
-        // Per-spawn disallowed-tools union (workflow §6): augment the resolved
+        // Per-spawn disallowed-tools union: augment the resolved
         // definition's deny list with the caller's additional names. Dedup so a
         // builtin that already has "SendUserMessage" doesn't double-list it.
         if !request.additional_disallowed_tools.is_empty() {
@@ -1632,7 +1613,7 @@ impl PoolSubagentSpawner {
         // Seed the child's REAL transcript_subdir when the host wired one.
         let restored_subdir = restored_transcript
             .and_then(|(path, _)| path.parent().map(std::path::Path::to_path_buf));
-        let subagents_dir = if let Some(pinned) = restored_subdir.or(workflow_dir) {
+        let subagents_dir = if let Some(pinned) = restored_subdir {
             Some(pinned)
         } else {
             ctx.origin_session_id

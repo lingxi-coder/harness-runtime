@@ -2233,7 +2233,6 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].0, "1. Ship it");
-        assert!(seen[0].1.auto_mode_prompt.is_none());
     }
 
     #[tokio::test]

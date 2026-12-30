@@ -243,70 +243,6 @@ async fn desktop_side_catalog_keeps_the_parent_user_and_system_turn_in_order() {
 }
 
 #[tokio::test]
-async fn default_print_prompt_reaches_live_tools_without_changing_the_selected_catalog() {
-    async fn workflow(
-        selection: Option<&str>,
-        bare: bool,
-        profile: &str,
-    ) -> lingxi_core::host::SourceToolWireDefinition {
-        let mut registry = tool_api::registry::ToolRegistry::new();
-        registry.register_builtin(Arc::new(tool_workflow::WorkflowTool::new(None)));
-        if let Some(selection) = selection {
-            registry.set_restricted_builtin_filter(Some(&[selection.to_owned()]));
-        }
-        assert!(!registry.native_headless_defaults());
-        let orch = orchestrator_with_registry(
-            Arc::new(RoutingApi::new()),
-            OrchestratorConfig {
-                model: if profile == "openai" {
-                    "gpt-test"
-                } else {
-                    "claude-opus-5-6"
-                }
-                .into(),
-                print: true,
-                bare,
-                ..Default::default()
-            },
-            registry,
-        );
-        orch.session.lock().await.model_profile = Some(profile.into());
-        crate::request_context::scope_if_missing(&orch, async {
-            let (_, _, mut all, _) = orch.build_wire_tools_with_complete().await?;
-            assert_eq!(all.len(), 1);
-            let tool = all.pop().unwrap();
-            assert_eq!(tool.name, "Workflow");
-            Ok(tool)
-        })
-        .await
-        .unwrap()
-    }
-
-    let explicit = workflow(Some("Workflow"), false, "native-print").await;
-    let original = explicit.description.string_at("").unwrap();
-    let example = "  // parallel() takes functions, not promises: await parallel(items.map(x => () => agent(...)))\n";
-    assert!(!original.contains(example));
-    for selection in [None, Some("default")] {
-        let actual = workflow(selection, false, "native-print").await;
-        assert_eq!(actual.input_schema, explicit.input_schema);
-        let text = actual.description.string_at("").unwrap();
-        assert_eq!(text.matches(example).count(), 1);
-        let (head, appendix) = text.split_once(example).unwrap();
-        assert!(head.contains("// One verifier per reviewer"));
-        assert!(head.contains("return results.filter(Boolean)"));
-        assert!(!head.contains("review.findings.map("));
-        assert_eq!(
-            appendix,
-            original.split_once("No wasted wall-clock.\n").unwrap().1
-        );
-    }
-    for (bare, profile) in [(true, "native-print"), (false, "openai")] {
-        let actual = workflow(None, bare, profile).await;
-        assert!(!actual.description.string_at("").unwrap().contains(example));
-    }
-}
-
-#[tokio::test]
 async fn native_prompt_reminder_wording_follows_transport_in_embedded_and_side_chat() {
     for (model, profile, system_turns) in [
         ("claude-opus-5-6", "system-turns", true),
@@ -316,7 +252,14 @@ async fn native_prompt_reminder_wording_follows_transport_in_embedded_and_side_c
     ] {
         for side_chat in [false, true] {
             let mut registry = tool_api::registry::ToolRegistry::new();
-            registry.register_builtin(Arc::new(tool_workflow::WorkflowTool::new(None)));
+            let context = tool_api::test_support::ctx_for_file_tools(
+                tool_api::test_support::make_dummy_fs(),
+                Arc::new(telemetry::AnalyticsBus::new()),
+                Vec::new(),
+            );
+            registry.register_builtin(Arc::new(tool_meta::tool_search::ToolSearchTool::new(
+                context,
+            )));
             let mut orch = orchestrator_with_registry(
                 Arc::new(RoutingApi::new()),
                 OrchestratorConfig {
@@ -330,15 +273,15 @@ async fn native_prompt_reminder_wording_follows_transport_in_embedded_and_side_c
             orch.session.lock().await.model_profile = Some(profile.into());
             crate::request_context::scope_if_missing(&orch, async {
                 let (_, _, all, _) = orch.build_wire_tools_with_complete().await?;
-                let workflow = all.iter().find(|t| t.name == "Workflow").unwrap();
-                let prompt = workflow.description.string_at("").unwrap();
+                let tool = all.iter().find(|t| t.name == "ToolSearch").unwrap();
+                let prompt = tool.description.string_at("").unwrap();
                 assert_eq!(
-                    prompt.contains("a message from the system confirming it"),
+                    prompt.contains("Deferred tools appear by name in a message from the system."),
                     system_turns,
                     "{model} {profile} {side_chat}"
                 );
                 assert_eq!(
-                    prompt.contains("a system-reminder confirming it"),
+                    prompt.contains("Deferred tools appear by name in <system-reminder> messages."),
                     !system_turns
                 );
                 Ok(())

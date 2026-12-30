@@ -17,11 +17,11 @@ pub mod cost;
 /// count-locked event set; kept here for string-lock testing only).
 pub mod fusion;
 /// `tengu_uncompilable_ignore_pattern` event name + its `site` values (NOT in
-/// `ALL_EVENT_NAMES` — string-lock only, mirroring `workflow`).
+/// `ALL_EVENT_NAMES` — string-lock only).
 pub mod ignore_pattern;
 /// `/loop` (Kairos) autonomous-loop telemetry event names (NOT in
 /// `ALL_EVENT_NAMES` — separate from the count-locked event set; kept here for
-/// string-lock testing only, mirroring `workflow`).
+/// string-lock testing only).
 pub mod kairos;
 /// `tengu_mcp_*` analytics-event schemas (2.1.252 parity audit). The registry
 /// now pins 44 of the oracle's 55 provider-neutral MCP analytics events; see
@@ -38,16 +38,13 @@ pub mod permission;
 pub mod plugin;
 /// Queue-operation telemetry event names (NOT in `ALL_EVENT_NAMES` — these are
 /// LingXi-native `lingxi_queue_*` observability events, kept apart from the
-/// count-locked `tengu_*` set; mirrors `workflow`).
+/// count-locked `tengu_*` set).
 pub mod queue;
 pub mod release;
 pub mod session;
 pub mod settings;
 pub mod tool;
 pub mod tui;
-/// Workflow telemetry event names (NOT in `ALL_EVENT_NAMES` — separate from
-/// the count-locked event set; kept here for string-lock testing only).
-pub mod workflow;
 
 /// Flat list of every `tengu_*` event name in registration order:
 /// api → agent → session → tool → cost → oauth → memory → settings →

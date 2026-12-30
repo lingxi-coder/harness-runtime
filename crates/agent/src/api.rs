@@ -14,7 +14,7 @@
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
-use lingxi_core::host::{SubagentObservation, SubagentSpawnObserver, WorkflowQueryWatchdog};
+use lingxi_core::host::{SubagentObservation, SubagentQueryWatchdog, SubagentSpawnObserver};
 use lingxi_core::types::{AgentId, SessionId};
 use llm_runtime::{HistoryEvent, LlmError, ToolDeclaration};
 use std::path::PathBuf;
@@ -194,23 +194,16 @@ pub trait SubagentApiClient: Send + Sync {
     /// no-op and the query loop does not depend on a concrete sink.
     fn record_usage_limit_near_wrap_up(&self) {}
 
-    /// Workflow-only watchdog policy attached by the spawn adapter. Ordinary
-    /// clients return `None`, so non-workflow subagents retain their existing
-    /// transport/retry behavior.
-    fn workflow_query_watchdog(&self) -> Option<WorkflowQueryWatchdog> {
+    /// Optional watchdog policy attached by the spawn adapter. Other clients
+    /// return `None` to retain their transport and retry behavior.
+    fn query_watchdog(&self) -> Option<SubagentQueryWatchdog> {
         None
     }
 
     /// Publish a typed retry observation. The default is a no-op; the
-    /// per-workflow wrapper fans the event out to the spawn observers without
+    /// per-spawn wrapper fans the event out to the spawn observers without
     /// adding another polling/event channel.
-    async fn observe_workflow_query_retry(
-        &self,
-        _agent_id: AgentId,
-        _attempt: u32,
-        _reason: String,
-    ) {
-    }
+    async fn observe_query_retry(&self, _agent_id: AgentId, _attempt: u32, _reason: String) {}
 
     /// Issue one round-trip with every model, routing and execution option.
     /// The returned stream contains the provider's decoded history events.
@@ -258,20 +251,20 @@ pub struct SubagentApiCallOpts {
     pub query_source_label: Option<String>,
 }
 
-/// Per-spawn API wrapper that enables the workflow query watchdog and routes
+/// Per-spawn API wrapper that enables the query watchdog and routes
 /// retry notifications onto the same typed observer stream as child lifecycle
 /// events. It deliberately delegates every model operation to the original
 /// client so provider/profile/forced-tool routing stays unchanged.
-pub(crate) struct WorkflowWatchdogApiClient {
+pub(crate) struct WatchdogApiClient {
     inner: Arc<dyn SubagentApiClient>,
-    policy: WorkflowQueryWatchdog,
+    policy: SubagentQueryWatchdog,
     observer_events: ObserverEventSink,
 }
 
-impl WorkflowWatchdogApiClient {
+impl WatchdogApiClient {
     pub(crate) fn new(
         inner: Arc<dyn SubagentApiClient>,
-        policy: WorkflowQueryWatchdog,
+        policy: SubagentQueryWatchdog,
         observers: Vec<Arc<dyn SubagentSpawnObserver>>,
     ) -> Self {
         Self::with_observer_events(inner, policy, ObserverEventSink::new(observers))
@@ -279,7 +272,7 @@ impl WorkflowWatchdogApiClient {
 
     pub(crate) fn with_observer_events(
         inner: Arc<dyn SubagentApiClient>,
-        policy: WorkflowQueryWatchdog,
+        policy: SubagentQueryWatchdog,
         observer_events: ObserverEventSink,
     ) -> Self {
         Self {
@@ -291,7 +284,7 @@ impl WorkflowWatchdogApiClient {
 }
 
 #[async_trait]
-impl SubagentApiClient for WorkflowWatchdogApiClient {
+impl SubagentApiClient for WatchdogApiClient {
     fn prompt_target(
         &self,
         model: &str,
@@ -333,11 +326,11 @@ impl SubagentApiClient for WorkflowWatchdogApiClient {
         self.inner.record_usage_limit_near_wrap_up();
     }
 
-    fn workflow_query_watchdog(&self) -> Option<WorkflowQueryWatchdog> {
+    fn query_watchdog(&self) -> Option<SubagentQueryWatchdog> {
         Some(self.policy)
     }
 
-    async fn observe_workflow_query_retry(&self, agent_id: AgentId, attempt: u32, reason: String) {
+    async fn observe_query_retry(&self, agent_id: AgentId, attempt: u32, reason: String) {
         self.observer_events.try_emit(SubagentObservation::Retry {
             agent_id,
             attempt,
@@ -392,14 +385,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workflow_wrapper_preserves_the_complete_stream_request() {
+    async fn watchdog_wrapper_preserves_the_complete_stream_request() {
         for forced_tool in [None, Some("StructuredOutput".to_owned())] {
             let inner = Arc::new(CapturedRequest(std::sync::Mutex::new(None)));
-            let wrapper = WorkflowWatchdogApiClient::new(
-                inner.clone(),
-                WorkflowQueryWatchdog::default(),
-                Vec::new(),
-            );
+            let wrapper =
+                WatchdogApiClient::new(inner.clone(), SubagentQueryWatchdog::default(), Vec::new());
             let run = lingxi_core::host::ModelAttemptRun::new(Arc::new(()));
             let attempt = run
                 .context(lingxi_core::host::ModelAttemptStage::Panel, Some(2))

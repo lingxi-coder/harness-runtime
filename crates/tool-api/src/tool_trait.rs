@@ -822,10 +822,6 @@ pub struct PromptOptions {
     /// search-tool opt-in, entrypoint, and host Bash support. It is independent
     /// of the advertised Bash tool and Auto Mode's model-specific policy.
     pub plan_mode_hybrid_search: Option<bool>,
-    /// Whether this exact request can load the bundled `workflow-authoring` skill.
-    /// This is captured per request so concurrent queries cannot observe another
-    /// request's Skill-tool availability.
-    pub workflow_authoring_available: bool,
     /// Skill suggestions from the owning session's current eligible skill set.
     /// Callers suppress these when the request does not offer the `Skill` tool.
     pub bash_precommit_skills: BashPrecommitSkills,

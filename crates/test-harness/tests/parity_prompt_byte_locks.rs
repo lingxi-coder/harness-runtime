@@ -39,7 +39,6 @@ fn prompt_tool_names() -> Vec<String> {
         "TaskUpdate",
         "WebFetch",
         "WebSearch",
-        "Workflow",
         "Write",
     ]
     .into_iter()
@@ -318,6 +317,10 @@ impl tool_api::Tool for PromptAgentTool {
 /// the four explicit styles and the live request preview. The independent
 /// native captures are documented in docs/parity/conversation-prompts-2.1.358.md.
 ///
+/// Removing the retired script tools from the delegation instruction shortened
+/// the Opus 5 body and all four style variants by 29 bytes each. Restoring only
+/// that clause reproduces every prior length and digest.
+///
 /// Claude emits one extra first block carrying a private
 /// `x-anthropic-billing-header` attestation. LingXi deliberately does not
 /// spoof that private billing identity. This fixture uses no provider route
@@ -366,8 +369,8 @@ fn production_prompt_bodies_match_their_byte_locks() {
         ),
         (
             "claude-opus-5",
-            10_088,
-            "e58102b3b12ef24c5c9b0f6cbdca496226ab1b5454166abeabe3b17197e5a7e0",
+            10_059,
+            "0c441fb98d63a801d630e87aaad3558d326923e83e8782a5c1731a8330cd540f",
         ),
         (
             "claude-sonnet-4-6",
@@ -574,23 +577,23 @@ fn production_output_style_bodies_match_their_byte_locks() {
         // cc2.1.270 built-ins this port had never shipped.
         (
             "Proactive",
-            11_496,
-            "875d242c34243f23c2b0f3bd82e0f0a9fb19cd28c36766c2f042b4542fa22376",
+            11_467,
+            "ad09a2237498585e63da928546bc028632d98a05b9992c01664b4111bbf468c4",
         ),
         (
             "Concise",
-            11_513,
-            "0ec83679cdea3d2d1cfe364115d1d573b22fba6ef27a3d82499925f707fab72d",
+            11_484,
+            "5a54d19474cb80199b55dcd452c0debe3ba61f3bba4e660ed827b9a6e32c0212",
         ),
         (
             "Explanatory",
-            11_353,
-            "6bf3ae0ae433531c93c99c9144d1a3980768d85d6ce3d9fffb33a525adc0ef20",
+            11_324,
+            "f8089a08a9bc9d3d7bd8eaa26545d6e830b3ab23a9cad49c948ea46f08915eb5",
         ),
         (
             "Learning",
-            15_229,
-            "f2e58377b3e4a24095116de15a10aa78c2bbae0fe4ef54c39d0d0d98316f4b8d",
+            15_200,
+            "1354823f9a7884b8a1a7259745abe9f1903a07bb47e33a0cd462adacea5a6c47",
         ),
     ];
 

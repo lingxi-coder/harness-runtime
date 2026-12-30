@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 /// Claude Code 2.1.217 print-loop budget cleanup (`Wam` + `rcr`). After every
 /// main turn, compare the cumulative cost directly with `--max-budget-usd` and
-/// stop every running background local agent/workflow once the ceiling is
+/// stop every running background local agent once the ceiling is
 /// reached. This deliberately does not depend on the main turn returning
 /// `error_max_budget_usd`: a natural `end_turn` can itself push the cumulative
 /// cost over the ceiling.

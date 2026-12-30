@@ -95,7 +95,7 @@ fn native_skill_turn_projections(
     Ok((command_row, body_row))
 }
 
-/// Preserve source identity for directory skills and explicit workflow
+/// Preserve source identity for directory skills and synced skill
 /// expansions. Legacy Markdown and MCP prompts remain ordinary task content.
 fn directory_skill_identity(
     command: &crate::model::SlashCommand,
@@ -107,9 +107,7 @@ fn directory_skill_identity(
         .skill_root
         .clone()
         .or_else(|| {
-            (command.loaded_from.as_deref() == Some("syncedSkills")
-                || command.native_slash_kind == Some(crate::NativeSlashKind::Workflow))
-            .then(std::path::PathBuf::new)
+            (command.loaded_from.as_deref() == Some("syncedSkills")).then(std::path::PathBuf::new)
         })
         .map(|path| lingxi_core::host::SlashSkillIdentity {
             name: command.name.clone(),
@@ -524,7 +522,7 @@ impl RegistrySlashDispatcher {
         self
     }
 
-    /// Supply the current Workflow-authoring eligibility facts for each
+    /// Supply the current tool availability for each
     /// dynamic prompt expansion. This is awaited per dispatch so tool filtering
     /// and policy changes are not frozen at command registration.
     #[must_use]
@@ -1145,8 +1143,6 @@ impl RegistrySlashDispatcher {
                                 is_preload: false,
                                 main_loop_model: model.as_deref(),
                                 available_tool_names: availability.available_tool_names.as_deref(),
-                                workflow_authoring_base_allowed: availability
-                                    .workflow_authoring_base_allowed,
                             },
                         )
                         .await

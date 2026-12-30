@@ -2,7 +2,7 @@
 use super::{settings_watch, DesktopConfig};
 use command_api::{CommandRegistry, CommandSource};
 use lingxi_core::host::session_context::ConversationMode;
-use lingxi_core::settings::{EffectiveSettings, SettingsError};
+use lingxi_core::settings::SettingsError;
 use orchestrator::prompt::skill_listing::{preparation_snapshot, SkillListingProvider};
 use std::collections::{HashMap, HashSet};
 
@@ -116,36 +116,6 @@ use skill::{
 use std::path::Path;
 use std::sync::{Arc, Weak};
 use tokio::sync::RwLock;
-use tool_workflow::WorkflowTool;
-
-pub(super) fn managed_workflows_disabled(
-    managed_snapshot: &settings_watch::ManagedSettingsSnapshot,
-) -> bool {
-    managed_snapshot
-        .effective_projection()
-        .and_then(|projection| projection.subprojection("/disableWorkflows").ok())
-        .and_then(|projection| projection.at_pointer("").and_then(|value| value.as_bool()))
-        .unwrap_or(false)
-}
-
-pub(super) fn apply_workflow_policy(
-    tool: WorkflowTool,
-    settings: &EffectiveSettings,
-    managed_disabled: bool,
-) -> WorkflowTool {
-    let (enabled, _) = super::resolve_workflow_session_enabled_from_effective(settings);
-    let tool = tool
-        .with_disable_workflows(managed_disabled)
-        .with_session_enabled(enabled);
-    if crate::bundled_skills_policy::bundled_workflows_admitted(
-        settings.settings.disable_bundled_skills == Some(true),
-        None,
-    ) {
-        tool
-    } else {
-        tool.with_allowed_builtin_workflow_names(Vec::new())
-    }
-}
 
 pub(super) fn register_host_skills(
     reg: &mut CommandRegistry,
@@ -252,7 +222,7 @@ pub async fn desktop_skill_sources(
 }
 
 /// Per-preview extraction cache. Each workspace still resolves its own
-/// project settings, plugin allowlist, aliases and workflow precedence.
+/// project settings, plugin allowlist and aliases.
 #[derive(Default)]
 pub struct DesktopSkillPreviewBatch {
     base: std::sync::OnceLock<CommandRegistry>,
@@ -286,7 +256,6 @@ impl DesktopSkillPreviewBatch {
             .managed
             .get_or_init(|| settings_watch::managed_settings_snapshot_for_config(&cfg))
             .await;
-        let settings = super::load_effective_settings_for_config(&cfg, Some(managed))?;
         let strict = plugin::StrictPluginOnlyPolicy::from_settings_tiers(
             managed.effective_json().iter().map(String::as_str),
         )
@@ -332,28 +301,6 @@ impl DesktopSkillPreviewBatch {
             &Arc::new(telemetry::AnalyticsBus::disabled()),
         )
         .await;
-        let registered = Arc::new(workflow::PluginWorkflowRegistry::new());
-        for (id, manifest, root) in &plugins {
-            registered.register(
-                *id,
-                plugin::manager::validated_plugin_workflows(manifest, root).await,
-            );
-        }
-        let workflow = apply_workflow_policy(
-            WorkflowTool::new(None).with_plugin_workflows(registered),
-            &settings,
-            managed_workflows_disabled(managed),
-        );
-        let descriptors = workflow.refresh_workflow_catalog(cwd);
-        project_names.extend(
-            descriptors
-                .iter()
-                .filter(|d| d.source == tool_workflow::WorkflowCatalogSource::ProjectSettings)
-                .filter_map(|d| d.name.string_at("").map(str::to_owned)),
-        );
-        reg.replace_native_workflow_commands(crate::workflow_slash::workflow_slash_commands(
-            &descriptors,
-        ));
         Ok(DesktopSkillSources {
             registry: reg,
             plugins,

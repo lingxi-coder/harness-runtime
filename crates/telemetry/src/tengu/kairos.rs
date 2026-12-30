@@ -1,7 +1,7 @@
 //! `tengu_kairos_*` and `tengu_loop_*` event name constants — the `/loop`
 //! (Kairos) autonomous-loop subsystem.
 //!
-//! Like [`workflow`](crate::tengu::workflow) these are NOT added to the
+//! These are NOT added to the
 //! count-locked `ALL_EVENT_NAMES` / `tengu_events.json` fixture (that snapshot is
 //! from an OLDER claude event set; adding these would break the 363-entry
 //! byte-parity lock). They live here for string-lock testing only.

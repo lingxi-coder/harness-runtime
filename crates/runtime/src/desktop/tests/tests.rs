@@ -2,7 +2,6 @@ use super::{
     build, build_shared_credential_stack_for_config, desktop_fusion_runtime_config,
     desktop_tool_registry, ephemeral_session_home, filter_fusion_catalog,
     model_deprecation_warning, parse_worktree_slash_action, resolve_memory_feature_gates,
-    resolve_workflow_session_enabled, resolve_workflow_size_guideline,
     sandbox_network_ask_callback, CoordinatorWiring, DesktopConfig, DesktopSessionComposition,
     FusionCatalogModelSource, WorktreeSlashAction, QUERY_SOURCE_REPL_MAIN_THREAD, QUERY_SOURCE_SDK,
     WORKTREE_SLASH_USAGE,
@@ -11,27 +10,6 @@ use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use serde_json::Value;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-
-fn test_workflow_runtime(
-    registry: Arc<tokio::sync::RwLock<command_api::CommandRegistry>>,
-    cwd: std::path::PathBuf,
-) -> (
-    Arc<tool_workflow::WorkflowTool>,
-    Arc<crate::workflow_catalog::WorkflowCommandSnapshot>,
-) {
-    let current_cwd = Arc::new(std::sync::Mutex::new(cwd));
-    let workflow_tool = Arc::new(
-        tool_workflow::WorkflowTool::new(None)
-            .with_current_cwd(current_cwd.clone())
-            .with_allowed_builtin_workflow_names(Vec::new()),
-    );
-    let workflow_snapshot = Arc::new(crate::workflow_catalog::WorkflowCommandSnapshot::new(
-        registry,
-        Arc::new(tokio::sync::RwLock::new(Some(workflow_tool.clone()))),
-        current_cwd,
-    ));
-    (workflow_tool, workflow_snapshot)
-}
 
 fn generated_test_source(value: Value) -> Utf16JsonProjection {
     Utf16JsonProjection::from_serde_value(&value).expect("generated test JSON is valid")
@@ -123,48 +101,10 @@ async fn desktop_config_forwards_process_local_credential_policy() {
     );
 }
 
-/// Source-wiring guard for the desktop workflow composition. Snapshot
-/// publication/cwd refresh and reload-finalizer lifecycle are tested in
-/// `workflow_catalog`.
-#[test]
-fn desktop_build_shares_plugin_workflow_registry_and_validated_script() {
-    const SRC: &str = concat!(
-        include_str!("../mod.rs"),
-        "\n",
-        include_str!("../assembly.rs")
-    );
-    let build_src = SRC
-        .split_once("\n#[cfg(test)]\nmod tests")
-        .map_or(SRC, |(production, _)| production);
-    let registry_var = "plugin_workflow_registr".to_string() + "y";
-    let construct =
-        format!("let {registry_var} = Arc::new(workflow::PluginWorkflowRegistry::new());");
-    let builder = format!(".with_plugin_workflows({registry_var}.clone())");
-    assert_eq!(
-        build_src.matches(&construct).count(),
-        1,
-        "build() must construct exactly ONE shared plugin-workflow registry ({construct})"
-    );
-    assert_eq!(
-        build_src.matches(&builder).count(),
-        3,
-        "`{builder}` must appear 3× in build(): LocalWorkflowHandler, WorkflowTool, PluginManager"
-    );
-    assert_eq!(
-        build_src
-            .matches("spec.resolved_workflow_script.take()")
-            .count(),
-        1,
-        "the task launcher must consume the validated script snapshot exactly once"
-    );
-}
-
 /// Finding [23] (and round-4 review finding [15], which caught the same
 /// class re-opened for two more cells): every `DeferredToolInvoker` that
 /// backs a task NEVER owned by an interactive turn must be bound with
-/// `.with_background_owned(true)` — `local_workflow_invoker`
-/// (`LocalWorkflow` script + its `agent()` subagents + its `fusion()`
-/// panels, `local_workflow.rs:3391` / `:2658-2663`), `fusion_invoker`
+/// `.with_background_owned(true)` — `fusion_invoker`
 /// (every `/fusion` background-task panel, `tasks::handlers::local_fusion`),
 /// `dream_invoker` (cron-spawned `TaskType::Dream` tasks — nothing
 /// interactive ever spawns a `Dream`), and `local_agent_invoker` (the
@@ -174,10 +114,8 @@ fn desktop_build_shares_plugin_workflow_registry_and_validated_script() {
 /// exists to close.
 ///
 /// No runtime test can observe this without standing up the whole
-/// desktop stack plus a live TUI permission gate — same source-wiring
-/// approach as `desktop_build_shares_plugin_workflow_registry_and_validated_script`
-/// above — so this reads the composition root's own source instead, and
-/// checks all four cells so the next background invoker added to
+/// desktop stack plus a live TUI permission gate. This test reads the production source and
+/// checks all three cells so the next background invoker added to
 /// `build()` cannot silently miss the flag.
 #[test]
 fn background_task_invokers_are_wired_background_owned() {
@@ -194,12 +132,7 @@ fn background_task_invokers_are_wired_background_owned() {
     // if ever copy-pasted verbatim into a comment near a binding.
     let flag = "with_background_owned".to_string() + "(true)";
 
-    for cell in [
-        "local_workflow_invoker",
-        "fusion_invoker",
-        "dream_invoker",
-        "local_agent_invoker",
-    ] {
+    for cell in ["fusion_invoker", "dream_invoker", "local_agent_invoker"] {
         let marker = format!("{cell}.set(Arc::new(");
         let start = build_src
             .find(&marker)
@@ -329,7 +262,7 @@ fn a_default_configuration_enables_the_memory_prefetch() {
 
 /// The decision must come from the real gate, not the old env var. Checked
 /// against the composition root's own source, because `build()` is not
-/// unit-constructible here — the same technique the plugin-workflow wiring
+/// unit-constructible here — the same technique the background invoker wiring
 /// test above uses, with the needles assembled at runtime so they cannot
 /// match themselves inside `include_str!`.
 #[test]
@@ -393,136 +326,6 @@ async fn session_memory_composition_uses_token_gate_defaults() {
     assert_eq!(config.minimum_message_tokens_to_init, 10_000);
     assert_eq!(config.minimum_tokens_between_update, 5_000);
     assert_eq!(config.tool_calls_between_updates, 3);
-}
-
-#[test]
-fn workflow_size_uses_custom_home_flag_and_managed_precedence() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let cwd = tmp.path().join("project");
-    let lingxi_home = tmp.path().join("custom-home");
-    std::fs::create_dir_all(cwd.join(branding::DOT_DIR)).unwrap();
-    std::fs::create_dir_all(&lingxi_home).unwrap();
-    std::fs::write(
-        lingxi_home.join("settings.json"),
-        r#"{"workflowSizeGuideline":"small"}"#,
-    )
-    .unwrap();
-    std::fs::write(
-        cwd.join(branding::DOT_DIR).join("settings.local.json"),
-        r#"{"workflowSizeGuideline":"medium"}"#,
-    )
-    .unwrap();
-    let flag: lingxi_core::settings::SettingsJson =
-        serde_json::from_str(r#"{"workflowSizeGuideline":"large"}"#).unwrap();
-    let managed: lingxi_core::settings::SettingsJson =
-        serde_json::from_str(r#"{"workflowSizeGuideline":"small"}"#).unwrap();
-    let cfg = DesktopConfig {
-        idle_compaction_enabled: false,
-        cwd: cwd.clone(),
-        lingxi_home,
-        flag_settings: Some(flag),
-        ..DesktopConfig::default()
-    };
-
-    let (without_managed, is_managed, is_default) =
-        resolve_workflow_size_guideline(&cfg, &cwd, &[]).expect("settings merge should succeed");
-    assert_eq!(
-        without_managed,
-        tool_workflow::WorkflowSizeGuideline::Large,
-        "flag > local > user"
-    );
-    assert!(!is_managed);
-    assert!(!is_default);
-
-    let (with_managed, is_managed, is_default) =
-        resolve_workflow_size_guideline(&cfg, &cwd, &[managed])
-            .expect("settings merge should succeed");
-    assert_eq!(with_managed, tool_workflow::WorkflowSizeGuideline::Small);
-    assert!(is_managed);
-    assert!(!is_default);
-}
-
-#[test]
-fn workflow_size_tracks_the_builtin_default_separately_from_explicit_medium() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let cwd = tmp.path().join("project");
-    let lingxi_home = tmp.path().join("home");
-    std::fs::create_dir_all(&cwd).unwrap();
-    std::fs::create_dir_all(&lingxi_home).unwrap();
-    let cfg = DesktopConfig {
-        idle_compaction_enabled: false,
-        cwd: cwd.clone(),
-        lingxi_home,
-        ..DesktopConfig::default()
-    };
-
-    let (guideline, managed, is_default) =
-        resolve_workflow_size_guideline(&cfg, &cwd, &[]).expect("settings merge should succeed");
-    assert_eq!(guideline, tool_workflow::WorkflowSizeGuideline::Medium);
-    assert!(!managed);
-    assert!(is_default);
-}
-
-#[test]
-fn workflow_session_enabled_uses_custom_home_flag_and_managed_precedence() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let cwd = tmp.path().join("project");
-    let lingxi_home = tmp.path().join("custom-home");
-    std::fs::create_dir_all(cwd.join(branding::DOT_DIR)).unwrap();
-    std::fs::create_dir_all(&lingxi_home).unwrap();
-    std::fs::write(
-        lingxi_home.join("settings.json"),
-        r#"{"enableWorkflows":false}"#,
-    )
-    .unwrap();
-    std::fs::write(
-        cwd.join(branding::DOT_DIR).join("settings.local.json"),
-        r#"{"enableWorkflows":true}"#,
-    )
-    .unwrap();
-    let flag: lingxi_core::settings::SettingsJson =
-        serde_json::from_str(r#"{"enableWorkflows":false}"#).unwrap();
-    let managed: lingxi_core::settings::SettingsJson =
-        serde_json::from_str(r#"{"enableWorkflows":true}"#).unwrap();
-    let cfg = DesktopConfig {
-        idle_compaction_enabled: false,
-        cwd: cwd.clone(),
-        lingxi_home,
-        flag_settings: Some(flag),
-        ..DesktopConfig::default()
-    };
-
-    assert_eq!(
-        resolve_workflow_session_enabled(&cfg, &cwd, &[]).expect("settings merge should succeed"),
-        (false, false),
-        "flag > local > user"
-    );
-    assert_eq!(
-        resolve_workflow_session_enabled(&cfg, &cwd, &[managed])
-            .expect("settings merge should succeed"),
-        (true, true),
-        "managed > flag > local > user"
-    );
-}
-
-#[test]
-fn workflow_session_enabled_defaults_true() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let cwd = tmp.path().join("project");
-    let lingxi_home = tmp.path().join("home");
-    std::fs::create_dir_all(&cwd).unwrap();
-    std::fs::create_dir_all(&lingxi_home).unwrap();
-    let cfg = DesktopConfig {
-        idle_compaction_enabled: false,
-        cwd: cwd.clone(),
-        lingxi_home,
-        ..DesktopConfig::default()
-    };
-
-    assert_eq!(
-        resolve_workflow_session_enabled(&cfg, &cwd, &[]).expect("settings merge should succeed"),
-        (true, false)
-    );
 }
 
 #[test]
@@ -605,8 +408,6 @@ async fn safe_mode_and_bare_skip_custom_command_discovery() {
             Arc::new(orchestrator::test_support::MockOrchestratorHandle::new());
         let shared_registry =
             Arc::new(tokio::sync::RwLock::new(command_api::CommandRegistry::new()));
-        let (workflow_tool, workflow_snapshot) =
-            test_workflow_runtime(shared_registry.clone(), cwd.clone());
         let reg = super::desktop_command_registry(
             false,
             false,
@@ -618,8 +419,6 @@ async fn safe_mode_and_bare_skip_custom_command_discovery() {
             &[],
             Default::default(),
             shared_registry,
-            workflow_tool,
-            workflow_snapshot,
             Arc::new(tool_api::ToolRegistry::new()),
         )
         .await
@@ -683,8 +482,6 @@ async fn an_add_dir_root_contributes_its_skills() {
             Arc::new(orchestrator::test_support::MockOrchestratorHandle::new());
         let shared_registry =
             Arc::new(tokio::sync::RwLock::new(command_api::CommandRegistry::new()));
-        let (workflow_tool, workflow_snapshot) =
-            test_workflow_runtime(shared_registry.clone(), cwd.clone());
         let reg = super::desktop_command_registry(
             false,
             false,
@@ -696,8 +493,6 @@ async fn an_add_dir_root_contributes_its_skills() {
             &roots,
             Default::default(),
             shared_registry,
-            workflow_tool,
-            workflow_snapshot,
             Arc::new(tool_api::ToolRegistry::new()),
         )
         .await
@@ -1035,52 +830,6 @@ fn permission_mode_threads_into_context_and_policy() {
         ),
         "killswitch must override BypassPermissions back to Ask"
     );
-}
-
-/// Composition regression for the desktop/CLI registration path: the
-/// Workflow instance built by `harness_runtime::desktop::build` must use the same
-/// enforcing gate as the rest of the runtime. A directory at `scriptPath`
-/// makes any pre-authorization read fail, while the flag-settings deny
-/// proves the live Read policy is consulted first.
-#[tokio::test]
-async fn desktop_workflow_script_path_is_read_gated_before_launcher_io() {
-    use permission::PermissionResult;
-    use tool_api::Tool as _;
-
-    let (_tmp, mut cfg) = test_config(false);
-    let script_path = cfg.cwd.join("secret.js");
-    std::fs::create_dir(&script_path).expect("directory path must be unreadable as a script");
-    cfg.flag_settings = Some(
-        serde_json::from_value(serde_json::json!({
-            "permissions": { "deny": ["Read(./secret.js)"] }
-        }))
-        .expect("flag settings deny rule must parse"),
-    );
-
-    let output: Arc<dyn lingxi_core::host::OutputStream> =
-        Arc::new(orchestrator::test_support::MockOutputStream::new());
-    let permission_sink: Arc<dyn client::adapter::PermissionRequestSink> =
-        Arc::new(RecordingPermissionSink::default());
-    let runtime = build(cfg, output, permission_sink)
-        .await
-        .expect("desktop build must succeed without reading scriptPath");
-    let input = generated_test_source(serde_json::json!({
-        "scriptPath": script_path.to_string_lossy().into_owned()
-    }));
-    let ctx = tool_api::test_support::fresh_ctx();
-
-    runtime
-        .wired_workflow_tool
-        .validate_input(&input, &ctx)
-        .await
-        .expect("scriptPath shape validation must not touch the directory");
-    let decision = runtime
-        .wired_workflow_tool
-        .check_permissions(&input, &ctx)
-        .await;
-    assert!(matches!(decision, PermissionResult::Deny { .. }));
-    let rendered = format!("{decision:?}");
-    assert!(!rendered.contains("secret workflow contents"));
 }
 
 /// A deny rule must hold in the folder to which an earlier command went.
@@ -2726,7 +2475,7 @@ async fn blocked_launch_and_active_cost_attempt_respect_shutdown_deadline() {
     );
     let session_id = tracker.session_id().await;
     let output = budget
-        .workflow_output_scopes()
+        .turn_output_scopes()
         .begin_turn(session_id, lingxi_core::types::MessageId::new(), Some(100))
         .await
         .expect("create durable output scope");
@@ -6352,7 +6101,6 @@ async fn restricted_build_hides_default_restricted_builtins_from_advertising() {
         "REPL",
         "RemoteTrigger",
         "WebFetch",
-        "Workflow",
     ] {
         assert!(
             !tool_names.iter().any(|name| name == hidden),
@@ -6438,13 +6186,7 @@ async fn restricted_build_keeps_explicit_tool_allowlist_visible() {
             "explicit restricted --tools must keep {allowed} advertised"
         );
     }
-    for hidden in [
-        "Agent",
-        "CronCreate",
-        "PowerShell",
-        "RemoteTrigger",
-        "Workflow",
-    ] {
+    for hidden in ["Agent", "CronCreate", "PowerShell", "RemoteTrigger"] {
         assert!(
             !tool_names.iter().any(|name| name == hidden),
             "only explicitly-allowed restricted builtins may stay visible"
@@ -8716,7 +8458,6 @@ async fn plugin_runtime_refresh_swaps_enabled_set_live() {
     ));
     let rt = super::PluginRuntime {
         manager: manager.clone(),
-        workflow_command_snapshot: test_workflow_runtime(command_registry.clone(), cwd.clone()).1,
         analytics_bus: Arc::new(telemetry::AnalyticsBus::with_default_sink()),
         plugins_dir: plugins_dir.clone(),
         home: home.clone(),
@@ -8804,7 +8545,6 @@ async fn plugin_runtime_refresh_aborts_enable_phase_after_disable_failure_then_r
     .await;
     let rt = super::PluginRuntime {
         manager: manager.clone(),
-        workflow_command_snapshot: test_workflow_runtime(command_registry.clone(), cwd.clone()).1,
         analytics_bus: Arc::new(telemetry::AnalyticsBus::with_default_sink()),
         plugins_dir: plugins_dir.clone(),
         home: home.clone(),
@@ -8927,7 +8667,6 @@ async fn concurrent_plugin_runtime_refresh_is_single_flight_and_leaves_one_owner
     .await;
     let rt = Arc::new(super::PluginRuntime {
         manager: manager.clone(),
-        workflow_command_snapshot: test_workflow_runtime(command_registry.clone(), cwd.clone()).1,
         analytics_bus: Arc::new(telemetry::AnalyticsBus::with_default_sink()),
         plugins_dir: plugins_dir.clone(),
         home: home.clone(),
@@ -9474,7 +9213,6 @@ async fn plugin_runtime_refresh_strips_agent_escalation_from_live_catalog() {
     .await;
     let rt = super::PluginRuntime {
         manager: manager.clone(),
-        workflow_command_snapshot: test_workflow_runtime(command_registry.clone(), cwd.clone()).1,
         analytics_bus: Arc::new(telemetry::AnalyticsBus::with_default_sink()),
         plugins_dir: plugins_dir.clone(),
         home: home.clone(),
@@ -9607,7 +9345,6 @@ async fn plugin_runtime_refresh_benign_agent_does_enter_catalog() {
     .await;
     let rt = super::PluginRuntime {
         manager: manager.clone(),
-        workflow_command_snapshot: test_workflow_runtime(command_registry.clone(), cwd.clone()).1,
         analytics_bus: Arc::new(telemetry::AnalyticsBus::with_default_sink()),
         plugins_dir: plugins_dir.clone(),
         home: home.clone(),
@@ -9644,8 +9381,7 @@ async fn plugin_runtime_refresh_benign_agent_does_enter_catalog() {
 /// shipping every component type `PluginManager::enable` materializes —
 /// commands, a skill (`skills/<dir>/SKILL.md`), a benign agent, an
 /// `output-styles/*.md` style, a `hooks/hooks.json` hook, a `.mcp.json`
-/// server, and a `.lsp.json` server — plus a `workflows/` script that is
-/// materialized into the shared plugin-workflow registry.
+/// server, and a `.lsp.json` server.
 ///
 /// ⚠️ Fixture invariant, load-bearing for the test below: wherever a
 /// component's registered name and its filename/directory are separate
@@ -9750,35 +9486,19 @@ fn write_full_component_third_party_plugin(
     )
     .unwrap();
 
-    // Workflows — the P0a-new slot. `detect_components` populates
-    // `PluginManifest::components.workflows` for this by default-
-    // directory discovery, same as commands/agents/skills.
-    //
-    // The file stem and script's `meta.name` deliberately differ
-    // (`build.js` vs `assemble`). The live registry assertion below pins
-    // registration under the script-declared name, not the filename.
-    std::fs::create_dir_all(dir.join("workflows")).unwrap();
-    std::fs::write(
-        dir.join("workflows").join("build.js"),
-        "export const meta = {\n  name: 'assemble',\n  description: 'd',\n};\n",
-    )
-    .unwrap();
-
     dir
 }
 
 /// §19.11 / P0a.9 — desktop is the only product that actually runs
 /// third-party plugins, and Phase 0a changed the whole generic
-/// `plugin/` regression surface underneath it (the workflows slot,
-/// warn-and-strip agent privileges, `register_verified_builtin`'s
+/// `plugin/` regression surface underneath it (warn-and-strip agent privileges, `register_verified_builtin`'s
 /// second door). This test loads ONE plugin shipping every component
 /// type desktop supports, through the SAME two seams the real bootstrap
 /// uses — `discover_plugin_set` → `PluginManager::enable`, here via
 /// `PluginRuntime::refresh` exactly like the three tests above — wired
 /// to the same registry shapes `lib.rs`'s §6.5 composition-root block
 /// wires (`with_agent_catalog`, the manager's own command / skill /
-/// hook / output-style / MCP / LSP registries plus the shared
-/// plugin-workflow registry), and asserts each
+/// hook / output-style / MCP / LSP registries), and asserts each
 /// component reaches ITS OWN live registry by the fixture's own
 /// identifier (command/skill/agent name, a hook command marker, the
 /// MCP/LSP scoped server name) — never a single "registries are
@@ -9800,12 +9520,11 @@ fn write_full_component_third_party_plugin(
 /// | hooks     | `"matcher":"Write"` → `"*"` | "the plugin hook's tool-name matcher must be the fixture's `Write`" |
 /// | MCP       | server `"disabled": true` | "…must have gone through the live connect_all path (not … the inert `Disconnected{last_error:None}` seed)" |
 /// | LSP       | drop `extensionToLanguage` (`validate_lsp_config` then silently drops the record) | "the plugin's LSP server must reach the live LSP registry as `plugin:acmeplugin:pyls`" |
-/// | workflows | `meta.name: 'assemble'` → `'build'` (= the file stem) | "…must namespace to acmeplugin:assemble (NOT the file stem `build`)" |
 /// | output styles | frontmatter `name: laconic` → `terse` (= the file stem) | "the plugin's output style must reach the live output-style registry under its frontmatter name" |
 ///
-/// Four of those plants exist only because the fixture is built to make
-/// them possible: a skill's directory name, an agent's file stem, an
-/// output style's file stem and a workflow's file stem are each spelled
+/// Three of those plants exist only because the fixture is built to make
+/// them possible: a skill's directory name, an agent's file stem, and an
+/// output style's file stem are each spelled
 /// DIFFERENTLY from the name its loader actually reads, so an assertion
 /// cannot be satisfied by a loader keying on the wrong one. (Commands are
 /// the exception on purpose — there the file stem IS the axis, and the
@@ -9886,8 +9605,7 @@ async fn desktop_loads_a_third_party_plugin_end_to_end() {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&cwd).unwrap();
     let plugins_dir = home.join("plugins");
-    let plugin_dir =
-        write_full_component_third_party_plugin(&plugins_dir, "mkt", "acmeplugin", "1.0.0");
+    write_full_component_third_party_plugin(&plugins_dir, "mkt", "acmeplugin", "1.0.0");
     write_installed_plugin_record(&plugins_dir, "mkt", "acmeplugin", "1.0.0");
     write_enabled_plugins(&home, &[("acmeplugin@mkt", true)]);
 
@@ -9902,7 +9620,6 @@ async fn desktop_loads_a_third_party_plugin_end_to_end() {
     let mcp_registry = Arc::new(McpRegistry::new(Arc::new(PosixMcpTransport::new())));
     let lsp_registry = Arc::new(LspRegistry::new(Arc::new(PosixLspTransport::new())));
     let agent_catalog = Arc::new(RwLock::new(Vec::new()));
-    let plugin_workflow_registry = Arc::new(workflow::PluginWorkflowRegistry::new());
 
     let storage = PlainTextSecureStorage::new(tmp.path().join("secrets"))
         .await
@@ -9929,12 +9646,10 @@ async fn desktop_loads_a_third_party_plugin_end_to_end() {
             lsp_registry.clone(),
             tool_registry.clone(),
         )
-        .with_agent_catalog(agent_catalog.clone())
-        .with_plugin_workflows(plugin_workflow_registry.clone()),
+        .with_agent_catalog(agent_catalog.clone()),
     );
     let rt = super::PluginRuntime {
         manager: manager.clone(),
-        workflow_command_snapshot: test_workflow_runtime(command_registry.clone(), cwd.clone()).1,
         analytics_bus: Arc::new(telemetry::AnalyticsBus::with_default_sink()),
         plugins_dir: plugins_dir.clone(),
         home: home.clone(),
@@ -10112,21 +9827,6 @@ async fn desktop_loads_a_third_party_plugin_end_to_end() {
         );
     }
 
-    // ── workflows ─────────────────────────────────────────────────
-    // The same live registry the desktop composition root shares with the
-    // plugin manager, Workflow tool, launcher, and nested resolver must
-    // contain the script under the plugin-qualified meta.name.
-    let registered_workflow = plugin_workflow_registry
-        .resolve("acmeplugin:assemble")
-        .expect("the plugin workflow must be materialized in the shared registry");
-    assert_eq!(
-        registered_workflow,
-        std::fs::canonicalize(plugin_dir.join("workflows").join("build.js"))
-            .expect("fixture workflow path must canonicalize")
-    );
-    assert!(std::fs::read_to_string(&registered_workflow)
-        .expect("registered workflow")
-        .contains("name: 'assemble'"));
     let analytics_bus = Arc::new(telemetry::AnalyticsBus::new());
     let managed_policy_root = tempfile::tempdir().unwrap();
     let managed_snapshot =
@@ -10157,13 +9857,6 @@ async fn desktop_loads_a_third_party_plugin_end_to_end() {
         discovered_at_boot.len(),
         1,
         "exactly the one fixture plugin should discover"
-    );
-    let (_, manifest_at_boot, _) = &discovered_at_boot[0];
-    assert_eq!(
-        manifest_at_boot.components.workflows.len(),
-        1,
-        "the manifest the composition root's bootstrap loop consumes must carry \
-             the shipped workflow script"
     );
 }
 

@@ -168,25 +168,22 @@ impl DesktopRepoRootReloader {
     /// workspace. A filesystem grant for a sibling repository is never a source.
     pub(super) fn with_nested_skills(
         self: &Arc<Self>,
-        current: command_api::CommandSnapshotProvider,
         files: tool_api::read_file_state::ReadFileStateMap,
         enabled: bool,
         sandbox: Arc<std::sync::atomic::AtomicBool>,
     ) -> command_api::CommandSnapshotProvider {
         use std::sync::atomic::Ordering;
         if !enabled || !self.nested_enabled() || sandbox.load(Ordering::Acquire) {
-            return current;
+            return Arc::new(|| Box::pin(async {}));
         }
         let live = Arc::downgrade(self);
         let state = Arc::new(tokio::sync::Mutex::new(NestedDiscovery::default()));
         Arc::new(move || {
             let live = live.clone();
             let files = files.clone();
-            let current = current.clone();
             let state = state.clone();
             let sandbox = sandbox.clone();
             Box::pin(async move {
-                current().await;
                 let Some(live) = live.upgrade() else { return };
                 let mut state = state.lock().await;
                 let revision = live.registry.read().await.snapshot_revision();
@@ -220,7 +217,7 @@ impl DesktopRepoRootReloader {
         roots.extend(nested.iter().cloned());
         let skills = extension_directories(&roots, "skills");
         let handler =
-            Arc::new(self.live_prompt_reload_handler(self.registry.clone(), &skills, &commands));
+            Arc::new(self.prompt_reload_handler(self.registry.clone(), &skills, &commands));
         let result = handler
             .discover_nested(&mut state.parsed, |registry| {
                 registry.register_builtin_handler(handler.clone());
@@ -305,7 +302,7 @@ impl DesktopRepoRootReloader {
             }
             let mut replacement = staged.read().await.clone();
             // Stored handlers must point at the live registry, not staging.
-            replacement.register_builtin_handler(Arc::new(self.live_prompt_reload_handler(
+            replacement.register_builtin_handler(Arc::new(self.prompt_reload_handler(
                 self.registry.clone(),
                 &skill_directories,
                 &command_directories,
@@ -354,13 +351,10 @@ impl DesktopRepoRootReloader {
         self.prompt_roots.write().await.push(root);
         drop(agents);
         drop(registry);
-        if capabilities.skills {
-            self.workflow_command_snapshot.refresh().await;
-        }
         Ok(PromptDirectoryRegistration::Registered)
     }
 
-    fn prompt_reload_handler(
+    pub(super) fn prompt_reload_handler(
         &self,
         registry: Arc<RwLock<CommandRegistry>>,
         skills: &[PathBuf],
@@ -379,23 +373,10 @@ impl DesktopRepoRootReloader {
         .with_additional_skills_only(self.bare)
         .with_managed_only(self.managed_only)
     }
-
-    pub(super) fn live_prompt_reload_handler(
-        &self,
-        registry: Arc<RwLock<CommandRegistry>>,
-        skills: &[PathBuf],
-        commands: &[PathBuf],
-    ) -> command_api::builtins::ReloadSkillsHandler {
-        let handler = self.prompt_reload_handler(registry, skills, commands);
-        match self.reload_finalizer.get() {
-            Some(finalizer) => handler.with_reload_preparation(finalizer.clone()),
-            None => handler,
-        }
-    }
 }
 
-/// SessionStart must use the live handler, whose roots and reload finalizer
-/// were assembled together with the catalog it is about to replace.
+/// SessionStart must use the live handler, whose roots were assembled
+/// together with the catalog it is about to replace.
 pub(super) async fn reload_skills_after_session_start(
     registry: &Arc<RwLock<CommandRegistry>>,
     session_start: &hooks::response::AggregateHookResult,
@@ -466,17 +447,6 @@ mod tests {
         fs::create_dir_all(&config).unwrap();
         fs::create_dir_all(&managed).unwrap();
         let registry = Arc::new(RwLock::new(CommandRegistry::new()));
-        let current_cwd = Arc::new(std::sync::Mutex::new(cwd.clone()));
-        let workflow_tool = Arc::new(
-            tool_workflow::WorkflowTool::new(None)
-                .with_current_cwd(current_cwd.clone())
-                .with_allowed_builtin_workflow_names(Vec::new()),
-        );
-        let snapshot = Arc::new(crate::workflow_catalog::WorkflowCommandSnapshot::new(
-            registry.clone(),
-            Arc::new(RwLock::new(Some(workflow_tool.clone()))),
-            current_cwd,
-        ));
         let mut reloader = DesktopRepoRootReloader::new(
             registry,
             cwd,
@@ -484,7 +454,6 @@ mod tests {
             Vec::new(),
             false,
             false,
-            snapshot.clone(),
             Arc::new(RwLock::new(Vec::new())),
             PromptDirectoryCapabilities {
                 skills: enabled,
@@ -494,7 +463,6 @@ mod tests {
         );
         reloader.home = home;
         reloader.managed_dir = Some(managed);
-        reloader.set_reload_finalizer(snapshot.prepare_reload(workflow_tool));
         (directory, reloader)
     }
 
@@ -529,7 +497,6 @@ mod tests {
             .unwrap()
             .remember_skill_path(&root.join("test.txt"));
         let refresh = live.with_nested_skills(
-            Arc::new(|| Box::pin(async {})),
             files,
             true,
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -576,12 +543,7 @@ mod tests {
                 );
             }
             let toggle = Arc::new(std::sync::atomic::AtomicBool::new(sandboxed));
-            let refresh = live.with_nested_skills(
-                Arc::new(|| Box::pin(async {})),
-                files,
-                true,
-                toggle.clone(),
-            );
+            let refresh = live.with_nested_skills(files, true, toggle.clone());
             refresh().await;
             toggle.store(false, std::sync::atomic::Ordering::Release);
             refresh().await;
@@ -657,11 +619,6 @@ mod tests {
             "skills/later-skill/SKILL.md",
             "---\nname: later-skill\ndescription: Later skill\n---\nLATER BODY",
         );
-        write(
-            &reloader.cwd,
-            "workflows/later-workflow.js",
-            "export const meta = {name: 'later-workflow', description: 'Later workflow'};\nawait agent('run');\n",
-        );
         let reload = registry
             .read()
             .await
@@ -676,7 +633,6 @@ mod tests {
         assert!(registry.resolve(&"extra-command".into()).is_some());
         assert!(registry.resolve(&"later-command".into()).is_some());
         assert!(registry.resolve(&"later-skill".into()).is_some());
-        assert!(registry.resolve(&"later-workflow".into()).is_some());
     }
 
     #[tokio::test]
@@ -875,11 +831,8 @@ mod tests {
         reloader.prompt_roots.write().await.push(child.clone());
         let skills = extension_directories(&[child.clone()], "skills");
         let commands = extension_directories(&[child.clone()], "commands");
-        let reload = Arc::new(reloader.live_prompt_reload_handler(
-            reloader.registry.clone(),
-            &skills,
-            &commands,
-        ));
+        let reload =
+            Arc::new(reloader.prompt_reload_handler(reloader.registry.clone(), &skills, &commands));
         reloader
             .registry
             .write()
@@ -897,11 +850,6 @@ mod tests {
             .resolve(&"remount-skill".into())
             .is_some());
 
-        write(
-            &reloader.cwd,
-            "workflows/from-hook-reload.js",
-            "export const meta = {name: 'from-hook-reload', description: 'Hook reload'};\nawait agent('run');\n",
-        );
         let source = serde_json::to_string(&serde_json::json!({
             "hooks":{"SessionStart":[{"hooks":[{
                 "type":"command",
@@ -950,12 +898,7 @@ mod tests {
             Some(CommandResult::Done { .. })
         ));
         let registry = reloader.registry.read().await;
-        for name in [
-            "remount-skill",
-            "remount-command",
-            "from-hook",
-            "from-hook-reload",
-        ] {
+        for name in ["remount-skill", "remount-command", "from-hook"] {
             assert!(registry.resolve(&name.into()).is_some(), "{name}");
         }
         assert_eq!(*reloader.prompt_roots.read().await, vec![child]);

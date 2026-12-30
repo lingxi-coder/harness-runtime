@@ -15,7 +15,7 @@ fn is_terminal(status: &str) -> bool {
 pub fn is_active_delegated_task(task: &TaskRecord) -> bool {
     matches!(
         task.task_type.as_str(),
-        "local_agent" | "remote_agent" | "in_process_teammate" | "local_workflow"
+        "local_agent" | "remote_agent" | "in_process_teammate"
     ) && !is_terminal(&task.status)
         && !(task.task_type == "in_process_teammate" && task.is_idle)
 }
@@ -35,7 +35,6 @@ mod tests {
             "local_agent",
             "remote_agent",
             "in_process_teammate",
-            "local_workflow",
             "local_bash",
             "monitor_ws",
             "mcp_task",
@@ -64,13 +63,8 @@ mod tests {
                         kind == "local_bash" && live,
                         "{kind}/{status}/{idle}"
                     );
-                    let delegated = [
-                        "local_agent",
-                        "remote_agent",
-                        "in_process_teammate",
-                        "local_workflow",
-                    ]
-                    .contains(&kind);
+                    let delegated =
+                        ["local_agent", "remote_agent", "in_process_teammate"].contains(&kind);
                     assert_eq!(
                         is_active_delegated_task(&task),
                         delegated && live && (kind != "in_process_teammate" || !idle),

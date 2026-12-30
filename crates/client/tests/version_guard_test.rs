@@ -1632,7 +1632,7 @@ fn current_contract_index() -> ContractIndex {
     put("ToolIconDto::Edit", "edit");
     put("ToolIconDto::Terminal", "terminal");
     put("ToolIconDto::Globe", "globe");
-    put("ToolIconDto::Workflow", "workflow");
+    put("ToolIconDto::Agent", "agent");
     put("ToolIconDto::ListChecks", "list_checks");
     put("ToolIconDto::Sparkles", "sparkles");
     put("ToolIconDto::Plug", "plug");
@@ -2106,7 +2106,6 @@ fn current_contract_index() -> ContractIndex {
     put("TaskRowDto.task_type", "String");
     put("TaskRowDto.status", "TaskStatusDto");
     put("TaskRowDto.description", "String");
-    put("TaskRowDto.can_resume", "bool");
     put("TaskRowDto.started_at_ms", "Option<u64>");
     put("TaskRowDto.error", "Option<String>");
     put("TaskRowDto.stage", "Option<String>");
@@ -4708,7 +4707,6 @@ fn contract_index_covers_every_dto() {
         }),
         owner: None,
         suppress_always_allow_rule: false,
-        auto_mode_prompt: None,
     };
     let _resolved = PermissionResolved {
         request_id: 0,
@@ -4883,7 +4881,6 @@ fn contract_index_covers_every_dto() {
             task_type: String::new(),
             status: TaskStatusDto::Pending,
             description: client::protocol::text::ClientTextDto::default(),
-            can_resume: false,
             started_at_ms: None,
             error: None,
             stage: None,

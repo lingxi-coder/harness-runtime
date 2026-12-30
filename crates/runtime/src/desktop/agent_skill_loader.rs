@@ -72,7 +72,6 @@ pub struct AgentSkillLoader {
     /// Shared shell-expansion provider. `None` keeps hermetic tests free of
     /// process execution; production always wires the live provider.
     shell_expansion: Option<Arc<dyn command_api::ShellExpansionProvider>>,
-    command_snapshot_provider: Option<command_api::CommandSnapshotProvider>,
 }
 
 impl AgentSkillLoader {
@@ -85,9 +84,6 @@ impl AgentSkillLoader {
             if revision.ptr_eq(&self.registry.read().await.snapshot_revision()) {
                 return names.clone();
             }
-        }
-        if let Some(refresh) = &self.command_snapshot_provider {
-            refresh().await;
         }
         let Some(snapshot) = cache.as_deref_mut() else {
             return self.listing.current().await;
@@ -110,7 +106,6 @@ impl AgentSkillLoader {
             batch: None,
             prompt_cwd: None,
             shell_expansion: None,
-            command_snapshot_provider: None,
         }
     }
 
@@ -132,16 +127,6 @@ impl AgentSkillLoader {
         provider: Arc<dyn command_api::ShellExpansionProvider>,
     ) -> Self {
         self.shell_expansion = Some(provider);
-        self
-    }
-
-    /// Refresh cwd-scoped commands before resolving an agent's preloaded skills.
-    #[must_use]
-    pub fn with_command_snapshot_provider(
-        mut self,
-        provider: command_api::CommandSnapshotProvider,
-    ) -> Self {
-        self.command_snapshot_provider = Some(provider);
         self
     }
 
@@ -249,7 +234,6 @@ impl AgentSkillLoader {
                             is_preload: true,
                             main_loop_model: model,
                             available_tool_names: Some(child_available_tool_names),
-                            workflow_authoring_base_allowed: false,
                         },
                     )
                     .map_err(|error| error.to_string())?;
@@ -584,12 +568,25 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let registry = Arc::new(RwLock::new(CommandRegistry::new()));
         let count = Arc::clone(&calls);
-        let loader = AgentSkillLoader::new(registry.clone(), None).with_command_snapshot_provider(
-            Arc::new(move || {
+        use orchestrator::prompt::skill_listing::{
+            LazySkillListingProvider, SkillListingProvider, SkillListingSnapshot,
+        };
+        let listing: Arc<dyn SkillListingProvider> =
+            Arc::new(LazySkillListingProvider::new(move || {
                 count.fetch_add(1, Ordering::Relaxed);
-                Box::pin(async {})
-            }),
-        );
+                async {
+                    Ok(SkillListingSnapshot {
+                        entries: vec![super::super::native_skill_listing_entry_for_command(
+                            &md("notes", "body"),
+                            0.0,
+                        )],
+                        budget_settings: Default::default(),
+                    })
+                }
+            }));
+        let skills = super::super::skill_loader::CommandRegistrySkillLoader::new(registry.clone());
+        skills.bind_listing(&listing);
+        let loader = AgentSkillLoader::new(registry.clone(), None).with_listing(skills.bot_listing);
         let batch = loader.batch(Some("worker".into())).unwrap();
         for expected in 1..=2 {
             registry.write().await.register_command(md("notes", "body"));

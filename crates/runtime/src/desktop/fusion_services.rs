@@ -554,7 +554,7 @@ impl fusion::FusionConfigSource for DesktopFusionConfigSource {
 /// boot-time-invalid `fusion.*` value does NOT pin `RejectedFusionExecutor`
 /// for the rest of the process. `preflight_error()` re-validates FRESH on
 /// every call — mirroring how `FusionOrchestrator::run` /
-/// `agent_surface` / `workflow_fusion_call_cap` already reload the config
+/// `agent_surface` already reload the config
 /// per call (F007) — instead of freezing the first boot-time error, so a
 /// user who fixes and saves the settings file recovers within the session
 /// exactly as the F007 doc comment promises ("takes effect on the NEXT run,
@@ -636,7 +636,7 @@ pub(super) fn desktop_fusion_attempts(
     budget: Arc<cost::BudgetEnforcer>,
     tracker: Arc<cost::CostTracker>,
     pricing: Arc<cost::PricingCatalog>,
-    outputs: Arc<dyn lingxi_core::host::WorkflowOutputScopes>,
+    outputs: Arc<dyn lingxi_core::host::TurnOutputScopes>,
 ) -> Arc<fusion_attempts::DesktopFusionAttempts> {
     let attempts = fusion_attempts::DesktopFusionAttempts::new(
         service.clone(),

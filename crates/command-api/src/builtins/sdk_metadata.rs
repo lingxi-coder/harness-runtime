@@ -34,12 +34,12 @@ static DESCRIPTIONS: LazyLock<Descriptions> = LazyLock::new(|| {
 });
 
 /// The native SDK has its own descriptions for some shared commands. Require
-/// provenance as well as a matching name: a plugin, Mod, workflow, or local
+/// provenance as well as a matching name: a plugin, Mod, or local
 /// skill named like a builtin owns its own text, including raw UTF-16.
 #[must_use]
 pub fn native_headless_description(command: &SlashCommand) -> Option<&'static str> {
     let name = command.name.string_at("")?;
-    if !crate::registry::is_native_builtin_factory(command) || command.native_slash_kind.is_some() {
+    if !crate::registry::is_native_builtin_factory(command) {
         return None;
     }
     let descriptions = match (&command.source, &command.kind) {

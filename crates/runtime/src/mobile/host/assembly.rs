@@ -1438,17 +1438,6 @@ pub(super) async fn build_mobile_inner_with_ask(
     // leaves `TASK_MAX_OUTPUT_LENGTH` in charge; `tool_task` applies the
     // oracle's 4_000..=128_000 clamp when it reads this.
     let mut task_output_max_chars: Option<u32> = None;
-    // `workflowSizeGuideline` scalar override (user → project → local). Absent
-    // stays at Claude Code's built-in medium default; an explicit "medium"
-    // remains explicit (is_default = false).
-    let mut workflow_size_guideline = tool_workflow::WorkflowSizeGuideline::Medium;
-    let mut workflow_size_guideline_is_default = true;
-    // `enableWorkflows` scalar override (user → project → local). Absent stays
-    // enabled, matching Claude Code's default-on session gate when no launch /
-    // experiment policy disables it.
-    let mut workflow_session_enabled = true;
-    // Scalar override across the admitted user → project → local tiers.
-    let mut disable_bundled_skills = false;
     // (#3 shell-expansion) Capture the boot `Arc<PermissionPolicy>` before it is
     // consumed by `PolicyPermissionGate::new`, so `tool_ctx.permission_policy`
     // shares the SAME base policy the model-facing gate enforces (the prompt
@@ -1461,7 +1450,7 @@ pub(super) async fn build_mobile_inner_with_ask(
     let loop_classifier_cell;
     let live_model_provider_cell: Option<Arc<std::sync::OnceLock<permission::LiveModelProvider>>>;
     // Published after settings + the auto availability gate resolve.  The
-    // value is reused by subagent/workflow composition and the tool context
+    // value is reused by subagent composition and the tool context
     // so every surface reports the same effective mode.
     let resolved_permission_mode;
     // (2.1.263 `bs(Rn)`) Spawn-time bypass clamps for subagent definitions,
@@ -1694,28 +1683,6 @@ pub(super) async fn build_mobile_inner_with_ask(
                         .and_then(|n| u32::try_from(n).ok())
                     {
                         task_output_max_chars = Some(chars);
-                    }
-                    if let Some(size) = v
-                        .get("workflowSizeGuideline")
-                        .and_then(serde_json::Value::as_str)
-                    {
-                        if tool_workflow::WorkflowSizeGuideline::ALL_WIRE.contains(&size) {
-                            workflow_size_guideline =
-                                tool_workflow::WorkflowSizeGuideline::from_wire(size);
-                            workflow_size_guideline_is_default = false;
-                        }
-                    }
-                    if let Some(b) = v
-                        .get("enableWorkflows")
-                        .and_then(serde_json::Value::as_bool)
-                    {
-                        workflow_session_enabled = b;
-                    }
-                    if let Some(b) = v
-                        .get("disableBundledSkills")
-                        .and_then(serde_json::Value::as_bool)
-                    {
-                        disable_bundled_skills = b;
                     }
                 }
                 additional_working_dirs.extend_from_source(
@@ -2134,7 +2101,6 @@ pub(super) async fn build_mobile_inner_with_ask(
         }) as Arc<dyn Fn(Option<&std::path::Path>) -> Option<String> + Send + Sync>
     };
 
-    // ── v3 Phase 1: workflow-on-mobile stack ─────────────────────────────
     // (a) Task output spool + registry (mirror of the desktop composition,
     // harness-runtime::desktop lib.rs (5.46)). The spool lives under the app-private
     // lingxi home, keyed by the boot session so concurrent processes never
@@ -2177,7 +2143,6 @@ pub(super) async fn build_mobile_inner_with_ask(
         )
         .with_context_source(hook_context_source.clone()),
     ));
-    task_registry_inner.set_workflow_session_filter(Some(main_session_uuid.clone()));
     let lsp_diagnostics = lsp::LspDiagnosticRegistry::new();
     let typescript_lsp_mode =
         match mobile_typescript_lsp_mode(&cfg.lingxi_home.join("settings.json")) {
@@ -2258,7 +2223,7 @@ pub(super) async fn build_mobile_inner_with_ask(
     // grabbed BEFORE boxing and filled once the tool registry exists below —
     // the same construction-cycle break as desktop. Subagents keep upstream
     // interactivity semantics: a one-shot spawn is `is_async=false`, so
-    // `AskUserQuestion` inside a workflow agent reaches the client through
+    // `AskUserQuestion` inside a subagent reaches the client through
     // the SAME shared registry + `TuiBridgeResolver` channel as the main
     // session.
     let subagent_pool = Arc::new(agent::StateMachinePool::new(
@@ -2276,24 +2241,6 @@ pub(super) async fn build_mobile_inner_with_ask(
         &main_session_uuid,
     );
 
-    let workflow_checkpoints = Arc::new(
-        crate::mobile::workflow_support::MobileWorkflowCheckpointStore::new(
-            cfg.lingxi_home.clone(),
-            logical_cwd.clone(),
-        )
-        .with_cwd_provider({
-            let cwd = session_cwd.clone();
-            let owner = active_session_uuid.clone();
-            Arc::new(move |session: &str| {
-                (owner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_str()
-                    == session)
-                    .then(|| cwd.cwd())
-            })
-        }),
-    );
     let subagent_transcript_writer = session_writer.clone();
     let subagent_active_session = active_session_uuid.clone();
     let subagents_dir_provider = Arc::new(move || {
@@ -2383,32 +2330,13 @@ pub(super) async fn build_mobile_inner_with_ask(
             cost_tracker.clone(),
         ));
 
-    // (d) The LocalWorkflow handler. Its tool-dispatch seam is a deferred
-    // invoker (filled with the real `RegistryToolInvoker` once `tools`
-    // exists) and its terminal status writes through a deferred
-    // mobile status sink (its registry delegate is bound once the registry
-    // `Arc` exists) — without it a finished workflow is stuck `Running`
-    // forever and the client never sees its terminal state. The output-pool
-    // cells are published after the orchestrator is built.
-    let plugin_workflow_registry = Arc::new(workflow::PluginWorkflowRegistry::new());
     // Pre-create the shared command-registry slot before the tool registry and
     // the orchestrator so the Skill tool, slash dispatcher, and per-turn skill
     // listing all observe one live command set.
     let shared_command_registry: Arc<RwLock<command_api::CommandRegistry>> =
         Arc::new(RwLock::new(command_api::CommandRegistry::new()));
-    let workflow_cwd = Arc::new(std::sync::Mutex::new(session_cwd.cwd()));
-    session_cwd.link_live_cwd(workflow_cwd.clone());
-    let workflow_tool_slot = Arc::new(RwLock::new(None));
-    let workflow_command_snapshot =
-        Arc::new(crate::workflow_catalog::WorkflowCommandSnapshot::new(
-            shared_command_registry.clone(),
-            workflow_tool_slot.clone(),
-            workflow_cwd.clone(),
-        ));
-    let command_snapshot_provider = workflow_command_snapshot.provider();
-    let local_workflow_invoker =
-        Arc::new(crate::mobile::workflow_support::DeferredToolInvoker::new());
-    let memory_invoker = Arc::new(crate::mobile::workflow_support::DeferredToolInvoker::new());
+    let local_agent_invoker = Arc::new(crate::deferred_tool_invoker::DeferredToolInvoker::new());
+    let memory_invoker = Arc::new(crate::deferred_tool_invoker::DeferredToolInvoker::new());
     let dream_status_sink = Arc::new(tasks::registry_status_sink::RegistryStatusSink::new());
     tasks::registry::register_dream_handler(
         &mut task_registry_inner,
@@ -2416,38 +2344,6 @@ pub(super) async fn build_mobile_inner_with_ask(
         memory_invoker.clone(),
         budget_enforcer.clone(),
         dream_status_sink.clone(),
-    );
-    let local_workflow_status_sink = Arc::new(
-        crate::mobile::workflow_support::MobileWorkflowStatusSink::new(
-            listener.clone(),
-            workflow_checkpoints.clone(),
-            active_session_uuid.clone(),
-        ),
-    );
-    let local_workflow_output_pool: Arc<std::sync::OnceLock<Arc<std::sync::atomic::AtomicU64>>> =
-        Arc::new(std::sync::OnceLock::new());
-    let local_workflow_turn_baseline: Arc<std::sync::OnceLock<Arc<std::sync::atomic::AtomicU64>>> =
-        Arc::new(std::sync::OnceLock::new());
-    let local_workflow_handler = Arc::new(
-        tasks::handlers::LocalWorkflowHandler::new(
-            subagent_spawner.clone(),
-            local_workflow_invoker.clone() as Arc<dyn lingxi_core::host::tool_invoker::ToolInvoker>,
-            budget_enforcer.clone(),
-            task_registry_inner.output_manager.clone(),
-        )
-        .with_token_budget(orch_cfg.token_budget)
-        .with_workflow_progress_sink(local_workflow_status_sink.clone()
-            as Arc<dyn tasks::handlers::local_workflow::WorkflowProgressSink>)
-        .with_output_pool_cell(local_workflow_output_pool.clone())
-        .with_turn_baseline_cell(local_workflow_turn_baseline.clone())
-        .with_plugin_workflows(plugin_workflow_registry.clone())
-        .with_status_sink(
-            local_workflow_status_sink.clone() as Arc<dyn tasks::handlers::TaskStatusSink>
-        ),
-    );
-    task_registry_inner.register_handler(
-        tasks::TaskType::LocalWorkflow,
-        local_workflow_handler.clone(),
     );
     let local_agent_status_sink = Arc::new(tasks::registry_status_sink::RegistryStatusSink::new());
     let agent_resume_gate = Arc::new(crate::mobile::agent_resume::MobileForkResumeGate {
@@ -2459,7 +2355,7 @@ pub(super) async fn build_mobile_inner_with_ask(
         Arc::new(
             tasks::handlers::LocalAgentHandler::new(
                 subagent_spawner.clone(),
-                local_workflow_invoker.clone()
+                local_agent_invoker.clone()
                     as Arc<dyn lingxi_core::host::tool_invoker::ToolInvoker>,
                 budget_enforcer.clone(),
                 task_registry_inner.output_manager.clone(),
@@ -2575,9 +2471,6 @@ pub(super) async fn build_mobile_inner_with_ask(
         mcp_token_counter: Some(provider_adapter.clone()),
         default_model: orch_cfg.model.clone(),
         worktree,
-        // v3 Phase 1 (workflow-on-mobile): the real subagent spawner + task
-        // registry + budget enforcer built above — the `Workflow` tool and
-        // the Task command family run for real now.
         subagent_spawner: Some(subagent_spawner.clone()),
         agent_name_registry: Some(subagent_spawner_arc.agent_name_registry()),
         task_registry: Some(
@@ -2721,8 +2614,7 @@ pub(super) async fn build_mobile_inner_with_ask(
         .with_project_dir(cwd.clone())
         .with_task_registry(
             task_registry.clone() as Arc<dyn lingxi_core::host::task_registry::TaskRegistryHandle>
-        )
-        .with_plugin_workflows(plugin_workflow_registry.clone()),
+        ),
     );
     // Audit fix (#14): wire the mobile Skill tool to the SAME live registry the
     // slash dispatcher and listing provider use. The registry is filled below
@@ -2739,8 +2631,7 @@ pub(super) async fn build_mobile_inner_with_ask(
             cfg.session_mode,
         )
         .with_prompt_cwd(session_cwd.clone())
-        .with_skill_usage_session(skill_usage_session.clone())
-        .with_command_snapshot_provider(command_snapshot_provider.clone()),
+        .with_skill_usage_session(skill_usage_session.clone()),
     );
     let skill_loader: Arc<dyn tool_skill::skill::SkillLoader> = live_skill_loader.clone();
     let agent_skill_loader: Arc<dyn lingxi_core::host::skill_loader::SkillLoader> =
@@ -2759,7 +2650,6 @@ pub(super) async fn build_mobile_inner_with_ask(
         Some(read_state_map.clone()),
         super::mobile_code_review_suggestion_provider(cfg.clone()),
         Some(cfg.clone()),
-        Some(command_snapshot_provider.clone()),
     );
     #[cfg(test)]
     let wired_skill_loader = skill_loader.clone();
@@ -2789,61 +2679,6 @@ pub(super) async fn build_mobile_inner_with_ask(
             ask_resolver,
         );
     register_android_ui_automation(&mut tools, platform.android_ui_automation());
-    // v3 Phase 1: register the Workflow tool (mirror of the desktop
-    // registration — after the base registry, because the launcher needs the
-    // sealed `task_registry` Arc). Mobile has no managed-settings tier, so
-    // `disableWorkflows` policy is absent (false); `LINGXI_DISABLE_WORKFLOWS`
-    // still works via `workflows_enabled`.
-    let workflow_launcher = Arc::new(crate::mobile::workflow_support::MobileWorkflowLauncher {
-        registry: task_registry.clone(),
-        project_cwd: cwd.clone(),
-        current_cwd: workflow_cwd.clone(),
-        lingxi_home: cfg.lingxi_home.clone(),
-        session_uuid: active_session_uuid.clone(),
-        default_model_selection_provider: subagent_default_model_selection_provider_cell.clone(),
-        checkpoints: workflow_checkpoints.clone(),
-        status_sink: local_workflow_status_sink.clone(),
-    });
-    let workflow_policy_enabled = tool_workflow::workflows_enabled(false);
-    let workflow_size_guideline_state =
-        lingxi_core::host::session_flags::WorkflowSizeGuidelineState::new(
-            workflow_size_guideline.as_wire(),
-            false,
-            workflow_size_guideline_is_default,
-        )
-        .expect("mobile workflowSizeGuideline must be valid");
-    let dynamic_workflows_gate = lingxi_core::host::session_flags::DynamicWorkflowsGate::new(
-        workflow_policy_enabled && workflow_session_enabled,
-        !workflow_policy_enabled,
-    );
-    let mut workflow_tool_builder = tool_workflow::WorkflowTool::new(Some(
-        workflow_launcher.clone() as Arc<dyn tool_workflow::WorkflowLauncher>,
-    ))
-    .with_current_cwd(workflow_cwd)
-    .with_size_guideline_state(workflow_size_guideline_state.clone())
-    .with_size_guideline_source(
-        workflow_size_guideline,
-        false,
-        workflow_size_guideline_is_default,
-    )
-    .with_dynamic_workflows_gate(dynamic_workflows_gate.clone())
-    .with_session_enabled(workflow_session_enabled);
-    if !crate::bundled_skills_policy::bundled_workflows_admitted(disable_bundled_skills, None) {
-        workflow_tool_builder =
-            workflow_tool_builder.with_allowed_builtin_workflow_names(Vec::new());
-    }
-    let workflow_tool = Arc::new(
-        workflow_tool_builder
-            .with_plugin_workflows(plugin_workflow_registry.clone())
-            .with_permission_gate(perms.clone())
-            .with_permission_policy(
-                boot_permission_policy
-                    .clone()
-                    .expect("mobile workflow permission policy is always wired"),
-            ),
-    );
-    *workflow_tool_slot.write().await = Some(workflow_tool.clone());
-    tools.register_builtin(workflow_tool.clone());
     if cfg.inline_visualization {
         let store =
             crate::inline_visualization::shared_store(tool_ctx.fs.clone(), &cfg.lingxi_home);
@@ -2883,7 +2718,7 @@ pub(super) async fn build_mobile_inner_with_ask(
         .available_tools(&tool_api::tool_trait::ToolStaticContext::default())
         .into_iter()
         // A Chat owner may use installed apps, but it must not advertise or
-        // preload the bundled authoring workflow.
+        // preload the bundled authoring skill.
         .filter(|tool| {
             cfg.session_mode != session::jsonl::SessionMode::Chat
                 || tool.name() != local_app::TOOL_NAME
@@ -2993,9 +2828,7 @@ pub(super) async fn build_mobile_inner_with_ask(
     // v3 Phase 1: fill the spawner's set-once cells now that the registry
     // exists (desktop (5.46f) mirror): subagents dispatch through the SAME
     // `Arc<ToolRegistry>` as the main loop, gated by the SAME permission
-    // gate; the agent catalog serves the builtin definitions (incl.
-    // `workflow-subagent`); the deferred workflow invoker + status sink bind
-    // to their real targets.
+    // gate. The agent catalog serves the builtin definitions.
     //
     // P1.8: this MUST be `plugin_agent_catalog` itself, not a fresh
     // `Vec`-seeded catalog of equal starting content — `plugin_manager` above
@@ -3012,7 +2845,7 @@ pub(super) async fn build_mobile_inner_with_ask(
     // Phase 2 Plugin agents declare frontmatter `skills:`. Their preload cell
     // therefore reads the same live registry as the Skill tool and listing;
     // bare agent entries resolve through the agent's plugin namespace.
-    local_workflow_invoker.set(Arc::new(
+    local_agent_invoker.set(Arc::new(
         tool_api::RegistryToolInvoker::new(tools.clone()).with_gate(perms.clone()),
     ));
     memory_invoker.set(Arc::new(
@@ -3021,7 +2854,6 @@ pub(super) async fn build_mobile_inner_with_ask(
             .with_read_file_state(read_state_map.clone())
             .with_background_owned(true),
     ));
-    local_workflow_status_sink.bind(task_registry.clone());
     let parked_agent_restore_inheritance = lingxi_core::host::SubagentInheritance {
         tool_invoker: Arc::new(
             tool_api::RegistryToolInvoker::new(tools.clone()).with_gate(perms.clone()),
@@ -3161,14 +2993,12 @@ pub(super) async fn build_mobile_inner_with_ask(
         ),
     ))
     .with_hook_agent_inheritance(parked_agent_restore_inheritance.clone())
-    .with_dynamic_workflows_gate(dynamic_workflows_gate)
     .with_model_resolution_context_provider(model_resolution_context_provider.clone())
     .with_native_model_settings_snapshot(crate::native_model_settings::snapshot(
         super::provider_services::mobile_effective_settings(&cfg)
             .ok()
             .as_ref(),
     ))
-    .with_workflow_size_guideline(workflow_size_guideline_state)
     .with_session_id(main_session_id)
     .with_conversation_mode(cfg.session_mode)
     // P0.2: attach the SAME `HookRegistry` the executor reads so `list_hooks`
@@ -3208,9 +3038,7 @@ pub(super) async fn build_mobile_inner_with_ask(
     .with_todo_reminder_tasks(Arc::new(
         orchestrator::TodoStoreReminderTasks::with_config_home(cfg.lingxi_home.clone()),
     ))
-    // v3 Phase 1: drain terminal-not-notified background tasks (workflows)
-    // into the per-turn `<task-notification>` reminder — the model learns a
-    // launched workflow finished on the next turn (desktop mirror).
+    // Deliver completion notifications for background tasks on the next turn.
     .with_task_notifications(Arc::new(orchestrator::RegistryTaskNotifications::new(
         task_registry.clone() as Arc<dyn lingxi_core::host::task_registry::TaskRegistryHandle>,
         orchestrator::task_notifications_provider::TaskDeliveryHostFacts::default(),
@@ -3433,12 +3261,6 @@ pub(super) async fn build_mobile_inner_with_ask(
         &(orch.clone() as Arc<dyn lingxi_core::host::handback::ReportingAdmission>),
     ));
 
-    // v3 Phase 1: publish the shared output-token pool + turn baseline to the
-    // LocalWorkflow handler's cells now that the orchestrator exists — the
-    // workflow script's `budget.spent()` reads the SAME pool as the main loop
-    // (desktop (9014) mirror).
-    let _ = local_workflow_output_pool.set(orch.output_token_pool());
-    let _ = local_workflow_turn_baseline.set(orch.turn_start_output_baseline());
     {
         let session = orch.session();
         let selection_context_provider = model_resolution_context_provider.clone();
@@ -3631,14 +3453,6 @@ pub(super) async fn build_mobile_inner_with_ask(
             Some(tools.clone()),
         );
     }
-    // `/workflows`: mobile cannot open the TUI picker, so bind the shared
-    // command handler to the same live registry that powers workflow tools and
-    // return the picker's snapshot as a structured command-output result.
-    reg.register_builtin_handler(Arc::new(
-        command_api::builtins::WorkflowsHandler::with_registry(
-            task_registry.clone() as Arc<dyn lingxi_core::host::task_registry::TaskRegistryHandle>
-        ),
-    ));
     // Batch 8 (`/fork`, `/goal`, `/recap`, `/reload-skills`, `/skill-doctor`,
     // `/stop`): wired here in the uniffi composition root because it needs the
     // shared `Arc<tokio::sync::RwLock<CommandRegistry>>` (tokio is uniffi-only in
@@ -3663,8 +3477,6 @@ pub(super) async fn build_mobile_inner_with_ask(
         cwd.clone(),
         device_skill_tools.clone(),
         tools.clone(),
-        workflow_tool.clone(),
-        workflow_command_snapshot.clone(),
         Vec::new(),
     )));
     // `/list-agents` reads this mobile session's live task and name stores.
@@ -3708,10 +3520,9 @@ pub(super) async fn build_mobile_inner_with_ask(
             }
         }
     }
-    workflow_command_snapshot.refresh().await;
     let prompt_paths_orch = orch.clone();
     let bundled_prompt_model_orch = orch.clone();
-    let workflow_prompt_availability_orch = orch.clone();
+    let prompt_availability_orch = orch.clone();
     let expansion_ctx_orch = orch.clone();
     let skill_prompt_transformer = crate::skill_prompt::mod_skill_prompt_transformer(
         hook_registry.clone(),
@@ -3719,7 +3530,6 @@ pub(super) async fn build_mobile_inner_with_ask(
         mod_prompt_output,
     );
     let dispatcher = RegistrySlashDispatcher::new(shared_command_registry.clone())
-        .with_command_snapshot_provider(command_snapshot_provider)
         .with_skill_prompt_transformer(skill_prompt_transformer)
         .with_expansion_hooks(
             expansion_hook_executor,
@@ -3739,15 +3549,12 @@ pub(super) async fn build_mobile_inner_with_ask(
             Box::pin(async move { orch.bundled_prompt_model().await.map(Some) })
         }))
         .with_bundled_prompt_availability(Arc::new(move || {
-            let orch = workflow_prompt_availability_orch.clone();
+            let orch = prompt_availability_orch.clone();
             Box::pin(async move {
                 command_api::BundledPromptAvailability {
                     available_tool_names: Some(
                         orch.current_effective_tool_name_projections().await,
                     ),
-                    // No mobile PolicyVerdictState exists, so the current
-                    // local remembered-core set is empty.
-                    workflow_authoring_base_allowed: false,
                 }
             })
         }))
@@ -3842,8 +3649,6 @@ pub(super) async fn build_mobile_inner_with_ask(
     let startup_home = cfg.lingxi_home.clone();
     let startup_device_tools = device_skill_tools.clone();
     let startup_tools = tools.clone();
-    let startup_workflow_tool = workflow_tool.clone();
-    let startup_workflow_commands = workflow_command_snapshot.clone();
     let startup: std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<(), MobileBuildError>> + Send>,
     > = Box::pin(async move {
@@ -3870,8 +3675,6 @@ pub(super) async fn build_mobile_inner_with_ask(
                     startup_cwd,
                     startup_device_tools,
                     startup_tools,
-                    startup_workflow_tool,
-                    startup_workflow_commands,
                     Vec::new(),
                 );
                 if let Some(parsed) = parse_slash_command(&"/reload-skills".into()) {
@@ -3954,8 +3757,6 @@ pub(super) async fn build_mobile_inner_with_ask(
         home: cfg.lingxi_home.parent().unwrap_or(&cfg.cwd).to_path_buf(),
         device_skill_tools: device_skill_tools.clone(),
         media_tools: tools.clone(),
-        workflow_tool: workflow_tool.clone(),
-        workflow_commands: workflow_command_snapshot.clone(),
     };
     workspace_catalog
         .reload(&cwd, &[])
@@ -4011,12 +3812,6 @@ pub(super) async fn build_mobile_inner_with_ask(
         wired_skill_loader,
         #[cfg(test)]
         wired_plugin_manager: plugin_manager.clone(),
-        #[cfg(test)]
-        wired_plugin_workflow_registry: plugin_workflow_registry,
-        #[cfg(test)]
-        wired_local_workflow_handler: local_workflow_handler,
-        #[cfg(test)]
-        wired_workflow_tool: workflow_tool,
         plugin_manager,
         #[cfg(test)]
         wired_agent_catalog: plugin_agent_catalog,
@@ -4053,9 +3848,6 @@ pub(super) async fn build_mobile_inner_with_ask(
         routable_listings: default_listings.clone(),
         provider_model_catalog: full_provider_model_catalog,
         task_registry,
-        workflow_checkpoints,
-        workflow_status_sink: local_workflow_status_sink,
-        workflow_launcher,
         active_session_uuid,
         parked_agent_restore_inheritance,
         agent_resume_gate,

@@ -3296,67 +3296,6 @@ Send feedback with /feedback or learn more: https://support.claude.com/en/articl
         enrich_rate_limited_error(err, message)
     }
 
-    /// Advance the session-scoped Ultracode state at the one prompt-ingress
-    /// seam shared by batched, streaming, and cancelable drivers.
-    pub(super) async fn append_ultracode_attachments(&self, prompt: &str) {
-        use tool_api::tool_trait::ToolStaticContext;
-        use tool_workflow::{UltracodeConfig, UltracodeGate, UltracodeState};
-
-        let workflows_enabled = self
-            .tools
-            .available_tools(&ToolStaticContext::default())
-            .iter()
-            .any(|tool| tool.name() == tool_workflow::TOOL_NAME);
-        let (model, profile) = {
-            let session = self.session.lock().await;
-            (session.model.clone(), session.model_profile.clone())
-        };
-        let enabled = self
-            .model_runtime
-            .ultracode_enabled
-            .load(std::sync::atomic::Ordering::Acquire);
-        let model_supported = enabled && workflows_enabled && match self.api.effort_command_snapshot(&model,profile.as_deref()) {
-            Ok(Some(snapshot))=>snapshot.capabilities.xhigh,
-            Ok(None)=>self.reasoning_spec_for_model(&model,profile.as_deref()).available.iter()
-                .any(|selection|matches!(selection,lingxi_core::host::ReasoningSelection::Level{id} if id=="xhigh")),
-            Err(_)=>false,
-        };
-        let is_meta_turn = prompt.trim_start().starts_with('/');
-        let attachments = {
-            let mut session = self.session.lock().await;
-            let mut state = UltracodeState {
-                active: session.ultracode_active,
-                non_meta_turns_since_reminder: session.ultracode_non_meta_turns_since_reminder,
-            };
-            let attachments = state.advance(
-                UltracodeGate {
-                    enabled,
-                    model_supported,
-                    workflows_enabled,
-                },
-                UltracodeConfig {
-                    feature_flag_cadence: self.config.ultracode_feature_flag_cadence,
-                    product_default_cadence: self.config.ultracode_product_default_cadence,
-                    keyword_trigger_enabled: self.config.workflow_keyword_trigger_enabled,
-                },
-                prompt,
-                is_meta_turn,
-            );
-            session.ultracode_active = state.active;
-            session.ultracode_non_meta_turns_since_reminder = state.non_meta_turns_since_reminder;
-            attachments
-        };
-
-        for attachment in attachments {
-            let message = ConversationMessage::user_meta(
-                MessageId::new(),
-                format!("<system-reminder>\n{}\n</system-reminder>", attachment.text),
-            );
-            self.session.lock().await.history.push(message.clone());
-            self.persist_message_to_jsonl(&message).await;
-        }
-    }
-
     pub(super) async fn sync_goal_checkin_idle_task(&self) {
         // Publish the timer under the same owner lock used by replacement and
         // clear, so a retired goal cannot install a timer after its reset.

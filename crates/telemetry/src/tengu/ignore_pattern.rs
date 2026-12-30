@@ -9,7 +9,7 @@
 //! These are NOT added to the count-locked `ALL_EVENT_NAMES` / `tengu_events.json`
 //! fixture (that snapshot is from an OLDER claude event set; adding an entry
 //! would break the byte-parity length lock). They live here for string-lock
-//! testing only, mirroring [`crate::tengu::workflow`].
+//! testing only.
 
 /// `tengu_uncompilable_ignore_pattern` — a gitignore-style pattern could not be
 /// compiled and is treated as matching nothing.

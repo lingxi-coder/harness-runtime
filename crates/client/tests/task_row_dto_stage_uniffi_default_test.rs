@@ -67,7 +67,7 @@ fn task_row_kind_is_appended_and_optional_in_generated_constructors() {
         .find(|field| field.name == "kind")
         .unwrap();
     assert_eq!(
-        record.fields[9].name, "kind",
+        record.fields[8].name, "kind",
         "later additions must preserve kind's positional index"
     );
     assert_eq!(
@@ -94,7 +94,6 @@ fn task_row_display_fields_are_trailing_and_have_generated_constructor_defaults(
             "task_type",
             "status",
             "description",
-            "can_resume",
             "started_at_ms",
             "error",
             "stage",
@@ -108,10 +107,14 @@ fn task_row_display_fields_are_trailing_and_have_generated_constructor_defaults(
         "new display fields may only extend the existing Kotlin/Swift constructor order"
     );
     assert_eq!(
-        record.fields[10].default,
+        record.fields[9].default,
         Some(DefaultValueMetadata::Literal(LiteralMetadata::Boolean(
             false
         )))
+    );
+    assert_eq!(
+        record.fields[10].default,
+        Some(DefaultValueMetadata::Literal(LiteralMetadata::None))
     );
     assert_eq!(
         record.fields[11].default,
@@ -119,10 +122,6 @@ fn task_row_display_fields_are_trailing_and_have_generated_constructor_defaults(
     );
     assert_eq!(
         record.fields[12].default,
-        Some(DefaultValueMetadata::Literal(LiteralMetadata::None))
-    );
-    assert_eq!(
-        record.fields[13].default,
         Some(DefaultValueMetadata::Literal(LiteralMetadata::None))
     );
 }

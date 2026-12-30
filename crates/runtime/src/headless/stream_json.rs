@@ -7138,7 +7138,7 @@ mod tests {
             "bypassPermissions",
             vec!["graphify".into()],
             vec!["claude".to_string()],
-            vec!["deep-research".into()],
+            vec!["graphify".into()],
             vec![StreamJsonPlugin {
                 name: "superpowers".to_string(),
                 path: "/path/to/superpowers".to_string(),
@@ -7162,6 +7162,7 @@ mod tests {
             params_guard.as_ref().unwrap(),
         );
         assert_eq!(frame["tools"], json!(["Bash", "Read", "Agent"]));
+        assert_eq!(frame["skills"], json!(["graphify"]));
     }
 
     #[test]

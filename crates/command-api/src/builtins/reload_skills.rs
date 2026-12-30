@@ -413,11 +413,6 @@ impl ReloadSkillsHandler {
             let before = skill_loaded_names(&reg);
             // Also invalidate negative nested-directory lookups on an empty reload.
             reg.invalidate_snapshot();
-            // Match cold-start precedence. The finalizer republishes workflows
-            // under this same write lock, after static names are resolved.
-            if self.post_reload_finalizer.is_some() {
-                reg.replace_native_workflow_commands(Vec::new());
-            }
             reg.unregister_loaded_from("skills");
             if self.reload_legacy_commands {
                 reg.unregister_loaded_from("commands_DEPRECATED");

@@ -75,7 +75,6 @@ pub(super) fn protect_host_files(
         "plugins",
         "hooks",
         "skills",
-        "workflows",
         "commands",
         "agents",
         "routines",

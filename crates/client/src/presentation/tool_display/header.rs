@@ -62,8 +62,8 @@ pub enum ToolIcon {
     Terminal,
     /// Access the web.
     Globe,
-    /// Run a workflow.
-    Workflow,
+    /// Run an agent.
+    Agent,
     /// Update a checklist.
     ListChecks,
     /// Invoke a skill.
@@ -245,7 +245,7 @@ pub fn tool_icon(tool: &str, input: &Value) -> ToolIcon {
             "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => ToolIcon::Edit,
             "Shell" | "PowerShell" | "REPL" => ToolIcon::Terminal,
             "WebFetch" | "WebSearch" | "Fetch" => ToolIcon::Globe,
-            "Agent" | "Workflow" => ToolIcon::Workflow,
+            "Agent" => ToolIcon::Agent,
             "TodoWrite" | "ListChecks" => ToolIcon::ListChecks,
             "Skill" | "Sparkles" => ToolIcon::Sparkles,
             "TaskOutput" | "AgentOutput" | "AgentOutputTool" | "BashOutput" | "BashOutputTool"
@@ -765,7 +765,7 @@ mod tests {
             ("Edit", ToolIcon::Edit),
             ("Shell", ToolIcon::Terminal),
             ("WebFetch", ToolIcon::Globe),
-            ("Agent", ToolIcon::Workflow),
+            ("Agent", ToolIcon::Agent),
             ("Task", ToolIcon::Wrench),
             ("TodoWrite", ToolIcon::ListChecks),
             ("Skill", ToolIcon::Sparkles),

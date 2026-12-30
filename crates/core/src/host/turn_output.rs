@@ -1,6 +1,6 @@
 //! Captured, process-local output accounting for a session turn.
 //!
-//! All workflows in one turn share an account. An old scope never rebinds to
+//! All calls in one turn share an account. An old scope never rebinds to
 //! a newer session or generation. Cost implementations update their existing
 //! reservation book and the derived snapshot under the same book lock; they
 //! must not invoke user callbacks while holding that lock.
@@ -15,20 +15,13 @@ use crate::host::BudgetError;
 /// Stable identities for legacy aggregate output; registered attempt output
 /// is published by its receipt instead and must not also use this path.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum WorkflowOutputEventId {
+pub enum TurnOutputEventId {
     /// One main-loop response.
     MainResponse(MessageId),
-    /// One workflow agent call.
-    WorkflowAgent {
-        /// Stable workflow run identity.
-        run_id: String,
-        /// Stable call index within that run.
-        call_index: u64,
-    },
 }
 
 /// Host implementation of one immutable session/turn binding.
-pub trait WorkflowOutputAccount: Send + Sync {
+pub trait TurnOutputAccount: Send + Sync {
     /// Canonical origin session, never the currently selected session.
     fn session_id(&self) -> SessionId;
     /// Origin turn identity, fixed for this account's lifetime.
@@ -41,7 +34,7 @@ pub trait WorkflowOutputAccount: Send + Sync {
     /// Call immediately after obtaining output, before any intervening await.
     fn record_legacy(
         &self,
-        event: WorkflowOutputEventId,
+        event: TurnOutputEventId,
         output_tokens: u64,
     ) -> Result<(), BudgetError>;
 }
@@ -51,23 +44,23 @@ pub trait WorkflowOutputAccount: Send + Sync {
 ///
 /// ```compile_fail
 /// fn requires_serialize<T: serde::Serialize>() {}
-/// requires_serialize::<crate::host::WorkflowOutputScope>();
+/// requires_serialize::<crate::host::TurnOutputScope>();
 /// ```
 ///
 /// ```compile_fail
 /// fn requires_deserialize<T: for<'de> serde::Deserialize<'de>>() {}
-/// requires_deserialize::<crate::host::WorkflowOutputScope>();
+/// requires_deserialize::<crate::host::TurnOutputScope>();
 /// ```
 #[derive(Clone)]
-pub struct WorkflowOutputScope(
-    Arc<dyn WorkflowOutputAccount>,
+pub struct TurnOutputScope(
+    Arc<dyn TurnOutputAccount>,
     Option<crate::host::SessionRetentionPin>,
 );
 
-impl WorkflowOutputScope {
+impl TurnOutputScope {
     /// Bind a trusted host account. JSON and metadata cannot mint this scope.
     #[must_use]
-    pub fn new(account: Arc<dyn WorkflowOutputAccount>) -> Self {
+    pub fn new(account: Arc<dyn TurnOutputAccount>) -> Self {
         Self(account, None)
     }
 
@@ -109,33 +102,33 @@ impl WorkflowOutputScope {
     /// anything else after obtaining the legacy output.
     pub fn record_legacy(
         &self,
-        event: WorkflowOutputEventId,
+        event: TurnOutputEventId,
         output_tokens: u64,
     ) -> Result<(), BudgetError> {
         self.0.record_legacy(event, output_tokens)
     }
 }
 
-impl fmt::Debug for WorkflowOutputScope {
+impl fmt::Debug for TurnOutputScope {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("WorkflowOutputScope(<opaque>)")
+        formatter.write_str("TurnOutputScope(<opaque>)")
     }
 }
 
 /// Host-owned current-scope publication. Capturing does not create a turn.
 #[async_trait]
-pub trait WorkflowOutputScopes: Send + Sync {
+pub trait TurnOutputScopes: Send + Sync {
     /// Return the existing session account unchanged, or atomically publish
     /// an initial command-only generation when none exists. Never reinterpret
     /// a durability/identity error as absence. Hosts call this before exposing
-    /// a newly activated session to workflows that can run before a model turn.
+    /// a newly activated session to calls that can run before a model turn.
     /// The default is fail-closed for providers without initialization support.
     async fn ensure_current(
         &self,
         session_id: SessionId,
         _initial_generation: MessageId,
         _max_output_tokens: Option<u64>,
-    ) -> Result<WorkflowOutputScope, BudgetError> {
+    ) -> Result<TurnOutputScope, BudgetError> {
         self.capture(session_id)
     }
 
@@ -146,11 +139,11 @@ pub trait WorkflowOutputScopes: Send + Sync {
         session_id: SessionId,
         generation_id: MessageId,
         max_output_tokens: Option<u64>,
-    ) -> Result<WorkflowOutputScope, BudgetError>;
+    ) -> Result<TurnOutputScope, BudgetError>;
 
     /// Capture the published scope for exactly this session; missing or
     /// mismatched sessions fail rather than falling back to another session.
-    fn capture(&self, session_id: SessionId) -> Result<WorkflowOutputScope, BudgetError>;
+    fn capture(&self, session_id: SessionId) -> Result<TurnOutputScope, BudgetError>;
 }
 
 #[cfg(test)]
@@ -165,10 +158,10 @@ mod tests {
         session: SessionId,
         generation: MessageId,
         spent: AtomicU64,
-        events: Mutex<Vec<(WorkflowOutputEventId, u64)>>,
+        events: Mutex<Vec<(TurnOutputEventId, u64)>>,
     }
 
-    impl WorkflowOutputAccount for Account {
+    impl TurnOutputAccount for Account {
         fn session_id(&self) -> SessionId {
             self.session
         }
@@ -178,11 +171,7 @@ mod tests {
         fn spent(&self) -> u64 {
             self.spent.load(Ordering::Relaxed)
         }
-        fn record_legacy(
-            &self,
-            event: WorkflowOutputEventId,
-            tokens: u64,
-        ) -> Result<(), BudgetError> {
+        fn record_legacy(&self, event: TurnOutputEventId, tokens: u64) -> Result<(), BudgetError> {
             if tokens == u64::MAX {
                 return Err(BudgetError::Internal("probe rejection".into()));
             }
@@ -193,17 +182,17 @@ mod tests {
     }
 
     #[test]
-    fn workflow_output_scope_delegates_and_retains_captured_identity() {
+    fn turn_output_scope_delegates_and_retains_captured_identity() {
         let account = Arc::new(Account {
             session: SessionId::new(),
             generation: MessageId::new(),
             spent: AtomicU64::new(0),
             events: Mutex::new(Vec::new()),
         });
-        let scope = WorkflowOutputScope::new(account.clone());
+        let scope = TurnOutputScope::new(account.clone());
         let captured = scope.clone();
         assert!(scope.shares_account(&captured));
-        let same_ids = WorkflowOutputScope::new(Arc::new(Account {
+        let same_ids = TurnOutputScope::new(Arc::new(Account {
             session: account.session,
             generation: account.generation,
             spent: AtomicU64::new(0),
@@ -213,13 +202,13 @@ mod tests {
         assert_eq!(scope.generation_id(), same_ids.generation_id());
         assert!(!scope.shares_account(&same_ids));
         // Replacing the host's current scope cannot redirect a captured clone.
-        let current = WorkflowOutputScope::new(Arc::new(Account {
+        let current = TurnOutputScope::new(Arc::new(Account {
             session: SessionId::new(),
             generation: MessageId::new(),
             spent: AtomicU64::new(0),
             events: Mutex::new(Vec::new()),
         }));
-        let event = WorkflowOutputEventId::MainResponse(MessageId::new());
+        let event = TurnOutputEventId::MainResponse(MessageId::new());
         scope.record_legacy(event.clone(), 17).unwrap();
         assert_eq!(captured.session_id(), account.session);
         assert_eq!(captured.generation_id(), account.generation);
@@ -230,6 +219,6 @@ mod tests {
         assert_eq!(*account.events.lock().unwrap(), vec![(event.clone(), 17)]);
         assert!(captured.record_legacy(event, u64::MAX).is_err());
         assert_eq!(captured.spent(), 17);
-        assert_eq!(format!("{captured:?}"), "WorkflowOutputScope(<opaque>)");
+        assert_eq!(format!("{captured:?}"), "TurnOutputScope(<opaque>)");
     }
 }

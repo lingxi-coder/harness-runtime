@@ -1082,18 +1082,6 @@ impl ClientEventListener for CoalescedCancelBoundaryListener {
             self.terminal_release.notified().await;
         }
     }
-
-    async fn on_workflow_progress(
-        &self,
-        origin_session_id: String,
-        task_id: String,
-        run_id: String,
-        progress: client::protocol::listings::WorkflowProgressDto,
-    ) {
-        self.recorded
-            .on_workflow_progress(origin_session_id, task_id, run_id, progress)
-            .await;
-    }
 }
 
 #[test]
@@ -1332,18 +1320,6 @@ impl ClientEventListener for CoalescedWatcherClaimListener {
             self.entered.notify_one();
             self.release.notified().await;
         }
-    }
-
-    async fn on_workflow_progress(
-        &self,
-        origin_session_id: String,
-        task_id: String,
-        run_id: String,
-        progress: client::protocol::listings::WorkflowProgressDto,
-    ) {
-        self.recorded
-            .on_workflow_progress(origin_session_id, task_id, run_id, progress)
-            .await;
     }
 }
 

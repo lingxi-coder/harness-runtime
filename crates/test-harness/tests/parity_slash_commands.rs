@@ -6,7 +6,7 @@
 //! removed cost/stats as /usage aliases + deleted vim/pr-comments/output-style):
 //!
 //! - Native fixture: 83 builtin names and 18 core names
-//! - Product projection: 81 builtin names and 16 core names; provider accounts
+//! - Product projection: 80 builtin names and 16 core names; provider accounts
 //!   own authentication instead of the two old account commands
 //! - Target implemented status is explicit per command
 //! - Stub literal template = "{name}: not implemented in v0.6.0 (M5)"
@@ -357,14 +357,11 @@ const TARGET_IMPLEMENTED: &[&str] = &[
     "usage",
     "usage-credits",
     "version",
-    "workflows",
 ];
 
 const REMOVED_ACCOUNT_COMMANDS: [&str; 2] = ["login", "logout"];
 
 fn fixture() -> ParityFile {
-    // Preserve the historical oracle and project out only the two commands
-    // removed when authentication moved to per-provider accounts.
     let mut fixture: ParityFile = load_fixture("parity_slash_commands_102");
     for removed in REMOVED_ACCOUNT_COMMANDS {
         let rows: Vec<_> = fixture
@@ -381,7 +378,7 @@ fn fixture() -> ParityFile {
     }
     fixture
         .commands
-        .retain(|c| !REMOVED_ACCOUNT_COMMANDS.contains(&c.name.as_str()));
+        .retain(|c| c.name != "workflows" && !REMOVED_ACCOUNT_COMMANDS.contains(&c.name.as_str()));
     fixture
 }
 
@@ -415,7 +412,7 @@ fn fixture_v2() -> ParityFileV2 {
     }
     fixture
         .commands
-        .retain(|c| !REMOVED_ACCOUNT_COMMANDS.contains(&c.name.as_str()));
+        .retain(|c| c.name != "workflows" && !REMOVED_ACCOUNT_COMMANDS.contains(&c.name.as_str()));
     fixture
 }
 
@@ -423,8 +420,8 @@ fn fixture_v2() -> ParityFileV2 {
 fn fixture_total_matches_constant() {
     let f = fixture();
     assert_eq!(f.meta.total_count_lock, 83);
-    assert_eq!(f.commands.len(), 81);
-    assert_eq!(BUILTIN_COMMAND_NAMES.len(), 81);
+    assert_eq!(f.commands.len(), 80);
+    assert_eq!(BUILTIN_COMMAND_NAMES.len(), 80);
     assert_eq!(f.commands.len(), BUILTIN_COMMAND_NAMES.len());
 }
 
@@ -646,14 +643,14 @@ fn core_command_description_matches_fixture() {
 }
 
 // ============================================================================
-// T3 — M5-14: projected coverage (62 implemented / 19 unimplemented)
+// T3 — M5-14: projected coverage (61 implemented / 19 unimplemented)
 // ============================================================================
 
 #[test]
 fn implemented_count_tracks_target_runtime_surface() {
     let f = fixture_v2();
     let n_impl = f.commands.iter().filter(|c| c.implemented).count();
-    assert_eq!(n_impl, 62);
+    assert_eq!(n_impl, 61);
     assert_eq!(
         n_impl,
         TARGET_IMPLEMENTED.len(),

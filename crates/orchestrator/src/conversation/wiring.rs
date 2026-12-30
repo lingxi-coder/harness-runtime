@@ -126,7 +126,6 @@ impl ConversationOrchestrator {
             .unwrap_or(lingxi_core::host::ReasoningSelection::Automatic);
         let current_effort_explicit = current_effort.is_some();
         let response_language = config.language.clone();
-        let ultracode = config.ultracode;
         let prompt_runtime = PromptRuntime::new_with_response_language(response_language);
         prompt_runtime.bind_read_state_session(session.session_id);
         Self {
@@ -169,10 +168,6 @@ impl ConversationOrchestrator {
             streaming_tool_dispatch_owner: std::sync::OnceLock::new(),
             main_reports,
             model_switch_gate: Mutex::new(()),
-            dynamic_workflows_gate: lingxi_core::host::session_flags::DynamicWorkflowsGate::default(
-            ),
-            workflow_size_guideline:
-                lingxi_core::host::session_flags::WorkflowSizeGuidelineState::default(),
             current_cwd: Arc::new(std::sync::Mutex::new(cwd.clone())),
             session_cwd: tool_api::SessionCwd::new(cwd.clone(), vec![cwd.clone()]),
             prompt_probe_cwd_resolver: None,
@@ -196,7 +191,6 @@ impl ConversationOrchestrator {
                 current_effort,
                 current_reasoning_selection,
                 current_effort_explicit,
-                ultracode,
             ),
             memory,
             should_exit: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -410,28 +404,6 @@ impl ConversationOrchestrator {
         self
     }
 
-    /// Share the session-owned dynamic-workflow gate with slash commands, the
-    /// Workflow tool, and TUI config surfaces.
-    #[must_use]
-    pub fn with_dynamic_workflows_gate(
-        mut self,
-        gate: lingxi_core::host::session_flags::DynamicWorkflowsGate,
-    ) -> Self {
-        self.dynamic_workflows_gate = gate;
-        self
-    }
-
-    /// Share the session-owned workflow-size setting with slash commands, the
-    /// Workflow tool, and TUI config surfaces.
-    #[must_use]
-    pub fn with_workflow_size_guideline(
-        mut self,
-        state: lingxi_core::host::session_flags::WorkflowSizeGuidelineState,
-    ) -> Self {
-        self.workflow_size_guideline = state;
-        self
-    }
-
     /// PathAtlas S3 (mobile-linux): resolve the model-visible session cwd to
     /// the HOST directory the prompt probes should run against.
     ///
@@ -563,9 +535,9 @@ impl ConversationOrchestrator {
 
     /// Attach the host's shared output book. Inert unless explicitly wired.
     #[must_use]
-    pub fn with_workflow_output_scopes(
+    pub fn with_turn_output_scopes(
         mut self,
-        scopes: Arc<dyn lingxi_core::host::WorkflowOutputScopes>,
+        scopes: Arc<dyn lingxi_core::host::TurnOutputScopes>,
     ) -> Self {
         self.model_runtime.output_scopes = Some(scopes);
         self

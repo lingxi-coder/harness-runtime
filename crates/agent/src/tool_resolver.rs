@@ -12,7 +12,6 @@
 //! every subagent pool has the agent-management / plan-mode tools stripped by
 //! default: `TaskOutput`, `ExitPlanMode`, `EnterPlanMode`, `AskUserQuestion`,
 //! `ConnectGitHub`, `WaitForMcpServers`, `ScheduleWakeup` (claude `_qd`).
-//! `Workflow` follows the agent's tool policy and the normal permission checks.
 //!
 //! `TaskStop` is NOT in that set — it is allowed to subagents. And `Agent` is
 //! NOT flat-denied either: it is DEPTH-GATED in [`AgentToolResolver::resolve`]
@@ -126,8 +125,7 @@ pub enum ToolResolutionError {
 
 impl AgentToolResolver {
     /// Tools stripped from every subagent because their state belongs to the
-    /// parent session. Workflow remains subject to the ordinary agent tool
-    /// policy and permission checks. Agent recursion is bounded separately.
+    /// parent session. Agent recursion is bounded separately.
     #[must_use]
     pub fn all_agent_disallowed_tools() -> Vec<&'static str> {
         vec![
@@ -579,7 +577,6 @@ pub(crate) async fn resolve_subagent_tools_for_route(
             prompt_policy,
             output_style_is_default: None,
             plan_mode_hybrid_search: None,
-            workflow_authoring_available: false,
             bash_precommit_skills,
             bash_precommit_session_generation: registry.bash_precommit_session_generation(),
             bare: false,
@@ -1340,11 +1337,10 @@ mod tests {
     }
 
     #[test]
-    fn core_denies_session_tools_and_keeps_workflow() {
+    fn core_denies_session_tools() {
         let set = AgentToolResolver::all_agent_disallowed_tools();
         assert!(!set.contains(&"Agent"), "Agent is depth-gated");
         assert!(!set.contains(&"TaskStop"));
-        assert!(!set.contains(&"Workflow"));
         for tool in [
             "TaskOutput",
             "ExitPlanMode",
@@ -1367,19 +1363,6 @@ mod tests {
         assert!(
             got.contains(&"Agent".to_string()),
             "Agent kept at depth 0 (< default 1)"
-        );
-        assert!(got.contains(&"Read".to_string()));
-        assert!(got.contains(&"Bash".to_string()));
-    }
-
-    #[test]
-    fn all_policy_keeps_workflow() {
-        let parent = pool(&["Read", "Workflow", "Bash"]);
-        let resolved = AgentToolResolver::resolve(&agent_def(all_policy()), &parent, &[], 0, false);
-        let got = names(&resolved);
-        assert!(
-            got.contains(&"Workflow".to_string()),
-            "Workflow follows the ordinary tool policy"
         );
         assert!(got.contains(&"Read".to_string()));
         assert!(got.contains(&"Bash".to_string()));

@@ -291,7 +291,7 @@ async fn desktop_fusion_composition_durable_uses_same_host_for_wire_and_prepare(
             .unwrap(),
     );
     let budget = budget(tracker.clone());
-    let outputs = budget.workflow_output_scopes();
+    let outputs = budget.turn_output_scopes();
     let scope = outputs
         .ensure_current(session, lingxi_core::types::MessageId::new(), Some(100_000))
         .await
@@ -391,7 +391,7 @@ async fn desktop_fusion_composition_ephemeral_still_meters_and_requires_pool_adm
             .unwrap(),
     );
     let budget = budget(tracker.clone());
-    let outputs = budget.workflow_output_scopes();
+    let outputs = budget.turn_output_scopes();
     outputs
         .ensure_current(session, lingxi_core::types::MessageId::new(), Some(100_000))
         .await
@@ -442,7 +442,7 @@ async fn desktop_fusion_composition_refuses_ephemeral_tracker_even_with_output_s
     let (tx, _) = tokio::sync::mpsc::channel(1);
     let tracker = Arc::new(cost::CostTracker::new(session, pricing.clone(), tx));
     let budget = budget(tracker.clone());
-    let outputs = budget.workflow_output_scopes();
+    let outputs = budget.turn_output_scopes();
     outputs
         .ensure_current(session, lingxi_core::types::MessageId::new(), None)
         .await

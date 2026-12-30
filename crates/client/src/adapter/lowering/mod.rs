@@ -398,10 +398,6 @@ pub fn lower_task_record(rec: &TaskRecord) -> TaskRowDto {
         status: lower_task_status(&rec.status),
         description: crate::protocol::text::ClientTextDto::from_projection(&rec.description)
             .expect("TaskRecord.description is a root-string projection"),
-        // The reduced task record intentionally keeps no script/checkpoint
-        // paths. The concrete mobile command performs the stronger metadata
-        // validation before launching; this flag is only an affordance hint.
-        can_resume: rec.task_type == "local_workflow" && rec.status == "paused",
         started_at_ms: rec.started_at_ms,
         // Terminal failure reason, when the handler reported one. Only a
         // `failed` row can carry one, so a non-failed record never leaks a

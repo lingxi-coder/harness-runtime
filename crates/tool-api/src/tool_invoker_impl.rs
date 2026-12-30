@@ -20,7 +20,7 @@ use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use std::sync::Arc;
 
 /// Identify a tool-owned ASK without guessing from a wire name.  MCP tools
-/// expose their clamp through `is_mcp`, while Workflow's nested Read check
+/// expose their clamp through `is_mcp`, while a file permission check
 /// carries a structured blocked path. `PermissionPromptTool` is the explicit
 /// requires-user-interaction reason, and a `SafetyCheck` is no question that a
 /// rule for the tool may answer. Ordinary Bash sandbox asks intentionally
@@ -448,7 +448,7 @@ impl RegistryToolInvoker {
         }
         let memory_scope_checked_input = memory_scope_directory.as_ref().map(|_| input.clone());
 
-        // Tool-owned checks (MCP clamps and Workflow's nested Read gate) run
+        // Tool-owned checks (MCP clamps and file permission checks) run
         // before either policy outcome can reach the tool body.
         let mut tool_use_ctx = match ctx.tool_context_state.as_ref() {
             Some(state) => state
@@ -794,7 +794,7 @@ impl RegistryToolInvoker {
             // protected tool ASK, resolve the policy without its transport
             // first, then send the single ASK through that same worker-aware
             // transport; re-running the policy would swallow MCP ceilings or
-            // Workflow's nested Read requirement on an outer Allow.
+            // a blocked file path on an outer Allow.
             let outcome = if let Some(policy) = tool.classifier_only() {
                 let reviewed = gate
                     .check_classifier_only_with_context_or_abort(
@@ -1344,7 +1344,7 @@ mod tests {
     }
 
     /// Probe used to lock the subagent tool-local permission chokepoint.  It
-    /// can model MCP/Workflow-style local DENY/ASK results while recording
+    /// can model MCP-style local DENY/ASK results while recording
     /// whether the tool body was reached.
     struct ToolPermissionProbe {
         result: PermissionResult,

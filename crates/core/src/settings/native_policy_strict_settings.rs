@@ -102,12 +102,8 @@ pub(super) const NATIVE_DUE_FIELD_ORDER: &[&str] = &[
     "disableAllHooks",
     "disableAgentView",
     "disableRemoteControl",
-    "disableWorkflows",
     "disableArtifact",
     "enableArtifact",
-    "enableWorkflows",
-    "workflowSizeGuideline",
-    "workflowKeywordTriggerEnabled",
     "disableSkillShellExecution",
     "defaultShell",
     "bashEditDiffEnabled",
@@ -166,7 +162,6 @@ pub(super) const NATIVE_DUE_FIELD_ORDER: &[&str] = &[
     "effortLevel",
     "maxEffortLevel",
     "modelSettings",
-    "ultracode",
     "autoCompactWindow",
     "advisorModel",
     "fastMode",
@@ -203,7 +198,6 @@ pub(super) const NATIVE_DUE_FIELD_ORDER: &[&str] = &[
     "autoDreamEnabled",
     "showThinkingSummaries",
     "skipDangerousModePermissionPrompt",
-    "skipWorkflowUsageWarning",
     "disableAutoMode",
     "remoteTools",
     "sshConfigs",
@@ -1016,11 +1010,8 @@ fn value_rule(key: &str) -> Option<(ValueRule, InvalidBehavior)> {
         | "disableClaudeAiConnectors"
         | "disableAgentView"
         | "disableRemoteControl"
-        | "disableWorkflows"
         | "disableArtifact"
         | "enableArtifact"
-        | "enableWorkflows"
-        | "workflowKeywordTriggerEnabled"
         | "disableSkillShellExecution"
         | "bashEditDiffEnabled"
         | "respondToBashCommands"
@@ -1048,7 +1039,6 @@ fn value_rule(key: &str) -> Option<(ValueRule, InvalidBehavior)> {
         | "autoDreamEnabled"
         | "showThinkingSummaries"
         | "skipDangerousModePermissionPrompt"
-        | "skipWorkflowUsageWarning"
         | "verbose"
         | "autoCompactEnabled"
         | "precomputeCompactionEnabled"
@@ -1075,7 +1065,6 @@ fn value_rule(key: &str) -> Option<(ValueRule, InvalidBehavior)> {
         "askUserQuestionTimeout" | "dialogExpiry" => {
             (Enum(&["60s", "5m", "10m", "never"]), CatchUnset)
         }
-        "workflowSizeGuideline" => (Enum(&["unrestricted", "small", "medium", "large"]), Reject),
         "strictPluginOnlyCustomization" => (
             BooleanOrEnumStringArray(&["skills", "agents", "hooks", "mcp"]),
             CatchUnset,
@@ -1196,7 +1185,6 @@ fn value_rule(key: &str) -> Option<(ValueRule, InvalidBehavior)> {
         ),
         "permissions" => (Object(&PERMISSION_OBJECT_RULE), Reject),
         "autoMode" => (Object(&AUTO_MODE_RULE), Reject),
-        "ultracode" => (Boolean, CatchUnset),
         // `Qjn` is the source `Due.sandbox` schema. It is passthrough at the
         // root and strips unknown fields from its nested objects.
         "sandbox" => (Object(&SANDBOX_RULE), Reject),

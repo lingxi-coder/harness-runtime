@@ -34,12 +34,6 @@ pub struct CommandRegistry {
     // Account prompts are a lower-priority, replaceable in-memory source. None
     // means that the host has not authorized this source for this session.
     pub(crate) account_skills: Option<Vec<SlashCommand>>,
-    /// Snapshot of workflow commands supplied by the shared Workflow catalog.
-    /// These are not ordinary registrations: their Native source position is
-    /// after disk settings commands and before plugin/bundled commands, and a
-    /// refresh replaces this producer's entire contribution atomically.
-    dynamic_workflow_commands: HashMap<Vec<u16>, SlashCommand>,
-    dynamic_workflow_order: Vec<Vec<u16>>,
     /// Physical registration order, retained for operations whose contract
     /// depends on assembly history.
     registration_order: Vec<Registration>,
@@ -99,8 +93,6 @@ impl CommandRegistry {
             commands: HashMap::new(),
             shadowed_bundled: HashMap::new(),
             account_skills: None,
-            dynamic_workflow_commands: HashMap::new(),
-            dynamic_workflow_order: Vec::new(),
             registration_order: Vec::new(),
             aliases: HashMap::new(),
             builtin_handlers: HashMap::new(),
@@ -289,11 +281,6 @@ impl CommandRegistry {
                 Some("local-app" | "visualize" | "media" | "decision")
             )
         {
-            return false;
-        }
-        if command.native_slash_kind == Some(crate::model::NativeSlashKind::Workflow) {
-            // Side Chat does not expose the `Workflow` tool, which the dynamic
-            // workflow prompt instructs the model to invoke.
             return false;
         }
         if self.mod_owner_of(&command.name).is_some()
@@ -634,7 +621,6 @@ impl CommandRegistry {
             return false;
         };
         if !is_native_builtin_factory(owner)
-            || owner.native_slash_kind.is_some()
             || self
                 .bundled_capability_gates
                 .contains_key(&string_units(&owner.name))
@@ -665,53 +651,7 @@ impl CommandRegistry {
     }
 
     fn resolve_units(&self, name: &[u16]) -> Option<&SlashCommand> {
-        let registered = self.commands.get(name);
-        if self.mod_commands.contains_key(name)
-            || registered
-                .is_some_and(|command| matches!(command.source, CommandSource::Settings(_)))
-        {
-            return registered;
-        }
-        self.dynamic_workflow_commands.get(name).or(registered)
-    }
-
-    /// Replace only the dynamic workflow producer's rows. Static registrations
-    /// remain intact behind these rows, so removing a workflow or a shadowing
-    /// plugin reveals the current remaining source without reconstructing the
-    /// entire command registry.
-    pub fn replace_native_workflow_commands(&mut self, commands: Vec<SlashCommand>) {
-        let mut replacement = HashMap::new();
-        let mut order = Vec::new();
-        for command in commands {
-            if command.native_slash_kind != Some(crate::model::NativeSlashKind::Workflow)
-                || command.native_type != Some(NativeCommandType::Prompt)
-            {
-                continue;
-            }
-            let Some(name) = command.name.string_units("") else {
-                continue;
-            };
-            if name.is_empty() || replacement.contains_key(&name) {
-                continue;
-            }
-            order.push(name.clone());
-            replacement.insert(name, command);
-        }
-        // Side Chat excludes workflows, but a workflow may shadow a local name.
-        if self.dynamic_workflow_order != order
-            || order.iter().any(|name| {
-                self.dynamic_workflow_commands
-                    .get(name)
-                    .and_then(SlashCommand::activation_definition_digest)
-                    != replacement
-                        .get(name)
-                        .and_then(SlashCommand::activation_definition_digest)
-            })
-        {
-            self.invalidate_snapshot();
-        }
-        self.dynamic_workflow_commands = replacement;
-        self.dynamic_workflow_order = order;
+        self.commands.get(name)
     }
 
     /// Fetch a built-in handler by id.
@@ -727,12 +667,6 @@ impl CommandRegistry {
         handler_id: &Utf16JsonProjection,
     ) -> Option<Arc<dyn BuiltinCommandHandler>> {
         let handler_units = handler_id.string_units("")?;
-        if self.resolve_units(&handler_units).is_some_and(|command| {
-            command.native_slash_kind == Some(crate::model::NativeSlashKind::Workflow)
-                && self.dynamic_workflow_commands.contains_key(&handler_units)
-        }) {
-            return None;
-        }
         if let Some(handler) = self.builtin_handlers.get(&handler_units) {
             return Some(handler.clone());
         }
@@ -959,19 +893,8 @@ impl CommandRegistry {
             .registration_order
             .iter()
             .filter(|slot| !slot.shadowed)
-            .filter_map(|slot| {
-                let name = &slot.name;
-                let registered = self.commands.get(name)?;
-                let selected = self.resolve_units(name)?;
-                std::ptr::eq(registered, selected).then_some(registered)
-            })
+            .filter_map(|slot| self.commands.get(&slot.name))
             .collect::<Vec<_>>();
-        commands.extend(self.dynamic_workflow_order.iter().filter_map(|name| {
-            let selected = self.resolve_units(name)?;
-            self.dynamic_workflow_commands
-                .get(name)
-                .filter(|dynamic| std::ptr::eq(*dynamic, selected))
-        }));
         if let Some(account) = &self.account_skills {
             commands.extend(
                 account
@@ -1658,10 +1581,6 @@ fn native_suggestion_edit_distance(left: &[u16], right: &[u16]) -> usize {
 fn native_command_source_rank(command: &SlashCommand) -> (u8, u8) {
     use lingxi_core::types::SettingsScope;
 
-    if command.native_slash_kind == Some(crate::model::NativeSlashKind::Workflow) {
-        return (1, 0);
-    }
-
     match command.source {
         CommandSource::Settings(SettingsScope::Managed) => (0, 0),
         CommandSource::Settings(SettingsScope::User) => (0, 1),
@@ -1959,128 +1878,6 @@ mod tests {
                 .map(|name| name.string_at("").unwrap())
                 .collect::<Vec<_>>(),
             ["first-prompt", "non-user-prompt"]
-        );
-    }
-
-    #[test]
-    fn replacing_native_workflows_preserves_other_commands_and_source_order() {
-        let mut registry = CommandRegistry::new();
-        registry.register_command(markdown_cmd("project-skill", Vec::new()));
-        registry.register_command(SlashCommand {
-            name: "bundled-skill".into(),
-            source: CommandSource::Bundled,
-            kind: SlashCommandKind::Bundled {
-                frontmatter: Default::default(),
-                prompt_fn: None,
-            },
-            ..SlashCommand::default()
-        });
-        registry.register_command(SlashCommand {
-            name: "builtin-command".into(),
-            source: CommandSource::Builtin,
-            kind: SlashCommandKind::Builtin {
-                handler_id: "builtin-command".into(),
-            },
-            ..SlashCommand::default()
-        });
-
-        let workflow = |name: &str| SlashCommand {
-            name: name.into(),
-            source: CommandSource::Settings(lingxi_core::types::SettingsScope::Project),
-            kind: SlashCommandKind::Bundled {
-                frontmatter: Default::default(),
-                prompt_fn: None,
-            },
-            native_type: Some(NativeCommandType::Prompt),
-            native_slash_kind: Some(crate::model::NativeSlashKind::Workflow),
-            ..SlashCommand::default()
-        };
-
-        registry.replace_native_workflow_commands(vec![
-            workflow("workflow-one"),
-            workflow("workflow-two"),
-            workflow("workflow-two"),
-            // A non-workflow command is outside this producer and is ignored.
-            SlashCommand {
-                name: "must-not-be-added".into(),
-                ..SlashCommand::default()
-            },
-        ]);
-        let names = |registry: &CommandRegistry| {
-            registry
-                .native_source_ordered_commands()
-                .iter()
-                .map(|command| command.name.string_at("").unwrap().to_owned())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            names(&registry),
-            [
-                "project-skill",
-                "workflow-one",
-                "workflow-two",
-                "bundled-skill",
-                "builtin-command",
-            ]
-        );
-
-        registry.replace_native_workflow_commands(vec![
-            workflow("workflow-two"),
-            workflow("workflow-three"),
-        ]);
-        assert_eq!(
-            names(&registry),
-            [
-                "project-skill",
-                "workflow-two",
-                "workflow-three",
-                "bundled-skill",
-                "builtin-command",
-            ],
-            "refresh replaces this producer's rows and preserves the other source groups"
-        );
-    }
-
-    #[test]
-    fn palette_commands_include_the_effective_dynamic_workflow_winner() {
-        let mut registry = CommandRegistry::new();
-        registry.register_command(SlashCommand {
-            name: "workflow-name".into(),
-            source: CommandSource::Builtin,
-            kind: SlashCommandKind::Builtin {
-                handler_id: "workflow-name".into(),
-            },
-            ..SlashCommand::default()
-        });
-        registry.replace_native_workflow_commands(vec![SlashCommand {
-            name: "workflow-name".into(),
-            description: "dynamic workflow".into(),
-            source: CommandSource::Settings(lingxi_core::types::SettingsScope::Project),
-            kind: SlashCommandKind::Bundled {
-                frontmatter: Default::default(),
-                prompt_fn: None,
-            },
-            native_type: Some(NativeCommandType::Prompt),
-            native_slash_kind: Some(crate::model::NativeSlashKind::Workflow),
-            ..SlashCommand::default()
-        }]);
-
-        let palette = registry.palette_commands();
-        assert_eq!(
-            palette.len(),
-            1,
-            "the shadowed static row is not a second candidate"
-        );
-        assert_eq!(
-            palette[0].description.string_at(""),
-            Some("dynamic workflow")
-        );
-        assert_eq!(
-            registry
-                .resolve(&"workflow-name".into())
-                .unwrap()
-                .native_slash_kind,
-            Some(crate::model::NativeSlashKind::Workflow)
         );
     }
 
@@ -3914,59 +3711,6 @@ mod tests {
         assert!(child.resolve(&"reports".into()).is_none());
         parent.register_command(markdown_cmd("new-skill", vec![]));
         assert!(!child.mirrors_parent(&parent));
-    }
-
-    #[test]
-    fn side_chat_copy_filter_excludes_workflows_without_the_workflow_tool() {
-        let mut main_registry = CommandRegistry::new();
-        main_registry.register_command(SlashCommand {
-            name: "plain-skill".into(),
-            source: CommandSource::Bundled,
-            kind: SlashCommandKind::Bundled {
-                frontmatter: Default::default(),
-                prompt_fn: None,
-            },
-            ..SlashCommand::default()
-        });
-        main_registry.replace_native_workflow_commands(vec![SlashCommand {
-            name: "review-workflow".into(),
-            description: "Review the change".into(),
-            source: CommandSource::Settings(lingxi_core::types::SettingsScope::Project),
-            kind: SlashCommandKind::Bundled {
-                frontmatter: Default::default(),
-                prompt_fn: None,
-            },
-            native_type: Some(NativeCommandType::Prompt),
-            native_slash_kind: Some(crate::model::NativeSlashKind::Workflow),
-            ..SlashCommand::default()
-        }]);
-        assert!(main_registry
-            .palette_commands()
-            .iter()
-            .any(|command| command.name.string_at("") == Some("review-workflow")));
-
-        let mut side_chat_registry = CommandRegistry::new();
-        side_chat_registry.refresh_side_chat(&main_registry);
-        let allowed = |registry: &CommandRegistry| {
-            registry.session_skill_allowed(registry.resolve(&"plain-skill".into()).unwrap())
-        };
-        assert!(allowed(&side_chat_registry));
-        main_registry.set_session_skill_filter(|_| false);
-        side_chat_registry.refresh_side_chat(&main_registry);
-        assert!(!allowed(&side_chat_registry));
-        main_registry.set_session_skill_filter(|_| true);
-        main_registry.set_session_skill_allowlist(Some(Vec::new()));
-        side_chat_registry.refresh_side_chat(&main_registry);
-        assert!(!allowed(&side_chat_registry));
-
-        assert!(side_chat_registry.resolve(&"plain-skill".into()).is_some());
-        assert!(side_chat_registry
-            .resolve(&"review-workflow".into())
-            .is_none());
-        assert!(side_chat_registry
-            .palette_commands()
-            .iter()
-            .all(|command| { command.name.string_at("") != Some("review-workflow") }));
     }
 
     #[test]

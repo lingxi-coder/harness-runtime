@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use lingxi_core::host::task_registry::{
     AgentTaskFacts, AgentTerminalSnapshot, AgentTerminalWaitOutcome, AgentTerminalWaitReason,
     FieldPresence, MonitorRegistration, TaskCreateInput, TaskListFilter, TaskOutputChunk,
-    TaskRecord, TaskRegistryError, TaskRegistryHandle, TaskUpdatePatch, WorkflowRecord,
+    TaskRecord, TaskRegistryError, TaskRegistryHandle, TaskUpdatePatch,
 };
 use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonProjection};
 use std::path::PathBuf;
@@ -29,7 +29,6 @@ fn task_type_from_wire(s: &str) -> Result<TaskType, TaskRegistryError> {
         "local_agent" => TaskType::LocalAgent,
         "remote_agent" => TaskType::RemoteAgent,
         "in_process_teammate" => TaskType::InProcessTeammate,
-        "local_workflow" => TaskType::LocalWorkflow,
         "monitor_mcp" => TaskType::MonitorMcp,
         "monitor" | "monitor_ws" => TaskType::Monitor,
         "mcp_task" => TaskType::McpTask,
@@ -96,7 +95,6 @@ pub(crate) fn task_type_to_wire(t: TaskType) -> &'static str {
         TaskType::LocalAgent => "local_agent",
         TaskType::RemoteAgent => "remote_agent",
         TaskType::InProcessTeammate => "in_process_teammate",
-        TaskType::LocalWorkflow => "local_workflow",
         TaskType::MonitorMcp => "monitor_mcp",
         TaskType::Monitor => "monitor_ws",
         TaskType::McpTask => "mcp_task",
@@ -251,8 +249,7 @@ pub(crate) fn state_to_record(s: &TaskState) -> TaskRecord {
     // subset claude-code's `switch (n.type)` sets; the rest stay `None`.
     // `local_agent` carries `agent_type` (← the dispatched subagent type, sourced
     // from the agent id's prefix label) + `is_backgrounded` (the `wA` filter
-    // field); `monitor_mcp` carries `server` (← `server_name`); `local_workflow`
-    // carries `name` (← `workflow_id`); `monitor_mcp` carries only `server`
+    // field); `monitor_mcp` carries only `server`
     // (`MonitorMcpTaskState` watches resources, not one tool), while `mcp_task`
     // (`McpTaskState`) carries BOTH `server` and `tool`.
     // claude-code `task.agentId`, the input to `TaskStop`'s ownership guard
@@ -272,10 +269,9 @@ pub(crate) fn state_to_record(s: &TaskState) -> TaskRecord {
         TaskState::LocalAgent(a) => a.outcome.killed_by.clone(),
         _ => None,
     };
-    let (agent_type, server, tool, name, is_backgrounded, forked_skill_name) = match s {
+    let (agent_type, server, tool, is_backgrounded, forked_skill_name) = match s {
         TaskState::LocalAgent(a) => (
             Some(a.subagent_type.clone()),
-            None,
             None,
             None,
             Some(a.is_backgrounded),
@@ -284,9 +280,9 @@ pub(crate) fn state_to_record(s: &TaskState) -> TaskRecord {
         // A backgrounded shell is a task the model can address, so it carries
         // the same `is_backgrounded` flag the `Stop` hook filter reads for
         // agents (claude-code sets `isBackgrounded` on the `local_bash` record).
-        TaskState::LocalBash(bash) => (None, None, None, None, bash.is_backgrounded, None),
-        TaskState::MonitorMcp(m) => (None, Some(m.server_name.clone()), None, None, None, None),
-        TaskState::Monitor(_) => (None, None, None, None, None, None),
+        TaskState::LocalBash(bash) => (None, None, None, bash.is_backgrounded, None),
+        TaskState::MonitorMcp(m) => (None, Some(m.server_name.clone()), None, None, None),
+        TaskState::Monitor(_) => (None, None, None, None, None),
         // `mcp_task` surfaces BOTH the server and the single tool it detached
         // (claude-code `Lic` `switch(n.type)`), unlike `monitor_mcp`.
         TaskState::McpTask(m) => (
@@ -295,18 +291,14 @@ pub(crate) fn state_to_record(s: &TaskState) -> TaskRecord {
             Some(m.tool_name.clone()),
             None,
             None,
-            None,
         ),
-        TaskState::LocalWorkflow(w) => (None, None, None, Some(w.workflow_id.clone()), None, None),
-        _ => (None, None, None, None, None, None),
+        _ => (None, None, None, None, None),
     };
-    // Terminal failure reason. `local_workflow` records the fatal script/engine
-    // error on its `WorkflowTerminalOutcome`; `local_agent` stores the runner's
+    // Terminal failure reason. `local_agent` stores the runner's
     // reason on the state directly (registry `set_agent_outcome`). Fusion also
     // preserves a publication/storage error independently from its computed
     // answer. Every other task type has no reason seam and stays `None`.
     let error = match s {
-        TaskState::LocalWorkflow(w) => w.outcome.error.clone(),
         TaskState::LocalAgent(a) => a.error.clone(),
         TaskState::LocalFusion(f) => f.error.clone().or_else(|| f.publication_error.clone()),
         _ => None,
@@ -366,7 +358,6 @@ pub(crate) fn state_to_record(s: &TaskState) -> TaskRecord {
         killed_by,
         server,
         tool,
-        name,
         forked_skill_name,
         is_backgrounded,
         is_adopted: matches!(s, TaskState::LocalBash(bash) if bash.is_adopted),
@@ -497,26 +488,6 @@ fn placeholder_input(task_type: TaskType) -> TaskSpawnInput {
             name: String::new(),
             team_name: String::new(),
             description: lingxi_core::types::utf16_json::Utf16JsonProjection::from(""),
-        },
-        TaskType::LocalWorkflow => TaskSpawnInput::LocalWorkflow {
-            session_uuid: None,
-            workflow_id: String::new(),
-            script: String::new(),
-            resume_from_run_id: None,
-            args: None,
-            run_id: None,
-            invocation_mode: None,
-            workflow_source: None,
-            script_is_verbatim_builtin: None,
-            transcript_subdir: None,
-            launched_from_subagent: false,
-            tool_use_id: None,
-            creator_teammate_name: None,
-            creator_team_name: None,
-            creator_agent_id: None,
-            // A placeholder carries no managed-app authority: `create` only
-            // allocates a spool file and a state slot, and the Host mints a
-            // scope on the real `spawn` path.
         },
         TaskType::MonitorMcp => TaskSpawnInput::MonitorMcp {
             server_name: String::new(),
@@ -1078,9 +1049,6 @@ impl TaskRegistryHandle for TaskRegistry {
         };
         let mut out = Vec::new();
         for (source_order, state) in self.list().await.into_iter().enumerate() {
-            if !self.workflow_visible_in_current_session(&state) {
-                continue;
-            }
             if let Some(want) = want_status {
                 if state.base().status != want {
                     continue;
@@ -1092,48 +1060,6 @@ impl TaskRegistryHandle for TaskRegistry {
             }
             record.completed_agent_visible = self.completed_agent_visible(&record.task_id).await;
             out.push(record);
-        }
-        Ok(out)
-    }
-
-    /// Rich `local_workflow` projection for the `/workflows` picker: surfaces the
-    /// `wf_…` run id, current phase step, and start/end wall-clock (epoch millis)
-    /// straight from [`LocalWorkflowTaskState`], which the reduced [`TaskRecord`]
-    /// drops. Order is the registry's `HashMap` order (unspecified); the caller
-    /// (`cmd_workflows`) sorts newest-first for display.
-    async fn list_workflows(&self) -> Result<Vec<WorkflowRecord>, TaskRegistryError> {
-        fn epoch_ms(t: std::time::SystemTime) -> Option<u64> {
-            t.duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        }
-        let mut out = Vec::new();
-        for state in self.list().await {
-            if !self.workflow_visible_in_current_session(&state) {
-                continue;
-            }
-            if let TaskState::LocalWorkflow(w) = &state {
-                out.push(WorkflowRecord {
-                    task_id: w.base.id.clone(),
-                    run_id: w.run_id.clone(),
-                    name: w.workflow_id.clone(),
-                    status: status_to_wire(w.base.status).to_string(),
-                    description: w
-                        .base
-                        .description
-                        .string_at("")
-                        .unwrap_or_default()
-                        .to_owned(),
-                    current_step: w.current_step,
-                    started_at_ms: epoch_ms(w.base.start_time),
-                    ended_at_ms: w.base.end_time.and_then(epoch_ms),
-                    script: (!w.script.is_empty()).then(|| w.script.clone()),
-                    script_path: w.script_path.clone(),
-                    args: w.args.clone(),
-                    agent_count: w.outcome.agent_count,
-                    total_tokens: w.outcome.total_tokens,
-                });
-            }
         }
         Ok(out)
     }
@@ -1168,14 +1094,6 @@ impl TaskRegistryHandle for TaskRegistry {
         self.set_bash_exit_code(id, exit_code)
             .await
             .map_err(task_err_to_registry_err)
-    }
-
-    async fn set_workflow_outcome(
-        &self,
-        id: &str,
-        outcome: lingxi_core::host::task_registry::WorkflowTerminalOutcome,
-    ) {
-        TaskRegistry::set_workflow_outcome(self, id, outcome).await;
     }
 
     async fn has_live_task_loop(&self, id: &str) -> bool {
@@ -1350,7 +1268,7 @@ impl TaskRegistryHandle for TaskRegistry {
             _ => None,
         };
         // Mirror the TS poll predicate `status !== 'running' && status !==
-        // 'pending'`. A paused workflow is complete for output retrieval even
+        // 'pending'`. A paused task is complete for output retrieval even
         // though it is intentionally non-terminal in the task lifecycle.
         let done = !matches!(status, TaskStatus::Pending | TaskStatus::Running);
         let output_file = state.base().output_file.clone();
@@ -2368,231 +2286,6 @@ mod tests {
                 .and_then(|value| value.string_units("")),
             Some(expected_units)
         );
-    }
-
-    #[tokio::test]
-    async fn list_workflows_projects_running_paused_and_completed_and_skips_others() {
-        let (_d, registry) = make_registry();
-
-        let mk_wf =
-            |id: &str, session: Option<&str>, status: TaskStatus, run: &str, ended: bool| {
-                TaskState::LocalWorkflow(crate::state::LocalWorkflowTaskState {
-                    base: crate::state::TaskStateBase {
-                        id: id.into(),
-                        task_type: crate::id::TaskType::LocalWorkflow,
-                        status,
-                        description: "review the diff".into(),
-                        tool_use_id: None,
-                        start_time: std::time::SystemTime::UNIX_EPOCH
-                            + std::time::Duration::from_millis(1_000),
-                        end_time: ended.then(|| {
-                            std::time::SystemTime::UNIX_EPOCH
-                                + std::time::Duration::from_millis(5_000)
-                        }),
-                        total_paused_ms: 0,
-                        output_file: PathBuf::from(format!("/tmp/{id}.output")),
-                        evict_after: None,
-                        output_offset: 0,
-                        notified: false,
-                        creator_teammate_name: None,
-                        creator_team_name: None,
-                        creator_agent_id: None,
-                    },
-                    session_uuid: session.map(str::to_string),
-                    workflow_id: format!("wf-{id}"),
-                    script: format!("export const meta = {{ name: 'wf-{id}' }};"),
-                    resume_from_run_id: None,
-                    args: None,
-                    run_id: Some(run.into()),
-                    script_path: None,
-                    transcript_dir: None,
-                    current_step: 2,
-                    outcome: Default::default(),
-                })
-            };
-        registry
-            .insert_state_for_test(mk_wf(
-                "w0000run0",
-                None,
-                TaskStatus::Running,
-                "wf_run",
-                false,
-            ))
-            .await;
-        registry
-            .insert_state_for_test(mk_wf(
-                "w0000done0",
-                None,
-                TaskStatus::Completed,
-                "wf_done",
-                true,
-            ))
-            .await;
-        let mut paused = mk_wf("w000pause", None, TaskStatus::Paused, "wf_pause", false);
-        if let TaskState::LocalWorkflow(workflow) = &mut paused {
-            workflow.script.clear();
-            workflow.script_path = Some("/workspace/build.js".into());
-            workflow.args = Some(r#"{"app_id":"demo"}"#.into());
-        }
-        registry.insert_state_for_test(paused).await;
-        // An unrelated task must NOT appear in the workflow projection.
-        let base = crate::state::TaskStateBase {
-            id: "b0000bash0".into(),
-            task_type: crate::id::TaskType::LocalBash,
-            status: TaskStatus::Running,
-            description: "cargo build".into(),
-            tool_use_id: None,
-            start_time: std::time::SystemTime::UNIX_EPOCH,
-            end_time: None,
-            total_paused_ms: 0,
-            output_file: PathBuf::from("/tmp/bash.output"),
-            evict_after: None,
-            output_offset: 0,
-            notified: false,
-            creator_teammate_name: None,
-            creator_team_name: None,
-            creator_agent_id: None,
-        };
-        registry
-            .insert_state_for_test(TaskState::LocalBash(crate::state::LocalBashTaskState {
-                is_adopted: false,
-                caller: None,
-                base,
-                command: "cargo build".into(),
-                pid: None,
-                exit_code: None,
-                stop_cause: None,
-                cwd: None,
-                is_backgrounded: None,
-            }))
-            .await;
-
-        let h: &dyn TaskRegistryHandle = registry.as_ref();
-        let mut wfs = h.list_workflows().await.unwrap();
-        wfs.sort_by(|a, b| a.task_id.cmp(&b.task_id));
-
-        assert_eq!(
-            wfs.len(),
-            3,
-            "only workflow runs, including the adopted paused run"
-        );
-        let done = wfs.iter().find(|w| w.task_id == "w0000done0").unwrap();
-        assert_eq!(done.name, "wf-w0000done0");
-        assert_eq!(done.run_id.as_deref(), Some("wf_done"));
-        assert_eq!(done.status, "completed");
-        assert_eq!(done.current_step, 2);
-        assert_eq!(done.started_at_ms, Some(1_000));
-        assert_eq!(done.ended_at_ms, Some(5_000), "terminal run carries an end");
-        assert_eq!(
-            done.script.as_deref(),
-            Some("export const meta = { name: 'wf-w0000done0' };")
-        );
-        let run = wfs.iter().find(|w| w.task_id == "w0000run0").unwrap();
-        assert_eq!(run.status, "running");
-        assert_eq!(run.ended_at_ms, None, "a running run has no end");
-        assert_eq!(
-            run.script.as_deref(),
-            Some("export const meta = { name: 'wf-w0000run0' };")
-        );
-        let paused = wfs.iter().find(|w| w.task_id == "w000pause").unwrap();
-        assert_eq!(paused.status, "paused");
-        assert_eq!(
-            paused.script, None,
-            "adopted paused runs do not surface an empty inline script"
-        );
-        assert_eq!(paused.script_path.as_deref(), Some("/workspace/build.js"));
-        assert_eq!(paused.args.as_deref(), Some(r#"{"app_id":"demo"}"#));
-    }
-
-    #[tokio::test]
-    async fn list_and_list_workflows_filter_workflow_rows_to_active_session_only() {
-        let (_d, registry) = make_registry();
-
-        let mk_wf = |id: &str, session: &str, status: TaskStatus| {
-            TaskState::LocalWorkflow(crate::state::LocalWorkflowTaskState {
-                base: crate::state::TaskStateBase {
-                    id: id.into(),
-                    task_type: crate::id::TaskType::LocalWorkflow,
-                    status,
-                    description: "session workflow".into(),
-                    tool_use_id: None,
-                    start_time: std::time::SystemTime::UNIX_EPOCH,
-                    end_time: None,
-                    total_paused_ms: 0,
-                    output_file: PathBuf::from(format!("/tmp/{id}.output")),
-                    evict_after: None,
-                    output_offset: 0,
-                    notified: false,
-                    creator_teammate_name: None,
-                    creator_team_name: None,
-                    creator_agent_id: None,
-                },
-                session_uuid: Some(session.to_string()),
-                workflow_id: format!("wf-{id}"),
-                script: String::new(),
-                resume_from_run_id: None,
-                args: None,
-                run_id: Some(format!("wf-{id}")),
-                script_path: None,
-                transcript_dir: None,
-                current_step: 0,
-                outcome: Default::default(),
-            })
-        };
-        registry
-            .insert_state_for_test(mk_wf("waaaaaaaa", "session-a", TaskStatus::Running))
-            .await;
-        registry
-            .insert_state_for_test(mk_wf("wbbbbbbbb", "session-b", TaskStatus::Paused))
-            .await;
-        registry.set_workflow_session_filter(Some("session-a".to_string()));
-
-        registry
-            .insert_state_for_test(TaskState::LocalBash(crate::state::LocalBashTaskState {
-                is_adopted: false,
-                caller: None,
-                base: crate::state::TaskStateBase {
-                    id: "bvisible01".into(),
-                    task_type: crate::id::TaskType::LocalBash,
-                    status: TaskStatus::Running,
-                    description: "still visible".into(),
-                    tool_use_id: None,
-                    start_time: std::time::SystemTime::UNIX_EPOCH,
-                    end_time: None,
-                    total_paused_ms: 0,
-                    output_file: PathBuf::from("/tmp/bvisible01.output"),
-                    evict_after: None,
-                    output_offset: 0,
-                    notified: false,
-                    creator_teammate_name: None,
-                    creator_team_name: None,
-                    creator_agent_id: None,
-                },
-                command: "echo visible".into(),
-                pid: None,
-                exit_code: None,
-                stop_cause: None,
-                cwd: None,
-                is_backgrounded: None,
-            }))
-            .await;
-
-        let h: &dyn TaskRegistryHandle = registry.as_ref();
-        let records = h.list(TaskListFilter::default()).await.unwrap();
-        assert!(records.iter().any(|record| record.task_id == "waaaaaaaa"));
-        assert!(records.iter().any(|record| record.task_id == "bvisible01"));
-        assert!(
-            records.iter().all(|record| record.task_id != "wbbbbbbbb"),
-            "workflow rows from other sessions must be hidden: {records:?}"
-        );
-
-        let workflows = h.list_workflows().await.unwrap();
-        assert_eq!(
-            workflows.len(),
-            1,
-            "only the active session workflow remains"
-        );
-        assert_eq!(workflows[0].task_id, "waaaaaaaa");
     }
 
     #[tokio::test]

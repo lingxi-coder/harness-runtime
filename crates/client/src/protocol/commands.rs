@@ -511,14 +511,6 @@ define_client_command! {
         task_id: String,
     },
 
-    // Resume a paused local workflow in the current session. The engine
-    // resolves the persisted script/checkpoint by task id; clients never
-    // receive or submit script paths or arguments directly.
-    ResumeWorkflow {
-        // Paused workflow task id.
-        task_id: String,
-    },
-
     // ── Lifecycle ─────────────────────────────────────────────────────────
     // Request a clean engine/connection shutdown.
     RequestExit,
@@ -1111,7 +1103,6 @@ impl From<ClientCommandWire> for ClientCommand {
                 Self::TaskOutput { task_id, offset }
             }
             ClientCommandWire::TaskStop { task_id } => Self::TaskStop { task_id },
-            ClientCommandWire::ResumeWorkflow { task_id } => Self::ResumeWorkflow { task_id },
             ClientCommandWire::RequestExit => Self::RequestExit,
             ClientCommandWire::GetConversationControls => Self::GetConversationControls,
             ClientCommandWire::SetReasoningSelection { selection } => {

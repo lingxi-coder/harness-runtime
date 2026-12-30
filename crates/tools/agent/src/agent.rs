@@ -4399,7 +4399,7 @@ prompt: \"{EXAMPLE_MIGRATION_REVIEW_PROMPT}\"\n\
         // `run_in_background` is true (its sole caller gates on that flag
         // before calling), so every dispatch through this invoker is a
         // background task no interactive turn owns — the same invariant
-        // `local_workflow_invoker` / `fusion_invoker` mark at the
+        // `fusion_invoker` marks at the
         // composition root. Without `with_background_owned(true)`, a
         // permission ask this background child raises is wiped by Ctrl-C on
         // an unrelated foreground turn (`pending_prompts.retain` /
@@ -4505,8 +4505,6 @@ prompt: \"{EXAMPLE_MIGRATION_REVIEW_PROMPT}\"\n\
             creator_team_name: ctx.team_name.clone(),
             creator_agent_id: ctx.agent_id,
             origin_session_id,
-            // Workflow-only spawn seam (defaults; the Agent tool doesn't use the
-            // workflow-subagent prompt override/addendum or disallow-union).
             system_prompt_override: None,
             system_prompt_addendum: None,
             additional_disallowed_tools: Vec::new(),
@@ -6682,7 +6680,6 @@ Use /mcp to configure and authenticate the required MCP servers.",
             creator_team_name: ctx.team_name.clone(),
             creator_agent_id: ctx.agent_id,
             origin_session_id,
-            // Workflow-only spawn seam (defaults; unused by the Agent tool).
             system_prompt_override: None,
             system_prompt_addendum: None,
             additional_disallowed_tools: Vec::new(),

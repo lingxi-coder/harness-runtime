@@ -300,7 +300,7 @@ impl ReservationBook {
             .is_some_and(|limit| output_next > limit)
         {
             return Err(AttemptAdmissionError::Denied(invalid(
-                "workflow output budget exceeded",
+                "turn output budget exceeded",
             )));
         }
         self.attempt_runs.insert(hold.run_id.clone(), run);
@@ -389,10 +389,10 @@ impl ReservationBook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lingxi_core::host::WorkflowOutputScope;
+    use lingxi_core::host::TurnOutputScope;
     use lingxi_core::types::SessionId;
 
-    async fn setup(limit: u64) -> (BudgetEnforcer, Arc<BudgetSessionState>, WorkflowOutputScope) {
+    async fn setup(limit: u64) -> (BudgetEnforcer, Arc<BudgetSessionState>, TurnOutputScope) {
         let (tx, _) = tokio::sync::mpsc::channel(1);
         let tracker = Arc::new(CostTracker::new(
             SessionId::new(),
@@ -411,7 +411,7 @@ mod tests {
         );
         let session_id = enforcer.session_id().await;
         let scope = enforcer
-            .workflow_output_scopes()
+            .turn_output_scopes()
             .begin_turn(session_id, MessageId::new(), Some(limit))
             .await
             .unwrap();
@@ -419,7 +419,7 @@ mod tests {
         (enforcer, session, scope)
     }
 
-    fn hold(scope: &WorkflowOutputScope, run: &str, money: u64, output: u64) -> AttemptHold {
+    fn hold(scope: &TurnOutputScope, run: &str, money: u64, output: u64) -> AttemptHold {
         AttemptHold {
             run_id: run.into(),
             generation: scope.generation_id(),
@@ -429,7 +429,7 @@ mod tests {
     }
 
     fn receipt(
-        scope: &WorkflowOutputScope,
+        scope: &TurnOutputScope,
         id: &str,
         disposition: AttemptDisposition,
     ) -> AttemptReceipt {
@@ -523,7 +523,7 @@ mod tests {
         let (_enforcer, session, scope) = setup(100).await;
         scope
             .record_legacy(
-                lingxi_core::host::WorkflowOutputEventId::MainResponse(MessageId::new()),
+                lingxi_core::host::TurnOutputEventId::MainResponse(MessageId::new()),
                 10,
             )
             .unwrap();
@@ -587,7 +587,7 @@ mod tests {
         drop(book);
         scope
             .record_legacy(
-                lingxi_core::host::WorkflowOutputEventId::MainResponse(MessageId::new()),
+                lingxi_core::host::TurnOutputEventId::MainResponse(MessageId::new()),
                 u64::MAX,
             )
             .unwrap();
@@ -648,7 +648,7 @@ mod tests {
     async fn settled_identity_cannot_move_to_a_new_turn_or_lose_its_hold_to_old_correction() {
         let (enforcer, session, old) = setup(100).await;
         let next = enforcer
-            .workflow_output_scopes()
+            .turn_output_scopes()
             .begin_turn(old.session_id(), MessageId::new(), Some(100))
             .await
             .unwrap();

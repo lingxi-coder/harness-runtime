@@ -606,7 +606,6 @@ mod tests {
                         is_preload: false,
                         main_loop_model: Some("claude-opus-5-6"),
                         available_tool_names: None,
-                        workflow_authoring_base_allowed: false,
                     },
                 )
                 .unwrap();

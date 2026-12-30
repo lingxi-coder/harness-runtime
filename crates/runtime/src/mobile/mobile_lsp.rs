@@ -320,9 +320,9 @@ impl LspPathMapper for MobileLinuxGuestLspPathMapper {
     }
 }
 
-/// Reference-counted workspace lifetime for mobile workflow agents.
+/// Reference-counted workspace lifetime for mobile agents.
 ///
-/// A workflow can run multiple agents against the same app concurrently. The
+/// A session can run multiple agents against the same app concurrently. The
 /// first source acquires the workspace lease and the last source to close
 /// tears down only that workspace's LSP processes and diagnostic state.
 pub(crate) struct MobileWorkspaceLspLeaseManager {

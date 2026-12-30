@@ -50,17 +50,14 @@ use super::{
     load_merged_bash_output_max_chars, load_merged_disable_all_hooks, load_merged_hooks_restricted,
     load_merged_http_hook_policy, load_merged_output_style, load_merged_settings,
     load_merged_show_thinking_summaries, load_merged_skip_web_fetch_preflight,
-    load_merged_task_output_max_chars, load_merged_vision_delegation_enabled,
-    load_merged_workflow_keyword_trigger_enabled, load_plugin_configs,
+    load_merged_task_output_max_chars, load_merged_vision_delegation_enabled, load_plugin_configs,
     load_scoped_boot_permission_tiers, managed_mod_seats_from_raw_tiers,
     managed_only_sandbox_overrides, mcp_on_authorization_url, mcp_servers_inventory_payload,
     merge_agent_frontmatter_mcp_servers, merge_cli_flag_agents,
     new_live_sandbox_runner_with_permission_gate, pane_teammate, platform_in_enabled_list,
     plugin_dir_watch_enabled, policy_helpers, register_desktop_tools,
     registry_skill_listing_provider_for_desktop, resolve_bash_edit_diff,
-    resolve_llm_stack_with_credentials, resolve_memory_feature_gates,
-    resolve_workflow_session_enabled_from_effective,
-    resolve_workflow_size_guideline_from_effective, ripgrep_override,
+    resolve_llm_stack_with_credentials, resolve_memory_feature_gates, ripgrep_override,
     sec_default_order_from_raw_tiers, session_agents, session_kind_for_job_tmp,
     session_read_allowances_for_boot, session_state, session_task_output_dir, settings_watch,
     should_enforce_permissions, skill_loader, spawn_cli_plugin_dir_collection_watch,
@@ -68,11 +65,11 @@ use super::{
     AgentMcpMergeGates, AsyncHookResponseBuffer, BootPermissionTiers, BuildError,
     CoordinatorTeammateDefinitionResolver, CoordinatorWiring, DeferredToolInvoker,
     DesktopBashRunner, DesktopConfig, DesktopHookMcpInvoker, DesktopMcpTransport,
-    DesktopRepoRootReloader, DesktopRuntime, DesktopSessionLifecycle, DesktopWorkflowEvent,
-    DesktopWorkflowEventSink, DesktopWorktreeCommandHandler, JsonlWorktreeStatePersister, LlmStack,
+    DesktopRepoRootReloader, DesktopRuntime, DesktopSessionLifecycle,
+    DesktopWorktreeCommandHandler, JsonlWorktreeStatePersister, LlmStack,
     OrchestratorTeammatePromptRenderer, OutputRetryReporter, PluginRuntime,
     ProcessSessionActivationObserver, RegistryStopHookSnapshot, SharedCredentialStack,
-    TaskRegistryWorkflowLauncher, TeammateStatusFanout, TEAMMATE_POOL_CAP,
+    TeammateStatusFanout, TEAMMATE_POOL_CAP,
 };
 
 /// The longest row a Team Bot's transcript takes. Ordinary transcripts keep the writer's own limit.
@@ -1410,8 +1407,8 @@ pub async fn build_with_credential_stack(
     // Validate once at the boundary; every desktop-answered gate below (main,
     // side chat) and the native cron seed (a clone of `cfg`) use this value.
     let permission_timeout = cfg.resolved_permission_timeout()?;
-    // This choice belongs only to this construction; no settings, cron,
-    // workflow or other cloned child configuration may inherit it.
+    // This choice belongs only to this construction; no settings, cron
+    // or other cloned child configuration may inherit it.
     let target_resume_snapshot = cfg.session_resume_target_snapshot.take();
     let construction_transcript_authority = cfg.session_transcript_authority.take();
     // The foreground launch owner is construction-only. A short-lived cron
@@ -2146,14 +2143,6 @@ pub async fn build_with_credential_stack(
     // via `with_initial_effort`). `None` (no `--effort`) omits the field, keeping
     // transcripts byte-identical.
     orch_cfg.effort.clone_from(&cfg.initial_effort);
-    orch_cfg.workflow_keyword_trigger_enabled = if cfg.restricted {
-        effective_settings
-            .settings
-            .workflow_keyword_trigger_enabled
-            .unwrap_or(false)
-    } else {
-        load_merged_workflow_keyword_trigger_enabled(&cfg.cwd)?
-    };
     // CLI `--max-turns` / `--max-budget` caps. Unset leaves the OrchestratorConfig
     // defaults (unbounded turns / no cost cap). USD → nano-USD for the cost cap.
     if let Some(max_turns) = cfg.max_turns {
@@ -2791,12 +2780,12 @@ pub async fn build_with_credential_stack(
         },
         cost_tracker.clone(),
     ));
-    // Main responses and workflows must publish to the same session/turn
+    // Main responses must publish to the same session/turn
     // book that will authorize physical Fusion attempts. Disabled-persistence
     // hosts retain the legacy counters, since these scopes require durability.
-    let workflow_output_scopes = shared_budget_enforcer.workflow_output_scopes();
+    let turn_output_scopes = shared_budget_enforcer.turn_output_scopes();
     {
-        if let Err(error) = workflow_output_scopes
+        if let Err(error) = turn_output_scopes
             .ensure_current(
                 main_session_id,
                 lingxi_core::types::MessageId::new(),
@@ -2823,7 +2812,7 @@ pub async fn build_with_credential_stack(
             shared_budget_enforcer.clone(),
             cost_tracker.clone(),
             pricing.clone(),
-            workflow_output_scopes.clone(),
+            turn_output_scopes.clone(),
         )
     });
     let budget_enforcer: Arc<dyn lingxi_core::host::budget::BudgetEnforcerHandle> =
@@ -4599,7 +4588,7 @@ pub async fn build_with_credential_stack(
     ));
     // Register the M2 self-contained per-type handlers (LocalBash + MonitorMcp)
     // before the registry is shared. Both depend only on platform traits we
-    // already build here; agent/teammate/workflow/remote/dream handlers register
+    // already build here; agent/teammate/remote/dream handlers register
     // once their production pools are wired (M9+).
     //
     // (M8 cc2.1.198 "Task panels: no stuck Running") The bash worker's
@@ -4840,7 +4829,7 @@ pub async fn build_with_credential_stack(
     //        tasks dispatch to a real one-shot subagent worker instead of failing
     //        with `UnknownType`. This closes the gap where `register_agent_handlers`
     //        was authored but never called from any composition root, leaving
-    //        `LocalAgent`/`LocalWorkflow` with state variants but no handler.
+    //        `LocalAgent` with a state variant but no handler.
     //
     //        We register the LocalAgent handler DIRECTLY rather than calling
     //        `register_agent_handlers` (which ALSO registers `InProcessTeammate`)
@@ -4958,53 +4947,6 @@ pub async fn build_with_credential_stack(
         ),
     );
 
-    // (5.46e) Register the `LocalWorkflow` handler so the `Workflow` tool's
-    //        `TaskRegistry::spawn(TaskType::LocalWorkflow)` dispatches to a real
-    //        workflow worker (the embedded QuickJS runtime + agent()→subagent
-    //        bridge) instead of failing with `UnknownType`. Same deferred-invoker
-    //        pattern as the LocalAgent handler above (bound at (5.5a) once `tools`
-    //        exists): a workflow's `agent()` calls inherit this invoker so their
-    //        child runners dispatch tools through the parent registry.
-    let local_workflow_invoker = Arc::new(DeferredToolInvoker::new());
-    // Shared `budget.spent()` pool: published once the orchestrator exists
-    // (built below) — the same `Arc<AtomicU64>` the main loop feeds per response,
-    // so a workflow's `spent()` reads main loop + all workflows. Same deferred
-    // pattern as `local_workflow_invoker` (handler registered before the orch).
-    let local_workflow_output_pool: Arc<std::sync::OnceLock<Arc<std::sync::atomic::AtomicU64>>> =
-        Arc::new(std::sync::OnceLock::new());
-    // Turn-start output baseline (claude-code `xtr`) backing the workflow's
-    // turn-relative `budget.spent()`; published from the orchestrator below.
-    let local_workflow_turn_baseline: Arc<std::sync::OnceLock<Arc<std::sync::atomic::AtomicU64>>> =
-        Arc::new(std::sync::OnceLock::new());
-    // Deferred status sink (bound to the registry Arc below) so the workflow
-    // worker's terminal `set_status(Completed/Failed)` actually reaches the
-    // registry — WITHOUT this the handler keeps the default `NoopStatusSink` and
-    // a finished workflow is stuck on `Running` forever in `/workflows`. Same
-    // "no stuck Running" wiring bash + local_agent already have.
-    let local_workflow_status_sink =
-        Arc::new(tasks::registry_status_sink::RegistryStatusSink::new());
-    // §14 — THE shared plugin-workflow registry for this session. Constructed
-    // here, before its first consumer, because all FOUR of them must hold the
-    // same `Arc`:
-    //   - `plugin::PluginManager` (below, at the plugin bootstrap) — the sole
-    //     WRITER: `enable`/`disable` seed and remove a plugin's entries.
-    //   - `tasks::handlers::LocalWorkflowHandler` — the nested
-    //     `workflow({name})` resolver.
-    //   - `tool_workflow::WorkflowTool` — `validate_input`'s name resolution
-    //     and its `Available:` listing.
-    //   - `TaskRegistryWorkflowLauncher` — the launch-path `resolve_script_at`
-    //     and the `tengu_workflow_launched` `workflow_source`.
-    // Wiring a strict subset is worse than wiring none: the tool would accept
-    // `acme:deploy` and the launcher would then report it "not found".
-    // The manager fills it at `enable` time, long after the readers are built;
-    // the registry is interior-mutable, so construction order does not matter.
-    let plugin_workflow_registry = Arc::new(workflow::PluginWorkflowRegistry::new());
-    let (workflow_event_tx, workflow_event_rx) =
-        tokio::sync::mpsc::unbounded_channel::<DesktopWorkflowEvent>();
-    let local_workflow_event_sink = Arc::new(DesktopWorkflowEventSink {
-        registry: local_workflow_status_sink.clone(),
-        tx: workflow_event_tx,
-    });
     let fusion_services = fusion_attempts.map(|attempts| {
         let host = Arc::new(super::fusion_implement::DesktopFusionImplementHost::new(
             worktree_manager.clone(),
@@ -5024,42 +4966,6 @@ pub async fn build_with_credential_stack(
         );
         (executor, host)
     });
-    let session_workflows = Arc::new(std::sync::OnceLock::<
-        std::sync::Weak<tool_workflow::WorkflowTool>,
-    >::new());
-    let local_workflow_handler = tasks::handlers::LocalWorkflowHandler::new(
-        subagent_spawner.clone(),
-        local_workflow_invoker.clone() as Arc<dyn lingxi_core::host::tool_invoker::ToolInvoker>,
-        budget_enforcer.clone(),
-        task_registry_inner.output_manager.clone(),
-    )
-    // Durable hosts share a captured session/turn account. Legacy hosts keep
-    // the late-bound pool and baseline used by the existing budget reader.
-    .with_token_budget(orch_cfg.token_budget)
-    .with_output_pool_cell(local_workflow_output_pool.clone())
-    .with_turn_baseline_cell(local_workflow_turn_baseline.clone())
-    .with_worktree_manager(worktree_manager.clone())
-    .with_status_sink(local_workflow_event_sink.clone() as Arc<dyn tasks::handlers::TaskStatusSink>)
-    .with_workflow_progress_sink(local_workflow_event_sink.clone()
-        as Arc<dyn tasks::handlers::local_workflow::WorkflowProgressSink>)
-    // Nested workflow names resolve against the same plugin registry.
-    .with_plugin_workflows(plugin_workflow_registry.clone());
-    let local_workflow_handler = if cfg.session_skill_search {
-        let workflows = session_workflows.clone();
-        local_workflow_handler.with_session_resolver(Arc::new(move |name| {
-            let tool = workflows.get().and_then(std::sync::Weak::upgrade);
-            Box::pin(async move { tool?.nested_script(&name).await })
-        }))
-    } else {
-        local_workflow_handler
-    };
-    let local_workflow_handler =
-        local_workflow_handler.with_output_scopes(workflow_output_scopes.clone());
-    task_registry_inner.register_handler(
-        tasks::TaskType::LocalWorkflow,
-        Arc::new(local_workflow_handler),
-    );
-
     // Fusion `/fusion` + Agent `subagent_type: "fusion"` share one orchestrator.
     // Register the LocalFusion handler before the registry is Arc-wrapped. The
     // per-session recorder factory is resolved during each task preparation;
@@ -5102,10 +5008,6 @@ pub async fn build_with_credential_stack(
     // terminal `set_status` / `set_exit_code` now reach `task_registry`, so a
     // finished background command flips its panel row off `Running`.
     bash_status_sink.bind(task_registry.clone());
-    // Bind the deferred LocalWorkflow sink: a finished workflow's terminal
-    // `set_status(Completed/Failed)` now reaches `task_registry`, so `/workflows`
-    // flips it off `Running` instead of showing it stuck forever.
-    local_workflow_status_sink.bind(task_registry.clone());
     if fusion_services.is_some() {
         fusion_status_sink.bind(task_registry.clone());
     }
@@ -5283,7 +5185,7 @@ pub async fn build_with_credential_stack(
     // registry, registers its mailbox on the shared router, and starts the
     // mailbox→runner pump (the `registerAsyncAgent` lifecycle). Built HERE —
     // after `task_registry` exists — so NO deferred cell is needed; the
-    // one-shot / teammate / workflow handlers keep the raw spawner captured
+    // one-shot / teammate handlers keep the raw spawner captured
     // earlier (they only use the sync `spawn`, which the decorator delegates).
     let teammate_spawner = if (cfg.app_invocation.is_none() && cfg.team_invocation.is_none())
         && lingxi_core::host::env::agent_swarms_enabled()
@@ -5747,25 +5649,16 @@ pub async fn build_with_credential_stack(
     // loader to the `Skill` tool, then FILL the same `Arc` with the real registry
     // at (6) and reuse it for the slash dispatcher. No skill call can fire before
     // `build()` returns, so the loader never reads the empty registry.
-    let workflow_tool_slot = Arc::new(RwLock::new(None));
     // Share the same mutable cwd observed by Bash, worktree swaps, the
-    // orchestrator, the permission gate, and the workflow snapshot cache key.
+    // orchestrator, and the permission gate.
     let current_cwd_cell = std::sync::Arc::new(std::sync::Mutex::new(session_cwd.cwd()));
     if let Some(cell) = gate_shell_cwd_cell {
         let _ = cell.set(current_cwd_cell.clone());
     }
     session_cwd.link_live_cwd(current_cwd_cell.clone());
-    let workflow_command_snapshot =
-        Arc::new(crate::workflow_catalog::WorkflowCommandSnapshot::new(
-            shared_command_registry.clone(),
-            workflow_tool_slot.clone(),
-            current_cwd_cell.clone(),
-        ));
-    let command_snapshot_provider = workflow_command_snapshot.provider();
-    let mod_command_catalog = Arc::new(
-        command_api::RegistryModCommandCatalog::new(shared_command_registry.clone())
-            .with_command_snapshot_provider(command_snapshot_provider.clone()),
-    );
+    let mod_command_catalog = Arc::new(command_api::RegistryModCommandCatalog::new(
+        shared_command_registry.clone(),
+    ));
     let repo_root_reloader = Arc::new(
         DesktopRepoRootReloader::new(
             shared_command_registry.clone(),
@@ -5778,7 +5671,6 @@ pub async fn build_with_credential_stack(
             },
             cfg.customization_gates.safe_mode,
             cfg.customization_gates.bare,
-            workflow_command_snapshot.clone(),
             agent_catalog.clone(),
             super::PromptDirectoryCapabilities {
                 skills: cfg.setting_source_scope.1
@@ -5827,8 +5719,7 @@ pub async fn build_with_credential_stack(
             skill_session_id.clone(),
         )
         .with_skill_usage_session(skill_usage_session.clone())
-        .with_invocation_observer(skill_invocation_observer.clone())
-        .with_command_snapshot_provider(command_snapshot_provider.clone()),
+        .with_invocation_observer(skill_invocation_observer.clone()),
     );
     fork_capable_skills.bind_listing(skill_loader.bot_listing.clone());
     // G5: fill the subagent spawner's skill-loader cell with a
@@ -5843,8 +5734,7 @@ pub async fn build_with_credential_stack(
         )
         .with_listing(skill_loader.bot_listing.clone())
         .with_prompt_cwd(tool_ctx.session_cwd.clone())
-        .with_shell_expansion(shell_expansion_provider.clone())
-        .with_command_snapshot_provider(command_snapshot_provider.clone()),
+        .with_shell_expansion(shell_expansion_provider.clone()),
     );
     let _ = subagent_skill_loader_cell.set(skill_loader_arc.clone());
     // Same skills-preload loader for the in-process teammate (full parity).
@@ -5857,8 +5747,6 @@ pub async fn build_with_credential_stack(
     // cycle. Injected here (the desktop composition root) only — `harness-runtime::mobile`
     // never registers the shell tools, so the mobile path keeps the no-firer
     // BashTool.
-    // The shared mutable-cwd cell was created before the Skill loaders so its
-    // registry readers and workflow snapshot can use the same live identity.
     // The firer writes each Bash `cd`; the orchestrator reads it for hook
     // payloads and worktree swaps update it through `SessionCwd::swap`.
     // Clone for the Stop/SubagentStop hook snapshot provider (it locates the
@@ -6164,123 +6052,6 @@ pub async fn build_with_credential_stack(
             ),
         ));
     }
-    // Workflow tool (desktop-only — it fans out subagents). Registered here,
-    // after `register_desktop_tools`, because its launcher needs `task_registry`
-    // (constructed above): `Workflow.call` spawns a `LocalWorkflow` background
-    // task through it and returns `{status:"async_launched", taskId, taskType}`.
-    let dynamic_workflows_gate;
-    let workflow_size_guideline_state;
-    let workflow_tool: Arc<tool_workflow::WorkflowTool>;
-    #[cfg(test)]
-    let wired_workflow_tool: Option<Arc<tool_workflow::WorkflowTool>>;
-    {
-        let workflow_launcher: Arc<dyn tool_workflow::WorkflowLauncher> =
-            Arc::new(TaskRegistryWorkflowLauncher {
-                registry: task_registry.clone(),
-                project_cwd: cwd.clone(),
-                current_cwd: current_cwd_cell.clone(),
-                lingxi_home: cfg.lingxi_home.clone(),
-                session_uuid: main_session_uuid.clone(),
-                default_model_selection_provider: subagent_default_model_selection_provider_cell
-                    .clone(),
-            });
-        // Resolve the workflow-size setting through the canonical settings
-        // composition: default → user → project → local → flag → managed.
-        // `workflowSizeGuideline` has no environment mapping, so managed is the
-        // effective highest source. The default is medium.
-        let workflow_defaults = lingxi_core::settings::SettingsJson {
-            workflow_size_guideline: Some("medium".to_owned()),
-            enable_workflows: Some(true),
-            ..Default::default()
-        };
-        let workflow_settings = super::load_effective_settings_for_config_with_defaults(
-            &cfg,
-            Some(&managed_snapshot),
-            workflow_defaults,
-        )?;
-        let (workflow_size_guideline, managed_workflow, default_workflow) =
-            resolve_workflow_size_guideline_from_effective(&workflow_settings);
-        workflow_size_guideline_state =
-            lingxi_core::host::session_flags::WorkflowSizeGuidelineState::new(
-                workflow_size_guideline.as_wire(),
-                managed_workflow,
-                default_workflow,
-            )
-            .expect("desktop workflowSizeGuideline must be valid");
-        let (workflow_session_enabled, workflow_session_managed) =
-            resolve_workflow_session_enabled_from_effective(&workflow_settings);
-        // `disableWorkflows` is an ORG policy, so it is read from MANAGED
-        // settings only — a project or user file must not be able to turn the
-        // tool off on the org's behalf, nor to turn it back on.
-        let managed_disable_workflows =
-            super::skill_catalog::managed_workflows_disabled(&managed_snapshot);
-        let workflow_policy_enabled = tool_workflow::workflows_enabled(managed_disable_workflows);
-        dynamic_workflows_gate = lingxi_core::host::session_flags::DynamicWorkflowsGate::new(
-            workflow_policy_enabled && workflow_session_enabled,
-            workflow_session_managed || !workflow_policy_enabled,
-        );
-        let mut workflow_tool_builder = tool_workflow::WorkflowTool::new(Some(workflow_launcher))
-            .with_current_cwd(current_cwd_cell.clone())
-            .with_size_guideline_state(workflow_size_guideline_state.clone())
-            .with_size_guideline_source(workflow_size_guideline, managed_workflow, default_workflow)
-            .with_dynamic_workflows_gate(dynamic_workflows_gate.clone())
-            // §14 — the SAME registry the launcher above holds, so
-            // `validate_input` and `launch` agree on what resolves.
-            .with_plugin_workflows(plugin_workflow_registry.clone())
-            // Route the nested `Read` check through the same enforcing gate as
-            // the main turn, including its interactive/headless behavior.
-            .with_permission_gate(perms.clone());
-        workflow_tool_builder = super::skill_catalog::apply_workflow_policy(
-            workflow_tool_builder,
-            &workflow_settings,
-            managed_disable_workflows,
-        );
-        if let Some(policy) = boot_permission_policy.clone() {
-            workflow_tool_builder = workflow_tool_builder.with_permission_policy(policy);
-        }
-        if cfg.session_skill_search {
-            let commands = Arc::downgrade(&shared_command_registry);
-            let listing = skill_loader.bot_listing.clone();
-            workflow_tool_builder = workflow_tool_builder.with_session_workflow_filter(Arc::new(move |activation| {
-                let listing = listing.clone();
-                let commands = commands.clone();
-                Box::pin(async move {
-                    let names = listing.current().await;
-                    let allowed: tool_workflow::WorkflowPredicate = Arc::new(move |entry| {
-                        let Some(registry) = commands.upgrade() else { return false };
-                        let Ok(reg) = registry.try_read() else { return false };
-                        let command = crate::workflow_slash::workflow_slash_command(entry);
-                        let Some(live) = reg.resolve(&entry.name) else { return false };
-                        if live.native_slash_kind != Some(command_api::NativeSlashKind::Workflow)
-                            || live.source != command.source || live.plugin_name != command.plugin_name
-                            || !live.is_enabled || !reg.execution_allowed(live)
-                            || live.activation_definition_digest() != command.activation_definition_digest() {
-                            return false;
-                        }
-                        let manual = activation.as_ref().is_some_and(|origin| {
-                            origin.string_units("/skill_name") == entry.name.string_units("")
-                                && live.user_invocable != Some(false)
-                                && origin.string_at("/skill_definition_sha256")
-                                    .and_then(lingxi_core::host::invoked_skills::parse_definition_digest)
-                                    .is_some_and(|digest| Some(digest) == command.activation_definition_digest())
-                        });
-                        manual || (reg.session_skill_allowed(&command) && reg.session_skill_allowed(live) && names.allows(live))
-                    });
-                    allowed
-                })
-            }));
-        }
-        workflow_tool = Arc::new(workflow_tool_builder);
-        let _ = session_workflows.set(Arc::downgrade(&workflow_tool));
-        *workflow_tool_slot.write().await = Some(workflow_tool.clone());
-        repo_root_reloader
-            .set_reload_finalizer(workflow_command_snapshot.prepare_reload(workflow_tool.clone()));
-        #[cfg(test)]
-        {
-            wired_workflow_tool = Some(workflow_tool.clone());
-        }
-        tools_inner.register_builtin(workflow_tool.clone());
-    }
     if let Some(read_tools) = cfg
         .team_invocation
         .as_ref()
@@ -6397,7 +6168,7 @@ pub async fn build_with_credential_stack(
     }
 
     // Tool Search (2.1.207): now that the registry is fully assembled (builtins
-    // + workflow + MCP + structured-output + end-conversation), publish the
+    // + MCP + structured-output + end-conversation), publish the
     // DEFERRED tool set to `ToolSearch`'s live view cell. When tool search is
     // disabled (the default) the deferred set is empty, so this leaves the view
     // empty — the correct behavior — and the wire stays byte-identical.
@@ -6625,8 +6396,8 @@ pub async fn build_with_credential_stack(
     //        real `RegistryToolInvoker` now that `tools` exists — same recursion-
     //        lock invariant and boot gate as the teammate invoker above.
     // Round-4 review finding [15]: a `Dream` (cron) task is never owned by
-    // any interactive turn either — same reasoning as `local_workflow_invoker`
-    // and `fusion_invoker` below — so a permission ask it raises must not be
+    // any interactive turn either — same reasoning as
+    // `fusion_invoker` below — so a permission ask it raises must not be
     // wiped by Ctrl-C on an unrelated foreground turn.
     dream_invoker.set(Arc::new(
         tool_api::tool_invoker_impl::RegistryToolInvoker::new(tools.clone())
@@ -6642,38 +6413,10 @@ pub async fn build_with_credential_stack(
     //        tools through the parent registry.
     // Round-4 review finding [15]: a `LocalAgent` task (the backgrounded
     // async-agent worker) is never owned by any interactive turn either —
-    // same reasoning as `local_workflow_invoker` and `fusion_invoker` below —
+    // same reasoning as `fusion_invoker` below —
     // so a permission ask it raises must not be wiped by Ctrl-C on an
     // unrelated foreground turn.
     local_agent_invoker.set(Arc::new(
-        tool_api::tool_invoker_impl::RegistryToolInvoker::new(tools.clone())
-            .with_gate(perms.clone())
-            .with_background_owned(true),
-    ));
-
-    // (5.5a-local-workflow) Bind the `LocalWorkflow` handler's `DeferredToolInvoker`
-    //        to the real `RegistryToolInvoker` now that `tools` exists — so a
-    //        workflow's `agent()` subagents dispatch their tools through the
-    //        parent registry under the same recursion-lock + boot gate.
-    //
-    // Finding [23]: this is the ONE invoker every `LocalWorkflow` background
-    // task dispatches through — its own script's direct tool calls, every
-    // `agent()` subagent (`local_workflow.rs:3391 self.tool_invoker.clone()`,
-    // optionally wrapped by `WorkspaceLeaseToolInvoker`, a transparent
-    // delegate that does not touch this flag), and every workflow `fusion()`
-    // panel (`local_workflow.rs:2658-2663`'s `SubagentInheritance {
-    // tool_invoker: tool_invoker.clone(), .. }`, the SAME clone). No
-    // interactive turn ever owns a `LocalWorkflow` task (it is spawned as a
-    // background task, mirroring `fusion_invoker` below), and this cell has
-    // no other reader (`local_workflow_invoker` referenced only at its
-    // creation, at `LocalWorkflowHandler::new`, and here) — so the
-    // `fusion_invoker` comment's "cannot mislabel a foreground direct tool
-    // call" justification holds verbatim for it too. Without this, a
-    // permission ask raised by a workflow's `fusion()` panel (or its
-    // `agent()` subagents) is wiped by Ctrl-C on an UNRELATED foreground
-    // turn, exactly the bug `with_background_owned` was introduced to close
-    // for the `/fusion` slash entrypoint.
-    local_workflow_invoker.set(Arc::new(
         tool_api::tool_invoker_impl::RegistryToolInvoker::new(tools.clone())
             .with_gate(perms.clone())
             .with_background_owned(true),
@@ -6913,13 +6656,11 @@ pub async fn build_with_credential_stack(
         session_model_restriction.clone(),
     ))
     .await
-    .with_dynamic_workflows_gate(dynamic_workflows_gate)
     .with_mod_surface_roster(mod_surface_roster.clone())
     .with_native_sandbox_host_facts_provider(sandbox_host_facts_provider)
     .with_native_policy_host_facts_provider(native_policy_host_facts_provider)
     .with_native_tool_pool_refresh_callback_available(native_tool_pool_refresh_callback_available)
     .with_native_settings_agent_context(cfg.native_settings_agent_context);
-    let orch_builder = orch_builder.with_workflow_size_guideline(workflow_size_guideline_state);
     let orch_builder = orch_builder.with_idle_compaction_enabled(cfg.idle_compaction_enabled);
     // Gap #5: wire the production JSONL writer (constructed just above) so the
     // session is persisted + discoverable by the resume loader.
@@ -7059,7 +6800,6 @@ pub async fn build_with_credential_stack(
                     session_cwd.clone(),
                     command_visibility_settings_loader.clone(),
                     repo_root_reloader.with_nested_skills(
-                        command_snapshot_provider.clone(),
                         read_state_map.clone(),
                         cfg.session_skill_search || cfg.setting_source_scope.1,
                         sandbox_toggle.clone(),
@@ -7357,7 +7097,7 @@ pub async fn build_with_credential_stack(
     } else {
         orch_builder
     };
-    let orch_builder = orch_builder.with_workflow_output_scopes(workflow_output_scopes);
+    let orch_builder = orch_builder.with_turn_output_scopes(turn_output_scopes);
     let orch_builder = if cfg.team_invocation.is_some() {
         orch_builder.without_host_environment_probes()
     } else {
@@ -7477,13 +7217,6 @@ pub async fn build_with_credential_stack(
     hook_context_source.attach(&orch);
     hook_attachment_sink.attach(&orch);
     hook_prompt_runner.attach(&orch);
-
-    // Publish the orchestrator's shared output-token pool to the workflow
-    // handler (registered above with a still-empty cell). From here, a launched
-    // workflow's `budget.spent()` reads the same `Arc<AtomicU64>` the main loop
-    // feeds per response — main loop + all workflows, claude-code's shared pool.
-    let _ = local_workflow_output_pool.set(orch.output_token_pool());
-    let _ = local_workflow_turn_baseline.set(orch.turn_start_output_baseline());
 
     // (6) Command registry through the desktop composition root.
     let handle: Arc<dyn OrchestratorHandle> = orch.clone();
@@ -7608,8 +7341,6 @@ pub async fn build_with_credential_stack(
         &boot_prompt_directories,
         cfg.managed_policy_snapshot_cache.clone(),
         shared_command_registry.clone(),
-        workflow_tool.clone(),
-        workflow_command_snapshot.clone(),
         tools.clone(),
     )
     .await?;
@@ -7733,13 +7464,6 @@ pub async fn build_with_credential_stack(
     );
     reg.register_builtin_handler(Arc::new(
         command_api::builtins::VersionHandler::with_build_info(cfg.build_info),
-    ));
-    // The TUI intercepts `/workflows` to open its interactive picker. Bind the
-    // same registry-backed text projection for headless/bridge dispatch paths.
-    reg.register_builtin_handler(Arc::new(
-        command_api::builtins::WorkflowsHandler::with_registry(
-            task_registry.clone() as Arc<dyn lingxi_core::host::task_registry::TaskRegistryHandle>
-        ),
     ));
     reg.register_builtin_handler(worktree_command_handler);
     if cron_scheduler_enabled(std::env::var(branding::DISABLE_CRON_ENV).ok().as_deref()) {
@@ -7967,9 +7691,6 @@ pub async fn build_with_credential_stack(
         //   same path as configured `.mcp.json` servers, and the reconnect loop
         //   covers any that fail their initial dial).
         // - LSP      → `plugin_lsp_registry` (== the `LSPTool`'s registry).
-        // - workflow → `plugin_workflow_registry` (§14; == the registry the
-        //   `WorkflowTool`, its `TaskRegistryWorkflowLauncher`, and the
-        //   `LocalWorkflowHandler` all read). This is its only WRITER.
         // The SKILL and OUTPUT-STYLE registries have no turn-loop consumer yet,
         // so they are local instances here (residual, as at startup).
         // Seed the persisted non-sensitive `userConfig` (settings `pluginConfigs`
@@ -8016,7 +7737,6 @@ pub async fn build_with_credential_stack(
             .with_workspace_trusted(workspace_trusted)
             .with_mod_hook_policy(mod_disable_all_hooks, mod_managed_only)
             .with_sec_default_order(sec_default_order_from_raw_tiers(&managed_policy_layer))
-            .with_plugin_workflows(plugin_workflow_registry.clone())
             .with_project_dir(cwd_for_plugins.clone())
             .with_mod_store_root(cfg.lingxi_home.join("store"))
             .with_task_registry(task_registry.clone()
@@ -8047,7 +7767,6 @@ pub async fn build_with_credential_stack(
         }
         plugin_runtime = Some(Arc::new(PluginRuntime {
             manager: pm,
-            workflow_command_snapshot: workflow_command_snapshot.clone(),
             load_order: RwLock::new(plugin_load_order),
             analytics_bus: analytics_bus.clone(),
             plugins_dir,
@@ -8102,7 +7821,6 @@ pub async fn build_with_credential_stack(
     repo_root_reloader
         .set_plugin_runtime(plugin_runtime.clone())
         .await;
-    workflow_command_snapshot.refresh().await;
 
     // (M4 cc2.1.198) `--agent <agent>` — resolve the session agent against the
     // FINAL catalog (dir + `--agents` flag + plugin agents), the binary's `dts`
@@ -8384,7 +8102,7 @@ pub async fn build_with_credential_stack(
     let mcp_prompt_registry = mcp_registry.clone();
     let prompt_paths_orch = orch.clone();
     let bundled_prompt_model_orch = orch.clone();
-    let workflow_prompt_availability_orch = orch.clone();
+    let prompt_availability_orch = orch.clone();
     let skill_prompt_transformer = crate::skill_prompt::mod_skill_prompt_transformer(
         plugin_hook_registry.clone(),
         mod_session.clone(),
@@ -8392,7 +8110,6 @@ pub async fn build_with_credential_stack(
     );
     let mut dispatcher = RegistrySlashDispatcher::new(shared_command_registry.clone())
         .with_coordinator_mode(coordinator_mode.clone())
-        .with_command_snapshot_provider(command_snapshot_provider.clone())
         .with_mod_command_interceptor(mod_command_executor)
         .with_skill_prompt_transformer(skill_prompt_transformer)
         .with_prompt_paths(Arc::new(move || {
@@ -8406,15 +8123,12 @@ pub async fn build_with_credential_stack(
             Box::pin(async move { orch.bundled_prompt_model().await.map(Some) })
         }))
         .with_bundled_prompt_availability(Arc::new(move || {
-            let orch = workflow_prompt_availability_orch.clone();
+            let orch = prompt_availability_orch.clone();
             Box::pin(async move {
                 command_api::BundledPromptAvailability {
                     available_tool_names: Some(
                         orch.current_effective_tool_name_projections().await,
                     ),
-                    // This local host has no PolicyVerdictState, so Native's
-                    // remembered-core workflow-authoring allowlist is empty.
-                    workflow_authoring_base_allowed: false,
                 }
             })
         }))
@@ -8812,8 +8526,6 @@ pub async fn build_with_credential_stack(
         mod_surface_roster,
         dispatcher,
         task_registry,
-        #[cfg(test)]
-        wired_workflow_tool: wired_workflow_tool.expect("desktop Workflow tool is registered"),
         coordinator,
         coordinator_mode,
         permission_gate: adapter_gate,
@@ -8853,7 +8565,6 @@ pub async fn build_with_credential_stack(
         mcp_registry: runtime_mcp_registry,
         mcp_setting_sources,
         ide_handle,
-        workflow_events: Some(workflow_event_rx),
         tools: runtime_tools,
         audio: desktop_audio,
         media: desktop_media,

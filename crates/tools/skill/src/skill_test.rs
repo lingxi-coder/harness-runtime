@@ -2137,7 +2137,7 @@ mod fork_dispatch_tests {
 
     #[tokio::test]
     async fn dynamic_body_receives_exact_caller_tool_names_and_absence() {
-        struct Capture(Arc<std::sync::Mutex<Vec<(Option<Vec<String>>, bool)>>>);
+        struct Capture(Arc<std::sync::Mutex<Vec<Option<Vec<String>>>>>);
         impl command_api::BundledPromptFn for Capture {
             fn build(&self, _: &Utf16JsonProjection) -> Utf16JsonProjection {
                 "ok".into()
@@ -2154,10 +2154,7 @@ mod fork_dispatch_tests {
                         .map(|name| name.string_at("").unwrap().to_owned())
                         .collect()
                 });
-                self.0
-                    .lock()
-                    .unwrap()
-                    .push((names, context.workflow_authoring_base_allowed));
+                self.0.lock().unwrap().push(names);
                 Ok("ok".into())
             }
         }
@@ -2170,7 +2167,7 @@ mod fork_dispatch_tests {
         let tool = SkillTool::with_loader(shell_test_ctx(out()), Arc::new(Loader(Some(desc))));
 
         let mut with_tools = fresh_ctx();
-        with_tools.available_tool_names = Some(vec!["Skill".into(), "/workflow".into()]);
+        with_tools.available_tool_names = Some(vec!["Skill".into(), "Read".into()]);
         tool.call(source_json!({"skill":"loop"}), with_tools, fresh_tx())
             .await
             .expect("dynamic skill expands");
@@ -2188,9 +2185,9 @@ mod fork_dispatch_tests {
         assert_eq!(
             *captured.lock().unwrap(),
             vec![
-                (Some(vec!["Skill".into(), "/workflow".into()]), false),
-                (Some(Vec::new()), false),
-                (None, false),
+                Some(vec!["Skill".into(), "Read".into()]),
+                Some(Vec::new()),
+                None,
             ]
         );
     }

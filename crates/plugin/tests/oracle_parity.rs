@@ -51,7 +51,7 @@
 //! `plugin::discovery::detect_components` can populate for this fixture:
 //!
 //! * manifest identity — name / version / description / author / homepage;
-//! * the `commands` / `agents` / `skills` / `output_styles` / `workflows`
+//! * the `commands` / `agents` / `skills` / `output_styles`
 //!   component-path lists, as plugin-root-relative paths so two different
 //!   temp-dir roots compare equal;
 //! * **the CONTENT of every one of those component files**
@@ -59,8 +59,7 @@
 //!   agree by construction — their paths come from directory names, and a
 //!   normalizer that only ever touched the manifest would still "pass". The
 //!   content is where `commands/greet.md`'s, `agents/helper.md`'s,
-//!   `skills/sample-skill/SKILL.md`'s, `output-styles/concise.md`'s and
-//!   `workflows/build.js`'s brand tokens live;
+//!   `skills/sample-skill/SKILL.md`'s, `output-styles/concise.md`'s brand tokens live;
 //! * the hooks' parsed [`HookSpec`] (events, matcher, command, args, env,
 //!   timeout, blocking, priority) — §19.1's "parse behaviour", carried
 //!   unsubstituted at parse time;
@@ -459,18 +458,17 @@ fn lsp_specs(components: &PluginComponents) -> BTreeMap<String, LspSpec> {
 }
 
 /// Every discovered component file's CONTENT, keyed by its plugin-root-
-/// relative path. This is what makes the five path-shaped slots load-bearing:
+/// relative path. This is what makes the four path-shaped slots load-bearing:
 /// their PATHS come from directory names, which both sides derive the same
 /// way, so paths alone would agree even if the normalizer never touched a
 /// byte inside them.
 fn component_files(components: &PluginComponents, root: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let slots: [(&str, &Vec<ComponentPath>); 5] = [
+    let slots: [(&str, &Vec<ComponentPath>); 4] = [
         ("commands", &components.commands),
         ("agents", &components.agents),
         ("skills", &components.skills),
         ("output_styles", &components.output_styles),
-        ("workflows", &components.workflows),
     ];
     for (slot, paths) in slots {
         for c in paths {
@@ -500,7 +498,6 @@ struct Inventory {
     agents: Vec<PathBuf>,
     skills: Vec<PathBuf>,
     output_styles: Vec<PathBuf>,
-    workflows: Vec<PathBuf>,
     component_files: BTreeMap<String, String>,
     hooks: Vec<HookSpec>,
     mcp_servers: BTreeMap<String, McpSpec>,
@@ -519,7 +516,6 @@ fn inventory(manifest: &PluginManifest, plugin_dir: &Path) -> Inventory {
         agents: rel_paths(&c.agents, plugin_dir, "agents"),
         skills: rel_paths(&c.skills, plugin_dir, "skills"),
         output_styles: rel_paths(&c.output_styles, plugin_dir, "output_styles"),
-        workflows: rel_paths(&c.workflows, plugin_dir, "workflows"),
         component_files: component_files(c, plugin_dir),
         hooks: hook_specs(c),
         mcp_servers: mcp_specs(c),
@@ -614,11 +610,6 @@ fn assert_every_slot_populated(inv: &Inventory) {
         1,
         "output_styles slot: fixture declares one"
     );
-    assert_eq!(
-        inv.workflows.len(),
-        1,
-        "workflows slot: fixture declares one"
-    );
     assert_eq!(inv.hooks.len(), 1, "hooks slot: fixture declares one");
     assert_eq!(
         inv.mcp_servers.len(),
@@ -632,7 +623,7 @@ fn assert_every_slot_populated(inv: &Inventory) {
     );
     assert_eq!(
         inv.component_files.len(),
-        5,
+        4,
         "component_files: one body per path-shaped slot, got {:?}",
         inv.component_files.keys().collect::<Vec<_>>()
     );
@@ -763,8 +754,7 @@ async fn oracle_and_lingxi_agree_on_component_inventory() {
     //   agents        = ["agents/helper.md"]
     //   skills        = ["skills/sample-skill/SKILL.md"]
     //   output_styles = ["output-styles/concise.md"]
-    //   workflows     = ["workflows/build.js"]
-    //   component_files = the five bodies above, verbatim
+    //   component_files = the four bodies above, verbatim
     //   hooks         = [PreToolUse "*" -> <plugin-root>/hooks/run.sh]
     //   mcp_servers   = {"sample": <plugin-root>/bin/server
     //                      + args referencing <plugin-data> and
@@ -819,7 +809,6 @@ async fn oracle_and_lingxi_disagree_when_normalization_is_skipped() {
         broken_inventory.output_styles,
         lingxi_inventory.output_styles
     );
-    assert_eq!(broken_inventory.workflows, lingxi_inventory.workflows);
     assert_eq!(
         broken_inventory.component_files.keys().collect::<Vec<_>>(),
         lingxi_inventory.component_files.keys().collect::<Vec<_>>(),
@@ -893,7 +882,7 @@ async fn oracle_and_lingxi_disagree_when_normalization_is_skipped() {
         assert_carries_no_lingxi_token(&format!("lsp `{name}` args"), &lsp.args.join(" "));
     }
 
-    // The component BODIES diverge too — the assertion that makes the five
+    // The component BODIES diverge too — the assertion that makes the four
     // path-shaped slots load-bearing instead of agreeing by construction.
     assert_ne!(
         broken_inventory.component_files, lingxi_inventory.component_files,

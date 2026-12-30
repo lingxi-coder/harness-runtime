@@ -1,4 +1,4 @@
-//! Locked constant tables of the 81 builtin command names + the 16 core names.
+//! Locked constant tables of the 80 builtin command names + the 16 core names.
 //!
 //! See plan `docs/superpowers/plans/2026-05-25-m5-09-commands-surface.md`
 //! Task 0 step 2 (name list) + Task 0 step 3 (18 core list).
@@ -49,9 +49,7 @@
 //! `usage-credits` is hidden from the default palette / `/help` because `bnr()`
 //! resolves `false` in a fresh session with no subscription or rate-limit
 //! status (see [`is_palette_hidden`] + [`USAGE_CREDITS_BNR_GATED`]); the other
-//! four are visible. The 2026-08-13 follow-up adds the pre-existing 2.1.205
-//! `local-jsx` `/workflows` command already implemented by the TUI, re-locking
-//! the shared registry surface at **107**.
+//! four are visible.
 //!
 //! The 2026-08-20 byte-alignment pass vs claude-code **2.1.238** keeps the
 //! total at **107** through a one-in / one-out swap: `review` was DELETED
@@ -88,15 +86,14 @@
 //!   it never reaches the command table at all.
 
 /// Every native built-in slash command's runtime name (without leading `/`),
-/// ASCII-sorted. Locked at length **81** for the 2.1.295 source surface. The
+/// ASCII-sorted. Locked at length **80** for the 2.1.295 source surface. The
 /// reachable bundled prompts `/commit` and `/doctor` live in the bundled skill
 /// catalog; `/commit-push-pr`, `/files`, and `/init-verifiers` have no reachable
 /// default command producer in the pinned source and are not registered here.
 ///
-/// The immutable source fixture still has the two account commands removed by
-/// per-provider authentication. Its test projects those two rows before the
+/// The source fixture retains retired commands. Its test excludes them before the
 /// order-sensitive comparison against this product catalog.
-pub const BUILTIN_COMMAND_NAMES: &[&str; 81] = &[
+pub const BUILTIN_COMMAND_NAMES: &[&str; 80] = &[
     "add-dir",
     "advisor",
     "agents",
@@ -193,7 +190,6 @@ pub const BUILTIN_COMMAND_NAMES: &[&str; 81] = &[
     "usage-credits",
     "version",
     "voice",
-    "workflows",
 ];
 
 /// The 16 core builtin commands that ship with real implementations in M5-10 / M5-11.
@@ -430,8 +426,8 @@ pub fn builtin_argument_hint(name: &str, sdk: bool) -> Option<&'static str> {
         "config" if sdk => "key=value",
         "config" => "[key=value]",
         "context" if !sdk => "[all]",
-        "effort" if sdk => "<low|medium|high|xhigh|max|auto|ultracode [on|off]>",
-        "effort" => "[low|medium|high|xhigh|max|auto|ultracode [on|off]]",
+        "effort" if sdk => "<low|medium|high|xhigh|max|auto>",
+        "effort" => "[low|medium|high|xhigh|max|auto]",
         "export" => "[filename]",
         "fast" => "[on|off]",
         "focus" if sdk => "[on|off]",
@@ -471,7 +467,7 @@ pub fn builtin_argument_hint(name: &str, sdk: bool) -> Option<&'static str> {
 /// - [`STATICALLY_DISABLED_COMMANDS`] — the 1 command (`version`) whose every
 ///   upstream twin is `isEnabled:()=>!1` (SLASH-14).
 ///
-/// Total = 3 + 3 + 1 + 1 = **8** filtered builtin names, leaving 81 − 8 = 73
+/// Total = 3 + 3 + 1 + 1 = **8** filtered builtin names, leaving 80 − 8 = 72
 /// visible builtins in `/help`. Native's separately registered bundled
 /// `/doctor` prompt adds one default-visible row; `/commit` adds a row only
 /// when its default-off GrowthBook gate is enabled. The host-bound `btw` command and the implemented
@@ -501,7 +497,6 @@ pub fn command_describe_immediate(name: &str) -> bool {
             | "mcp"
             | "permissions"
             | "tasks"
-            | "workflows"
             | "hooks"
             | "skills"
             | "status"
@@ -717,7 +712,6 @@ pub fn core_description(name: &str) -> &'static str {
         // (`name:"extra-usage",description:"Renamed to /usage-credits",isHidden:!0`).
         "extra-usage" => "Renamed to /usage-credits",
         "voice" => "Toggle voice mode",
-        "workflows" => "Browse running and completed workflows",
         // Batch-8 implemented commands (real handlers in `command-core`); their
         // `description()` bodies carry the verbatim oracle strings, mirrored here
         // so the palette / `/help` rows never show the placeholder fallback.
@@ -741,7 +735,7 @@ pub fn core_description(name: &str) -> &'static str {
 /// in-process and in parallel, so without ONE shared lock a mutation here can
 /// race a concurrent render in another module and intermittently drop a command
 /// (e.g. `/doctor`) — the latent flake behind `every_visible_command_appears_once`
-/// / `output_has_exactly_75_lines_at_default_native_factory_gates`. `pub(crate)` so
+/// / `output_has_exactly_74_lines_at_default_native_factory_gates`. `pub(crate)` so
 /// help_render can lock it too.
 #[cfg(test)]
 pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -751,8 +745,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn total_count_locked_at_81() {
-        assert_eq!(BUILTIN_COMMAND_NAMES.len(), 81);
+    fn total_count_locked_at_80() {
+        assert_eq!(BUILTIN_COMMAND_NAMES.len(), 80);
     }
 
     #[test]
@@ -1219,7 +1213,7 @@ mod tests {
         // subset of the locked name list and therefore cannot change the
         // total count, membership, or ordering that the parity fixture locks.
         assert!(INTENTIONALLY_DISABLED_COMMANDS.len() < BUILTIN_COMMAND_NAMES.len());
-        assert_eq!(BUILTIN_COMMAND_NAMES.len(), 81);
+        assert_eq!(BUILTIN_COMMAND_NAMES.len(), 80);
     }
 
     // ========================================================================
@@ -1324,7 +1318,7 @@ mod tests {
             INTENTIONALLY_DISABLED_COMMANDS.len(),
             "all disabled commands are correct-by-design"
         );
-        assert_eq!(BUILTIN_COMMAND_NAMES.len(), 81);
+        assert_eq!(BUILTIN_COMMAND_NAMES.len(), 80);
     }
 
     #[test]
@@ -1360,7 +1354,6 @@ mod tests {
             "tasks",
             "usage",
             "version",
-            "workflows",
         ];
         for name in native_true {
             assert!(command_describe_immediate(name), "{name}");

@@ -1,6 +1,6 @@
 use crate::conversation::ConversationOrchestrator;
 use crate::test_support::{
-    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
+    noop_hook_executor, MockApiClient, MockOutputStream, StaticMemoryProvider,
 };
 use crate::turn_loop::dispatch_tool_uses_tracked;
 use crate::OrchestratorConfig;
@@ -284,38 +284,6 @@ fn permission_request_hook_executor(response: hooks::HookResponse) -> Arc<hooks:
     Arc::new(executor)
 }
 
-/// Injects the Read-side policy denial used by Workflow's scriptPath
-/// permission check, while leaving the outer Workflow gate free to allow.
-struct ReadDenyGate;
-
-#[async_trait]
-impl PermissionGate for ReadDenyGate {
-    async fn check(
-        &self,
-        _t: &str,
-        _i: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) -> PermissionDecision {
-        PermissionDecision::Deny {
-            reason: "prompted-and-declined".into(),
-        }
-    }
-    async fn resolve_detailed(
-        &self,
-        _t: &str,
-        _i: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) -> PermissionResolution {
-        PermissionResolution::Deny {
-            reason: "prompted-and-declined".into(),
-            source: lingxi_core::host::permission_gate::PermissionDecisionSource::Rule,
-            rule_source: Some("userSettings".into()),
-            decision_reason_type: Some("rule".into()),
-            decision_reason: None,
-            behavior_ask: false,
-            content_blocks: Vec::new(),
-        }
-    }
-}
-
 /// A tool with a STRICT schema (so an un-coerced alias key is rejected), an
 /// optional `coerce_input` twin of Bash's `timeout_ms` rule, and an optional
 /// `check_permissions` ask. Records the input `call` actually received.
@@ -323,7 +291,7 @@ struct SeamTool {
     coerce: bool,
     ask: bool,
     mcp: bool,
-    workflow_read_ask: bool,
+    blocked_path_ask: bool,
     requires_ui: bool,
     seen: Arc<Mutex<Vec<lingxi_core::types::utf16_json::Utf16JsonProjection>>>,
     seen_context: Option<Arc<Mutex<Vec<CapturedToolContext>>>>,
@@ -411,9 +379,7 @@ impl Tool for SeamTool {
                 },
                 pending_classifier_check: None,
                 metadata: permission::result::PermissionMetadata {
-                    blocked_path: self
-                        .workflow_read_ask
-                        .then(|| "/tmp/workflow.js".to_string()),
+                    blocked_path: self.blocked_path_ask.then(|| "/tmp/input.txt".to_string()),
                     ..permission::result::PermissionMetadata::default()
                 },
             };
@@ -586,7 +552,7 @@ async fn native_322_mcp_provenance_reaches_tool_and_permission_hooks() {
                 coerce: false,
                 ask,
                 mcp,
-                workflow_read_ask: false,
+                blocked_path_ask: false,
                 requires_ui: false,
                 seen: tool_seen.clone(),
                 seen_context: None,
@@ -768,7 +734,7 @@ async fn physical_request_history_and_raw_row_facts_reach_the_tool_context() {
         coerce: false,
         ask: false,
         mcp: false,
-        workflow_read_ask: false,
+        blocked_path_ask: false,
         requires_ui: false,
         seen: Arc::new(Mutex::new(Vec::new())),
         seen_context: Some(seen_context.clone()),
@@ -851,7 +817,7 @@ async fn coerce_input_is_applied_before_schema_validation() {
             coerce: true,
             ask: false,
             mcp: false,
-            workflow_read_ask: false,
+            blocked_path_ask: false,
             requires_ui: false,
             seen: Arc::new(Mutex::new(Vec::new())),
             seen_context: None,
@@ -882,7 +848,7 @@ async fn without_the_hook_the_alias_key_fails_the_schema() {
             coerce: false,
             ask: false,
             mcp: false,
-            workflow_read_ask: false,
+            blocked_path_ask: false,
             requires_ui: false,
             seen: Arc::new(Mutex::new(Vec::new())),
             seen_context: None,
@@ -907,7 +873,7 @@ async fn tool_check_permissions_ask_escalates_a_non_rule_allow() {
             coerce: true,
             ask: true,
             mcp: false,
-            workflow_read_ask: false,
+            blocked_path_ask: false,
             requires_ui: false,
             seen: Arc::new(Mutex::new(Vec::new())),
             seen_context: None,
@@ -923,18 +889,18 @@ async fn tool_check_permissions_ask_escalates_a_non_rule_allow() {
     assert!(inputs.is_empty(), "a declined prompt must not run the tool");
 }
 
-/// Workflow's nested `Read` ASK is tool-owned for outer policy composition,
+/// A blocked-path ASK is tool-owned for outer policy composition,
 /// but it is still an ordinary configured permission request. A
 /// `PermissionRequest` hook may approve it and rewrite the input; only MCP
 /// ceilings and explicit requires-user-interaction asks are excluded from
 /// this rescue path.
 #[tokio::test]
-async fn workflow_read_ask_permission_request_allow_rescues_with_rewrite() {
+async fn blocked_path_ask_permission_request_allow_rescues_with_rewrite() {
     let tool = SeamTool {
         coerce: true,
         ask: true,
         mcp: false,
-        workflow_read_ask: true,
+        blocked_path_ask: true,
         requires_ui: false,
         seen: Arc::new(Mutex::new(Vec::new())),
         seen_context: None,
@@ -993,7 +959,7 @@ async fn tool_check_permissions_allow_leaves_the_resolution_alone() {
             coerce: true,
             ask: false,
             mcp: false,
-            workflow_read_ask: false,
+            blocked_path_ask: false,
             requires_ui: false,
             seen: Arc::new(Mutex::new(Vec::new())),
             seen_context: None,
@@ -1016,7 +982,7 @@ async fn a_rule_allow_suppresses_the_tool_ask() {
             coerce: true,
             ask: true,
             mcp: false,
-            workflow_read_ask: false,
+            blocked_path_ask: false,
             requires_ui: false,
             seen: Arc::new(Mutex::new(Vec::new())),
             seen_context: None,
@@ -1039,7 +1005,7 @@ async fn mcp_tool_ask_overrides_explicit_allow_rule() {
             coerce: true,
             ask: true,
             mcp: true,
-            workflow_read_ask: false,
+            blocked_path_ask: false,
             requires_ui: false,
             seen: Arc::new(Mutex::new(Vec::new())),
             seen_context: None,
@@ -1050,47 +1016,6 @@ async fn mcp_tool_ask_overrides_explicit_allow_rule() {
     .await;
     assert!(text.contains("prompted-and-declined"), "got: {text}");
     assert!(inputs.is_empty(), "an MCP ceiling ask must not be bypassed");
-}
-
-/// Workflow's `scriptPath` check is a tool-local Read permission.  It must
-/// still run when the outer Workflow policy resolves to an explicit allow;
-/// otherwise a denied Read would be rescued by the Workflow allow rule.
-#[tokio::test]
-async fn workflow_script_path_read_deny_overrides_outer_allow_rule() {
-    let mut registry = ToolRegistry::new();
-    registry.register_builtin(Arc::new(
-        tool_workflow::WorkflowTool::new(None).with_permission_gate(Arc::new(ReadDenyGate)),
-    ) as Arc<dyn Tool>);
-    let orch = ConversationOrchestrator::new(
-        OrchestratorConfig::default(),
-        Arc::new(MockApiClient::new(vec![])),
-        Arc::new(registry),
-        noop_hook_executor(),
-        Arc::new(PromptSpyGate {
-            rule_source: Some("userSettings".into()),
-        }),
-        Arc::new(MockOutputStream::new()),
-        Arc::new(StaticMemoryProvider::empty()),
-        PathBuf::from("/tmp"),
-    );
-    let uses = vec![(
-        ToolUseId::new(),
-        "Workflow".to_string(),
-        tool_api::tool_trait::generated_builtin_result(&json!({ "scriptPath": "denied.js" })),
-        None,
-    )];
-    let (results, ..) = dispatch_tool_uses_tracked(&orch, &uses, None)
-        .await
-        .expect("dispatch must surface a tool_result deny");
-    let ContentBlock::ToolResult {
-        content, is_error, ..
-    } = &results[0]
-    else {
-        panic!("expected a tool_result from Workflow permission denial");
-    };
-    assert!(is_error.unwrap_or(false));
-    let content = content.string_at("").expect("tool result root string");
-    assert!(content.contains("prompted-and-declined"), "got: {content}");
 }
 
 fn subagent_call() -> SubagentInvocationContext {
@@ -1128,31 +1053,6 @@ fn subagent_call() -> SubagentInvocationContext {
         frozen_command_denies: Vec::new(),
         tool_hooks: None,
     }
-}
-
-/// The same Workflow Read deny must bind on the subagent invoker.  The
-/// production Workflow tool owns the nested Read check; the outer gate's
-/// Allow cannot rescue it because tool-local permission is evaluated first.
-#[tokio::test]
-async fn workflow_script_path_read_deny_overrides_subagent_allow() {
-    let inner_gate = Arc::new(ReadDenyGate);
-    let workflow = tool_workflow::WorkflowTool::new(None).with_permission_gate(inner_gate);
-    let mut registry = ToolRegistry::new();
-    registry.register_builtin(Arc::new(workflow) as Arc<dyn Tool>);
-    let invoker =
-        RegistryToolInvoker::new(Arc::new(registry)).with_gate(Arc::new(NoOpPermissionGate));
-    let ctx = subagent_call();
-    let error = invoker
-        .invoke(
-            "Workflow",
-            tool_api::tool_trait::generated_builtin_result(&json!({ "scriptPath": "denied.js" })),
-            ctx,
-        )
-        .await
-        .expect_err("nested Read denial must stop subagent Workflow");
-    assert!(
-        matches!(error, lingxi_core::host::tool_invoker::ToolInvokerError::Internal(ref reason) if reason.string_at("") == Some("prompted-and-declined"))
-    );
 }
 
 /// A rule for the tool does not answer the question about a worktree outside the

@@ -41,8 +41,6 @@ mod output;
 mod runtime_links;
 mod spawn_context;
 #[cfg(test)]
-use crate::builtins::WORKFLOW_SUBAGENT_TYPE;
-#[cfg(test)]
 use crate::definition::AgentPermissionMode;
 #[cfg(test)]
 use crate::definition::AgentToolPolicy;
@@ -71,35 +69,12 @@ pub use spawn_context::{
 };
 
 tokio::task_local! {
-    static WORKFLOW_TRANSCRIPT_SUBDIR_OVERRIDE: Option<std::path::PathBuf>;
-    static WORKFLOW_QUERY_WATCHDOG_OVERRIDE:
-        std::cell::RefCell<Option<lingxi_core::host::WorkflowQueryWatchdog>>;
+    static SUBAGENT_QUERY_WATCHDOG_OVERRIDE:
+        std::cell::RefCell<Option<lingxi_core::host::SubagentQueryWatchdog>>;
     // Consumed at spawn_with_observer entry, before any user/MCP callback.
     // Never copy this authority into inheritance or observer follow-ups.
     static PANEL_POOL_PERMIT_OVERRIDE:
         std::cell::RefCell<Option<crate::pool::TrackedPoolPermit>>;
-}
-
-/// Runs a future with a workflow-scoped child transcript directory override.
-pub async fn with_transcript_subdir_override<F, T>(
-    transcript_subdir: Option<std::path::PathBuf>,
-    future: F,
-) -> T
-where
-    F: std::future::Future<Output = T>,
-{
-    WORKFLOW_TRANSCRIPT_SUBDIR_OVERRIDE
-        .scope(transcript_subdir, future)
-        .await
-}
-
-/// Return the current workflow-scoped transcript-directory override, if one is
-/// active on this async task.
-pub fn workflow_transcript_subdir_override() -> Option<std::path::PathBuf> {
-    WORKFLOW_TRANSCRIPT_SUBDIR_OVERRIDE
-        .try_with(Clone::clone)
-        .ok()
-        .flatten()
 }
 
 const FUSION_PANEL_QUERY_SOURCE: &str = "fusion_panel";
@@ -227,7 +202,7 @@ pub struct PoolSubagentSpawner {
     /// the boot snapshot [`Self::default_model`] when set. Called at spawn time so
     /// a mid-session `/model` switch is reflected in a subsequently-spawned
     /// subagent whose request carries no `parent_model_override` (the non-`AgentTool`
-    /// spawn paths — dream / local_agent / workflow / background). The composition
+    /// spawn paths — dream / local_agent / background). The composition
     /// root wires it to read the orchestrator's LIVE `session.model` (the SAME
     /// source `build_prompt_context` / `get_status_snapshot` read); the `agent`
     /// crate cannot reach the orchestrator (dep cycle), so it is a plain closure
@@ -237,7 +212,7 @@ pub struct PoolSubagentSpawner {
     default_model_provider: Arc<std::sync::OnceLock<DefaultModelProvider>>,
     /// Optional LIVE source for the model and provider profile as one atomic
     /// selection. This takes precedence over the model-only provider above so
-    /// workflow and background spawns cannot lose provider identity.
+    /// background spawns cannot lose provider identity.
     default_model_selection_provider: Arc<std::sync::OnceLock<DefaultModelSelectionProvider>>,
     /// Route-context provider for profile-aware model resolution. Its value API
     /// keeps the `ModelRuntime` implementation in the host crate.
@@ -967,18 +942,10 @@ impl PoolSubagentSpawner {
         &self,
         request: &SubagentSpawnRequest,
     ) -> Option<lingxi_core::types::SessionId> {
-        workflow_transcript_subdir_override()
-            .and_then(|path| path.ancestors().nth(3).map(std::path::Path::to_path_buf))
-            .and_then(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .and_then(lingxi_core::types::SessionId::parse_prefixed)
-            })
-            .or(request.origin_session_id)
-            .or_else(|| {
-                (self.hook_session_id != lingxi_core::types::SessionId::nil())
-                    .then_some(self.hook_session_id)
-            })
+        request.origin_session_id.or_else(|| {
+            (self.hook_session_id != lingxi_core::types::SessionId::nil())
+                .then_some(self.hook_session_id)
+        })
     }
 
     fn resolved_subagents_dir(&self) -> Option<std::path::PathBuf> {
@@ -986,10 +953,6 @@ impl PoolSubagentSpawner {
             .as_ref()
             .and_then(|provider| provider())
             .or_else(|| self.hook_subagents_dir.clone())
-    }
-
-    fn resolved_transcript_subdir(&self) -> Option<std::path::PathBuf> {
-        workflow_transcript_subdir_override().or_else(|| self.resolved_subagents_dir())
     }
 
     /// Builder: the filesystem each child appends its transcript through.
@@ -1369,7 +1332,7 @@ impl StreamingSubagentSpawner for PoolSubagentSpawner {
             return Some(path.clone());
         }
         Some(
-            self.resolved_transcript_subdir()?
+            self.resolved_subagents_dir()?
                 .join(agent_id.transcript_file_name()),
         )
     }
@@ -1676,14 +1639,14 @@ impl SubagentSpawner for PoolSubagentSpawner {
         // would otherwise leave the handles in a plain local with no owner.
         let mut mcp_guard = McpCleanupGuard::new(agent_mcp_cleanups, resolved_agent_type.clone());
         let observer_events = crate::api::ObserverEventSink::new(observers.clone());
-        let watchdog = WORKFLOW_QUERY_WATCHDOG_OVERRIDE
+        let watchdog = SUBAGENT_QUERY_WATCHDOG_OVERRIDE
             .try_with(|policy| policy.borrow_mut().take())
             .ok()
             .flatten();
         if let Some(policy) = watchdog {
             if let Some(api_client) = ctx.api_client.take() {
                 ctx.api_client = Some(Arc::new(
-                    crate::api::WorkflowWatchdogApiClient::with_observer_events(
+                    crate::api::WatchdogApiClient::with_observer_events(
                         api_client,
                         policy,
                         observer_events.clone(),
@@ -2129,15 +2092,15 @@ impl SubagentSpawner for PoolSubagentSpawner {
         Ok(result)
     }
 
-    async fn spawn_workflow_with_observer(
+    async fn spawn_with_watchdog(
         &self,
         request: SubagentSpawnRequest,
         inherit: SubagentInheritance,
         progress: Option<tokio::sync::mpsc::Sender<String>>,
         observer: Option<Arc<dyn SubagentSpawnObserver>>,
-        watchdog: lingxi_core::host::WorkflowQueryWatchdog,
+        watchdog: lingxi_core::host::SubagentQueryWatchdog,
     ) -> Result<SubagentResult, SubagentSpawnError> {
-        WORKFLOW_QUERY_WATCHDOG_OVERRIDE
+        SUBAGENT_QUERY_WATCHDOG_OVERRIDE
             .scope(
                 std::cell::RefCell::new(Some(watchdog)),
                 self.spawn_with_observer(request, inherit, progress, observer),
@@ -2156,13 +2119,13 @@ impl SubagentSpawner for PoolSubagentSpawner {
             .await
     }
 
-    async fn spawn_workflow_with_observer_admitted(
+    async fn spawn_with_watchdog_admitted(
         &self,
         request: SubagentSpawnRequest,
         inherit: SubagentInheritance,
         progress: Option<tokio::sync::mpsc::Sender<String>>,
         observer: Option<Arc<dyn SubagentSpawnObserver>>,
-        watchdog: lingxi_core::host::WorkflowQueryWatchdog,
+        watchdog: lingxi_core::host::SubagentQueryWatchdog,
         permit: lingxi_core::host::PanelPoolPermit,
     ) -> Result<SubagentResult, SubagentSpawnError> {
         let permit = self
@@ -2174,7 +2137,7 @@ impl SubagentSpawner for PoolSubagentSpawner {
         PANEL_POOL_PERMIT_OVERRIDE
             .scope(
                 std::cell::RefCell::new(Some(permit)),
-                self.spawn_workflow_with_observer(request, inherit, progress, observer, watchdog),
+                self.spawn_with_watchdog(request, inherit, progress, observer, watchdog),
             )
             .await
     }

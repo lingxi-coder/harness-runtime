@@ -96,8 +96,6 @@ pub enum TaskState {
     RemoteAgent(RemoteAgentTaskState),
     /// In-process teammate.
     InProcessTeammate(InProcessTeammateTaskState),
-    /// Local workflow.
-    LocalWorkflow(LocalWorkflowTaskState),
     /// MCP monitor.
     MonitorMcp(MonitorMcpTaskState),
     /// Shell stdout event monitor.
@@ -173,7 +171,6 @@ impl TaskState {
             Self::LocalAgent(s) => &s.base,
             Self::RemoteAgent(s) => &s.base,
             Self::InProcessTeammate(s) => &s.base,
-            Self::LocalWorkflow(s) => &s.base,
             Self::MonitorMcp(s) => &s.base,
             Self::Monitor(s) => &s.base,
             Self::McpTask(s) => &s.base,
@@ -191,7 +188,6 @@ impl TaskState {
             Self::LocalAgent(s) => &mut s.base,
             Self::RemoteAgent(s) => &mut s.base,
             Self::InProcessTeammate(s) => &mut s.base,
-            Self::LocalWorkflow(s) => &mut s.base,
             Self::MonitorMcp(s) => &mut s.base,
             Self::Monitor(s) => &mut s.base,
             Self::McpTask(s) => &mut s.base,
@@ -474,47 +470,6 @@ pub struct InProcessTeammateTaskState {
     pub agent_id: AgentId,
     /// Inbound messages queued for delivery.
     pub pending_messages: Vec<String>,
-}
-
-/// State specific to a local workflow task.
-#[derive(Debug, Clone, Serialize)]
-pub struct LocalWorkflowTaskState {
-    /// Shared base fields.
-    #[serde(flatten)]
-    pub base: TaskStateBase,
-    /// Session that owns this workflow row. Launchers persist it for stable
-    /// late-work budget/transcript ownership; the desktop registry may keep
-    /// TaskList and `/workflows` unfiltered while mobile scopes them live.
-    #[serde(default)]
-    pub session_uuid: Option<String>,
-    /// Workflow identifier.
-    pub workflow_id: String,
-    /// The model-authored workflow script source (carried for resume).
-    #[serde(default)]
-    pub script: String,
-    /// Prior run id to resume journaled `agent()` results from, if any.
-    #[serde(default)]
-    pub resume_from_run_id: Option<String>,
-    /// The `args` global value (JSON string), if any.
-    #[serde(default)]
-    pub args: Option<String>,
-    /// The EFFECTIVE run id (`wf_…`) this workflow executes under — the
-    /// launcher-minted id for a fresh run, or the resumed id. Stored so the
-    /// resume gate (claude-code validateInput errorCode 3) can detect a
-    /// `resumeFromRunId` that names a still-running workflow.
-    #[serde(default)]
-    pub run_id: Option<String>,
-    /// Persisted script path used to explicitly resume an adopted workflow.
-    #[serde(default)]
-    pub script_path: Option<String>,
-    /// Directory containing this run's append-only `journal.jsonl`.
-    #[serde(default)]
-    pub transcript_dir: Option<PathBuf>,
-    /// Index of the currently-executing step.
-    pub current_step: usize,
-    /// Terminal result/failure/usage payload for workflow notifications.
-    #[serde(default)]
-    pub outcome: lingxi_core::host::task_registry::WorkflowTerminalOutcome,
 }
 
 /// State specific to an MCP monitor task.

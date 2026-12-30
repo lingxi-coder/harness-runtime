@@ -61,7 +61,7 @@ fn lower_icon(icon: td::ToolIcon) -> ToolIconDto {
         td::ToolIcon::Edit => ToolIconDto::Edit,
         td::ToolIcon::Terminal => ToolIconDto::Terminal,
         td::ToolIcon::Globe => ToolIconDto::Globe,
-        td::ToolIcon::Workflow => ToolIconDto::Workflow,
+        td::ToolIcon::Agent => ToolIconDto::Agent,
         td::ToolIcon::ListChecks => ToolIconDto::ListChecks,
         td::ToolIcon::Sparkles => ToolIconDto::Sparkles,
         td::ToolIcon::Plug => ToolIconDto::Plug,

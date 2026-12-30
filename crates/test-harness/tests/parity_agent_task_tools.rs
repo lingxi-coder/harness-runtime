@@ -110,7 +110,7 @@ fn task_id_regex_matches_validate_task_id_acceptance() {
     // @242497270), 'k' (`mcp_task`) and 'e' (`auto_mode_scan`, oracle table `k`
     // in src_160932144.js). Without a probe per prefix a widened production
     // regex passes this test while accepting an id the fixture never pinned.
-    for prefix in ['b', 'a', 'r', 't', 'w', 'm', 'd', 'k', 's', 'f', 'e'] {
+    for prefix in ['b', 'a', 'r', 't', 'm', 'd', 'k', 's', 'f', 'e'] {
         let id = format!("{prefix}12345678");
         assert!(
             re.is_match(&id),
@@ -123,6 +123,7 @@ fn task_id_regex_matches_validate_task_id_acceptance() {
     }
     // Negative samples — bad prefix, uppercase suffix, wrong length.
     assert!(!re.is_match("X12345678"));
+    assert!(tool_task::task::validate_task_id("w12345678").is_err());
     assert!(!re.is_match("b1234567Z"));
     assert!(!re.is_match("toolong0000"));
 }

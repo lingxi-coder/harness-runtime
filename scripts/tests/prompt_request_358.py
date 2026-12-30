@@ -176,12 +176,6 @@ def host_description(name, text, actual):
         head, tail = text.split("the teammates on your team, ")
         tail = tail.split(". Names are the address: ")[1].split(" A long listing comes in pages:")[0]
         return head + f"other local {PRODUCT} sessions on this machine. Names are the address: " + tail
-    if name == "Workflow":
-        head, _ = text.split("\n\nBefore writing a script, load the `workflow-authoring` skill")
-        marker = "\n\n# Workflow authoring reference"
-        # In the CLI the skill is inlined, followed by the 15-agent host guideline.
-        return host_section(head + marker, actual, marker, "",
-                            "48e13f8555e62b84a639ed6e2a8716465b57c441fc19fdf0d322f0e1a4daa6c2")
     if name == "ScheduleWakeup":
         # This host supports both short and long cache TTLs.
         return host_section(text, actual, "## Picking delaySeconds\n\n", "\n\nThe runtime clamps",
@@ -217,8 +211,8 @@ def host_description(name, text, actual):
 
 
 def verify_tools(actual, native, mode):
-    required = set(native) - {"DeferredToolPlaceholder"}
-    forbidden = {"Monitor"}
+    required = set(native) - {"DeferredToolPlaceholder", "Workflow"}
+    forbidden = {"Monitor", "Workflow"}
     if mode in ("off", "on"):
         forbidden.add("Skill")
     else:

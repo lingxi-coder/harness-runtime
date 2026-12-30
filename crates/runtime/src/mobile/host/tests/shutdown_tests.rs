@@ -387,14 +387,14 @@ fn mobile_drop_releases_the_tools_and_the_model_catalog() {
     let handle = build_test_handle(root.path());
     let models = Arc::downgrade(&handle.inner.account_runtime);
     let commands = Arc::downgrade(&handle.inner.slash_registry);
-    let workflow_tool = Arc::downgrade(&handle.inner.wired_workflow_tool);
+    let tools = Arc::downgrade(&handle.inner.mcp_tool_registry);
     drop(handle);
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         let owners = [
             models.strong_count(),
             commands.strong_count(),
-            workflow_tool.strong_count(),
+            tools.strong_count(),
         ];
         if owners == [0, 0, 0] {
             break;

@@ -98,10 +98,7 @@ pub(super) fn project_live_prompt(
     shell_search: bool,
 ) {
     let name = definition.name.as_str();
-    if !matches!(
-        name,
-        "Agent" | "Bash" | "Workflow" | "Monitor" | "ListAgents"
-    ) {
+    if !matches!(name, "Agent" | "Bash" | "Monitor" | "ListAgents") {
         return;
     }
     let Some(text) = editable_description(&definition.description) else {
@@ -135,25 +132,6 @@ pub(super) fn project_live_prompt(
                 1,
             );
             format!("{local}{warning}")
-        }
-        "Workflow" => {
-            // Only replace the worked example. The inline authoring guide
-            // and size guideline are host-selected for the current request.
-            const START: &str = "  const results = await pipeline(";
-            const END: &str = "  // Dimension 'bugs' findings verify while dimension 'perf' is still reviewing. No wasted wall-clock.";
-            let Some((before, old)) = text.split_once(START) else {
-                return;
-            };
-            let Some((_, after)) = old.split_once(END) else {
-                return;
-            };
-            let Some((_, new)) = reference.split_once(START) else {
-                return;
-            };
-            let Some((example, _)) = new.split_once("\n\nBefore writing a script") else {
-                return;
-            };
-            format!("{before}{START}{example}{after}")
         }
         "Monitor" => {
             // Keep the live timeout, persistent-watch and WebSocket guidance.
@@ -306,7 +284,6 @@ pub(super) fn project_reminder_format(
             "Available skills appear in a listing from the system",
             1,
         ),
-        "Workflow" => ("a system-reminder", "a message from the system", 2),
         "ToolSearch" => (
             "Deferred tools appear by name in <system-reminder> messages.",
             "Deferred tools appear by name in a message from the system.",
@@ -583,7 +560,7 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 33);
+        assert_eq!(checked, 30);
     }
 
     #[test]

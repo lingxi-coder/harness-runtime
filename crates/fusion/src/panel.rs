@@ -15,7 +15,7 @@ use lingxi_core::host::subagent_spawn::{
 use lingxi_core::host::{
     validate_panel_report, EvidenceCheckStatus, FusionError, FusionInheritance, FusionProgress,
     FusionRunFactsRecorder, FusionStage, FusionUsage, PanelReport, PanelRunStatus,
-    WorkflowQueryWatchdog, FUSION_IMPLEMENTER_TYPE, FUSION_MIN_PANEL, FUSION_PANEL_TYPE,
+    SubagentQueryWatchdog, FUSION_IMPLEMENTER_TYPE, FUSION_MIN_PANEL, FUSION_PANEL_TYPE,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -267,7 +267,7 @@ fn in_flight_panels(
 /// the spawning task yields — and every panel task begins with its own
 /// biased `cancel.cancelled()` arm, so "N tasks were spawned" is not
 /// evidence that any subagent was ever created. Each task flips its own
-/// flag from INSIDE the branch that calls `spawn_workflow_with_observer`
+/// flag from INSIDE the branch that calls `spawn_with_watchdog`
 /// (see `spawn_panel_tasks`), which can only run once that biased cancel
 /// arm has lost, and wakes `run_panels`' collection loop so it can emit
 /// `PanelsDispatched` and refresh the settlement floor at that moment
@@ -277,7 +277,7 @@ fn in_flight_panels(
 /// type was reworked to remove:
 ///
 /// * `reached` = "this task entered the spawner call". It is set by the
-///   task itself, one line before `spawn_workflow_with_observer`, so it
+///   task itself, one line before `spawn_with_watchdog`, so it
 ///   records an INTENT: the prompt is on its way out. It is the right
 ///   predicate for the in-flight settlement floor ([`in_flight_panels`])
 ///   and for the `PanelsDispatched` progress emit.
@@ -288,7 +288,7 @@ fn in_flight_panels(
 ///   (`agent/src/handle.rs`). It records a FACT, and it is the only sound
 ///   predicate for "could this slot have been billed?".
 ///
-/// They differ for seconds at a time: `spawn_workflow_with_observer` runs
+/// They differ for seconds at a time: `spawn_with_watchdog` runs
 /// `build_subagent_context` — which CONNECTS the panel's inline MCP servers
 /// — before the pool can even refuse the spawn. A panel parked in that
 /// window has `reached = true` and `allocated = false`, and if the panel bar
@@ -384,7 +384,7 @@ impl PanelDispatch {
     }
 }
 
-/// One per panel task: the `observer` slot of `spawn_workflow_with_observer`,
+/// One per panel task: the `observer` slot of `spawn_with_watchdog`,
 /// used for the single question `PanelDispatch` cannot answer from this side
 /// of the spawn boundary — did the pool actually allocate a child?
 ///
@@ -728,10 +728,10 @@ mod producer_drain_test {
     }
 }
 
-/// The stall-detector deadline passed to each panel's [`WorkflowQueryWatchdog`].
+/// The stall-detector deadline passed to each panel's [`SubagentQueryWatchdog`].
 ///
 /// Must never exceed `panel_total_timeout_ms`: the panel's own hard timeout
-/// wraps the whole `spawn_workflow_with_observer` future in `timeout()`
+/// wraps the whole `spawn_with_watchdog` future in `timeout()`
 /// (see [`spawn_panel_tasks`]), so once that outer timeout fires the panel
 /// task is gone and its watchdog can never fire afterward. A
 /// `panel_idle_timeout_ms` configured above `panel_total_timeout_ms` is
@@ -849,7 +849,7 @@ fn spawn_panel_tasks(
         let max_input_bytes = max_input_tokens
             .map(max_input_bytes_for_token_cap)
             .unwrap_or(fallback_input_bytes);
-        let panel_watchdog = WorkflowQueryWatchdog {
+        let panel_watchdog = SubagentQueryWatchdog {
             stall_timeout_ms: panel_stall_timeout_ms(config),
             max_retries: 0,
             retry_response_body: false,
@@ -954,10 +954,10 @@ fn spawn_panel_tasks(
                                     facts: facts.clone(),
                                 });
                             match permit {
-                                Some(permit) => spawner.spawn_workflow_with_observer_admitted(
+                                Some(permit) => spawner.spawn_with_watchdog_admitted(
                                     request, inherit, None, Some(allocation_observer), panel_watchdog, permit,
                                 ).await,
-                                None => spawner.spawn_workflow_with_observer(
+                                None => spawner.spawn_with_watchdog(
                                     request, inherit, None, Some(allocation_observer), panel_watchdog,
                                 ).await,
                             }
@@ -1348,7 +1348,7 @@ pub(crate) async fn run_panels_supervised(
 ///
 /// [Round-6 blocking B1] The predicate for "cut down mid-stream" is
 /// `PanelDispatch::allocated`, NOT `reached_spawner`. Entering the spawner
-/// call is only an intent: `spawn_workflow_with_observer` builds the child's
+/// call is only an intent: `spawn_with_watchdog` builds the child's
 /// context (connecting its inline MCP servers) and contends the pool's slot
 /// table before it can even reject, and a panel the bar aborts inside THAT
 /// window provably has no subagent and no provider call — exactly the
@@ -1424,7 +1424,7 @@ fn emit_panels_dispatched(
 /// `spawn_panel_tasks` (which announced dispatch for panels a cancel in
 /// that window guaranteed would never exist) into the notify arm — but the
 /// cancel arm is polled FIRST, so a cancel landing after a task had really
-/// run `dispatch.mark` and entered `spawn_workflow_with_observer` returned
+/// run `dispatch.mark` and entered `spawn_with_watchdog` returned
 /// `Err(Cancelled)` with no progress event at all. `tools/agent`'s
 /// `panels_proven_spawned` then saw no proof and released the session's
 /// ENTIRE `panel_n` spawn reservation for subagents that genuinely exist —
@@ -2711,7 +2711,7 @@ mod panel_stall_timeout_clamp_tests {
     /// passes `FusionSettingsJson::validate`'s same-file-only check and can
     /// reach `FusionRuntimeConfig` with `panel_idle_timeout_ms` far above
     /// `panel_total_timeout_ms`. The watchdog deadline handed to
-    /// `spawn_workflow_with_observer` must still never exceed the panel's
+    /// `spawn_with_watchdog` must still never exceed the panel's
     /// own hard timeout — that outer `timeout()` cancels the whole panel
     /// task at `panel_total_timeout_ms`, so a higher stall deadline can
     /// never fire and the stall detector goes silently inert for the run.
@@ -2793,7 +2793,7 @@ mod panels_dispatched_emission_tests {
     /// Every panel hangs forever — never produces a terminal
     /// `SubagentResult` — so this test can observe the progress emitted
     /// BEFORE any panel completes without racing a real completion. Only
-    /// `spawn` needs implementing: `spawn_workflow_with_observer` (what
+    /// `spawn` needs implementing: `spawn_with_watchdog` (what
     /// `run_panels` actually calls) has no override here, so it falls
     /// through the trait's own default chain to this.
     struct HangingSpawner;
@@ -2982,7 +2982,7 @@ emitted — got {stages:?}"
                 _request: SubagentSpawnRequest,
                 _inherit: SubagentInheritance,
             ) -> Result<SubagentResult, SubagentSpawnError> {
-                unreachable!("run_panels always goes through spawn_workflow_with_observer")
+                unreachable!("run_panels always goes through spawn_with_watchdog")
             }
 
             async fn spawn_with_observer(
@@ -3464,7 +3464,7 @@ mod dispatch_flag_tests {
     }
 
     /// Entering the spawner call is NOT evidence that a subagent exists —
-    /// `spawn_workflow_with_observer` connects the panel's inline MCP
+    /// `spawn_with_watchdog` connects the panel's inline MCP
     /// servers and contends the pool slot table before it can even reject.
     #[test]
     fn marking_a_panel_as_having_reached_the_spawner_does_not_make_it_allocated() {
@@ -3482,7 +3482,7 @@ subagent exists for it"
         assert!(!dispatch.reached_spawner(1) && !dispatch.allocated(1));
     }
 
-    /// The observer in the `spawn_workflow_with_observer` `observer` slot
+    /// The observer in the `spawn_with_watchdog` `observer` slot
     /// flips `allocated` for ITS OWN panel index and only on the
     /// `Allocated` observation — every other event on a panel's stream
     /// (progress beacons, messages, the terminal result) is already
@@ -4071,7 +4071,7 @@ mod cancel_drain_settlement_tests {
             Some(REAL_OUTPUT_TOKENS),
             "the cancel arm drained a panel that had already finished with \
 {REAL_OUTPUT_TOKENS} provider-reported output tokens; discarding that payload leaves the \
-realized-token cell at the in-flight floor's 0 output tokens, so the workflow token charge \
+realized-token cell at the in-flight floor's 0 output tokens, so the turn token charge \
 under-counts real, already-billed spend"
         );
 
@@ -4271,7 +4271,7 @@ panel 1 ever finished, under-charging real, already-billed spend",
         assert_eq!(
             cells.realized_tokens(),
             Some(REAL_OUTPUT_TOKENS),
-            "the workflow token charge must carry panel 1's real {REAL_OUTPUT_TOKENS} \
+            "the turn token charge must carry panel 1's real {REAL_OUTPUT_TOKENS} \
 output tokens, not the in-flight floor's 0"
         );
         assert_eq!(

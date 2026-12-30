@@ -195,7 +195,7 @@ impl ProviderApiAdapter {
             {
                 window
             }
-            // The native workflow window follows Claude's model and beta policy
+            // The native context window follows Claude's model and beta policy
             // when the SDK has a catalog/observed default or no published window.
             _ => llm_runtime::model::context_window::context_window_for_model(
                 model,

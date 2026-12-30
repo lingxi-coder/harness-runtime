@@ -217,10 +217,10 @@ pub fn repair_projection(
         .expect("valid repaired flat arena")
 }
 /// Current object/array tool boundary. Native `Wre` applies schema coercion
-/// separately before Unicode repair, then restores a string Workflow.script.
+/// separately before Unicode repair.
 #[must_use]
 pub fn repair_tool_input(
-    tool_name: &str,
+    _tool_name: &str,
     input: &Utf16JsonProjection,
 ) -> (Utf16JsonProjection, RepairStats) {
     if input.object_entries().is_none()
@@ -232,19 +232,7 @@ pub fn repair_tool_input(
         return (input.clone(), RepairStats::default());
     }
     let mut stats = RepairStats::default();
-    let mut repaired = repair_projection(input, false, &mut stats);
-    if tool_name == "Workflow"
-        && input
-            .get_property("script")
-            .is_some_and(|v| v.code_units().is_some())
-    {
-        repaired
-            .set_field(
-                "script",
-                input.subprojection("/script").expect("existing script"),
-            )
-            .expect("object repair preserves script member");
-    }
+    let repaired = repair_projection(input, false, &mut stats);
     if stats.is_noteworthy() {
         telemetry::emit_repair_double_escaped_unicode(
             stats.repaired_strings,
@@ -323,20 +311,6 @@ mod tests {
                 .unwrap()
                 .string_units(""),
             Some(vec![0xdc00])
-        );
-    }
-    #[test]
-    fn workflow_restores_exact_string_and_repairs_nonstring_script() {
-        let input = parse(r#"{"script":"\ud800\\u0041","other":"\\u0042"}"#);
-        let (out, stats) = repair_tool_input("Workflow", &input);
-        assert_eq!(out.string_units("/script"), input.string_units("/script"));
-        assert_eq!(out.string_at("/other"), Some("B"));
-        assert_eq!(stats.repaired_strings, 2);
-        assert_eq!(
-            repair_tool_input("Workflow", &parse(r#"{"script":["\\u0041"]}"#))
-                .0
-                .string_at("/script/0"),
-            Some("A")
         );
     }
     #[test]

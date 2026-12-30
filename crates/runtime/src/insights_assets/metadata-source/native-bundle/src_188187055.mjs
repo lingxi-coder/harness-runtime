@@ -18,7 +18,7 @@ function gi(e){return ja(e,"expected a segment that is not empty or made only of
 function Ig(e){if(typeof e!=="object"||e===null)return ja("key","expected a key object");let n=_i(e);if(n!==void 0)return n;let r=Ji(e);if(r===void 0)return ja("key",`${e.namespace} is not a storage namespace`);return $t("key",r)}
 function $t(e,n){for(let[r,i,o]of n){let s=`${e}.${r}`;if(i===void 0){if(o!=="optional")return ja(s,"required")}else if(pi(r)){if(!(e==="scope"&&r==="agentRelPath"&&Array.isArray(i)&&i.length===0)&&(!Array.isArray(i)||!wO(i)))return ja(s,"expected a non-empty array of segments, none empty or made only of dots and spaces, with no path separator, NUL or set-aside shape")}else if(typeof i!=="string"||!lr(i))return gi(s)}return}
 function pi(e){return e==="relPath"||e==="agentRelPath"}
-var Wt=["commands","agents","output-styles","skills","workflows","routines","themes","rules","session-env","uploads","mcp-skill-archives","usage-data","mcp-discovery-cache"];
+var Wt=["commands","agents","output-styles","skills","routines","themes","rules","session-env","uploads","mcp-skill-archives","usage-data","mcp-discovery-cache"];
 var Ut=new Set(Wt);
 var Yt=`must be one of the userConfigDir directory names (${Wt.join(", ")})`;
 var Vt=["installed","marketplaces","flagged","catalog","inUseSweep"];

@@ -58,7 +58,7 @@
 //!   summary `Agent "{desc}" finished` / `Agent "{desc}" failed: {error or
 //!   'Unknown error'}` / `Agent "{desc}" was stopped` (claude additionally
 //!   splits the stopped form into "…by Claude"/"…by user" on the stop reason).
-//!   Escaped via `escape_xml` (`&<>`).
+//!   Escaped via `escape_xml_units_into` (`&<>`).
 //! - any other type: the generic `framework.ts` `enqueueTaskNotification` format
 //!   (the only one with a `<task-type>` tag): summary `Task "{desc}"
 //!   {statusText}` where `statusText` is `completed successfully` / `failed` /
@@ -178,14 +178,6 @@ fn escape_xml_projection(value: &Utf16JsonProjection) -> Utf16JsonProjection {
     root_string_from_units(output)
 }
 
-/// Escaping for host-owned valid Rust text. Arbitrary task source strings use
-/// `escape_xml_projection`/`escaped_projection` and never take this boundary.
-fn escape_xml(value: &str) -> String {
-    let mut output = Vec::new();
-    escape_xml_units_into(&mut output, &value.encode_utf16().collect::<Vec<_>>());
-    String::from_utf16(&output).expect("XML entities and valid Rust input are valid UTF-16")
-}
-
 fn xml_space(unit: u16) -> bool {
     unit == 0xfeff || char::from_u32(u32::from(unit)).is_some_and(char::is_whitespace)
 }
@@ -243,18 +235,6 @@ fn escape_closing_system_reminder_source(value: &Utf16JsonProjection) -> Utf16Js
     root_string_from_units(output)
 }
 
-/// r1-workflow-runtime-05: `host_context.selector_capability` /
-/// `host_context.invocation_capability` are host-minted authority tokens the
-/// host-managed app workflow launch (build/update/verify) enriches `spec.args`
-/// with AFTER the launcher's namespaced-args sanitizer strips the caller-supplied
-/// copies (`runtime/src/mobile/workflow_support.rs`); they are read back
-/// only by the workflow script's own `context.selector_capability` /
-/// `context.invocation_capability`, never by the model. `n.workflow_args` is
-/// that fully-enriched `spec.args`, echoed here for a human to eyeball a
-/// resume command — it must not hand a still-valid capability token back into
-/// the model's conversation. Redact just those two leaves; everything else in
-/// the args JSON is left byte-for-byte so a resume command a user copies
-/// still runs.
 /// claude-code `cR` — the `PushNotification` tool name interpolated into the
 /// per-monitor-event hint.
 const PUSH_NOTIFICATION_TOOL_NAME: &str = "PushNotification";
@@ -275,32 +255,8 @@ fn monitor_push_hint(housekeeping: bool, push_enabled: bool) -> String {
 /// turn-limit completion summary (`${Vr} to task-id to continue`).
 const SEND_MESSAGE_TOOL_NAME: &str = "SendMessage";
 
-const REDACTED_HOST_CAPABILITY_KEYS: &[&str] = &["selector_capability", "invocation_capability"];
-const REDACTED_HOST_CAPABILITY_PLACEHOLDER: &str = "[redacted]";
-
-fn redact_host_capabilities(args_json: &str) -> String {
-    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(args_json) else {
-        // Not parseable JSON (should not happen: this is always
-        // `serde_json::to_string` output) -- nothing structured to redact, so
-        // echo it back unchanged rather than fail the whole notification.
-        return args_json.to_string();
-    };
-    if let Some(host_context) = value
-        .get_mut("host_context")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        for key in REDACTED_HOST_CAPABILITY_KEYS {
-            if let Some(slot) = host_context.get_mut(*key) {
-                *slot = serde_json::Value::String(REDACTED_HOST_CAPABILITY_PLACEHOLDER.into());
-            }
-        }
-    }
-    serde_json::to_string(&value).unwrap_or_else(|_| args_json.to_string())
-}
-
-const WORKFLOW_RESULT_PREVIEW_UTF16: usize = 8_000;
 /// A Fusion `<result>` is the material the parent model synthesizes the
-/// final answer from, so it keeps far more than a workflow preview while
+/// final answer from, so it keeps a large preview while
 /// still fitting under [`TASK_NOTIFICATION_MAX_UTF16`].
 const FUSION_RESULT_PREVIEW_UTF16: usize = 80_000;
 const TASK_NOTIFICATION_MAX_UTF16: usize = 100_000;
@@ -836,112 +792,6 @@ fn render_for_tools(
             }
             output.text("\n</task-notification>");
         }
-        "local_workflow" => {
-            let summary = match n.status.as_str() {
-                "completed" => {
-                    summary_with_description("Dynamic workflow \"", &n.description, "\" completed")
-                }
-                "failed" => {
-                    let mut summary = SourceStringBuilder::default();
-                    summary.text("Dynamic workflow \"");
-                    summary.projection(&n.description);
-                    summary.text("\" failed: ");
-                    summary.text(n.error.as_deref().unwrap_or("Unknown error"));
-                    summary.finish()
-                }
-                _ => summary_with_description(
-                    "Dynamic workflow \"",
-                    &n.description,
-                    "\" was stopped",
-                ),
-            };
-            let args_clause = n
-                .workflow_args
-                .as_deref()
-                .map(|args| format!(", args: {}", redact_host_capabilities(args)))
-                .unwrap_or_default();
-            let recovery_section = if matches!(n.status.as_str(), "failed" | "killed") {
-                let mut lines = Vec::new();
-                if let (Some(script_path), Some(run_id)) =
-                    (&n.workflow_script_path, &n.workflow_run_id)
-                {
-                    lines.push(format!("For a workflow launched by plugin name, use the original name and original caller args with resumeFromRunId: '{run_id}' (as shown in its launch result). Do not edit its Host-owned script or copy Host-injected context from recovery metadata."));
-                    lines.push(format!("For a custom editable script only, call: Workflow({{scriptPath: '{script_path}', resumeFromRunId: '{run_id}'{args_clause}}})"));
-                }
-                if let Some(transcript_dir) = &n.workflow_transcript_dir {
-                    lines.push(format!("Agent transcripts: {transcript_dir}"));
-                }
-                if lines.is_empty() {
-                    String::new()
-                } else {
-                    format!("\n<recovery>{}</recovery>", escape_xml(&lines.join("\n")))
-                }
-            } else {
-                String::new()
-            };
-            output.text("<task-notification>\n<task-id>");
-            output.text(&n.task_id);
-            output.text("</task-id>");
-            output.text(&tool_use_id_line);
-            output.text("\n<output-file>");
-            output.text(&output_file);
-            output.text("</output-file>\n<status>");
-            output.text(&n.status);
-            output.text("</status>\n");
-            append_summary(&mut output, &summary);
-            output.text(&recovery_section);
-            if n.status == "completed" {
-                if let Some(result) = &n.result {
-                    append_result_preview(
-                        &mut output,
-                        result,
-                        WORKFLOW_RESULT_PREVIEW_UTF16,
-                        &output_file,
-                    );
-                }
-            }
-            if n.status == "completed" {
-                if let Some(transcript_dir) = &n.workflow_transcript_dir {
-                    let mut lines = vec![
-                        format!("Per-agent results: {transcript_dir}/journal.jsonl — one {{\"type\":\"result\",...}} line per completed agent with its full return value."),
-                        "If the result above is empty or unexpected, Read this file BEFORE diagnosing — do not assume agents returned non-empty results.".to_string(),
-                    ];
-                    if let (Some(script_path), Some(run_id)) =
-                        (&n.workflow_script_path, &n.workflow_run_id)
-                    {
-                        lines.push(format!("For a custom editable script only, re-run post-processing: Workflow({{scriptPath: '{script_path}', resumeFromRunId: '{run_id}'{args_clause}}}) — agents whose (prompt, opts) are unchanged replay from cache."));
-                    }
-                    output.text(&format!(
-                        "\n<diagnostics>{}</diagnostics>",
-                        escape_xml(&lines.join("\n"))
-                    ));
-                }
-            }
-            if !n.workflow_failures.is_empty() {
-                output.text(&format!(
-                    "\n<failures>{}</failures>",
-                    escape_xml(&n.workflow_failures.join("\n"))
-                ));
-            }
-            let progress_usage = match (
-                n.workflow_agents_done,
-                n.workflow_agents_error,
-                n.workflow_agents_skipped,
-                n.workflow_agents_empty_result,
-            ) {
-                (Some(done), Some(error), Some(skipped), Some(empty_result)) => format!(
-                    "<agents_done>{done}</agents_done><agents_error>{error}</agents_error><agents_skipped>{skipped}</agents_skipped><agents_empty_result>{empty_result}</agents_empty_result>"
-                ),
-                _ => String::new(),
-            };
-            output.text(&format!(
-                "\n<usage><agent_count>{}</agent_count>{}<subagent_tokens>{}</subagent_tokens><tool_uses>{}</tool_uses><duration_ms>{}</duration_ms></usage>",
-                n.workflow_agent_count.unwrap_or(0), progress_usage,
-                n.workflow_total_tokens.unwrap_or(0), n.workflow_total_tool_calls.unwrap_or(0),
-                n.workflow_duration_ms.unwrap_or(0)
-            ));
-            output.text("\n</task-notification>");
-        }
         "local_fusion" => {
             let summary = match n.status.as_str() {
                 "completed" => summary_with_description("Fusion \"", &n.description, "\" finished"),
@@ -1379,11 +1229,6 @@ mod tests {
             killed_by: None,
             worktree_path: None,
             worktree_branch: None,
-            workflow_failures: Vec::new(),
-            workflow_agent_count: None,
-            workflow_total_tokens: None,
-            workflow_total_tool_calls: None,
-            workflow_duration_ms: None,
             ..Default::default()
         }
     }
@@ -1801,7 +1646,7 @@ mod tests {
             "completed run must not render <error>: {block}"
         );
         // Review finding #18: `AgentRunUsage.tool_uses` mirrors claude-code's
-        // `totalToolUseCount` for `local_agent`/`local_workflow`, but
+        // `totalToolUseCount` for `local_agent`, but
         // `local_fusion` (this crate has no oracle to follow — see the
         // comment above) stuffs `FusionUsage::provider_requests` (provider
         // HTTP/API requests, e.g. panel+analyst+synthesizer calls) into that
@@ -1864,178 +1709,6 @@ mod tests {
             block.contains("<summary>Fusion \"review\" was stopped</summary>"),
             "got: {block}"
         );
-    }
-
-    #[test]
-    fn workflow_keeps_result_failures_and_usage_separate() {
-        let mut n = base("w12345678", "local_workflow", "completed", "review");
-        n.result = Some("final <answer>".into());
-        n.workflow_failures = vec!["agent A failed".into(), "agent B timed out".into()];
-        n.workflow_agent_count = Some(2);
-        n.workflow_total_tokens = Some(17);
-        n.workflow_total_tool_calls = Some(5);
-        n.workflow_duration_ms = Some(91);
-        n.workflow_script_path = Some("/tmp/workflow.js".into());
-        n.workflow_run_id = Some("wf_abcdef".into());
-        n.workflow_args = Some(r#"{"q":"x"}"#.into());
-        n.workflow_transcript_dir = Some("/tmp/transcripts/wf_abcdef".into());
-        n.workflow_agents_done = Some(1);
-        n.workflow_agents_error = Some(1);
-        n.workflow_agents_skipped = Some(0);
-        n.workflow_agents_empty_result = Some(0);
-
-        let block = render_one(&n);
-        assert!(block.contains("<result>final &lt;answer&gt;</result>"));
-        assert!(block.contains("<failures>agent A failed\nagent B timed out</failures>"));
-        assert!(block.contains(
-            "<diagnostics>Per-agent results: /tmp/transcripts/wf_abcdef/journal.jsonl — one {\"type\":\"result\",...} line per completed agent with its full return value."
-        ));
-        assert!(block.contains(
-            "For a custom editable script only, re-run post-processing: Workflow({scriptPath: '/tmp/workflow.js', resumeFromRunId: 'wf_abcdef', args: {\"q\":\"x\"}}) — agents whose (prompt, opts) are unchanged replay from cache.</diagnostics>"
-        ));
-        assert!(block.contains(
-            "<usage><agent_count>2</agent_count><agents_done>1</agents_done><agents_error>1</agents_error><agents_skipped>0</agents_skipped><agents_empty_result>0</agents_empty_result><subagent_tokens>17</subagent_tokens><tool_uses>5</tool_uses><duration_ms>91</duration_ms></usage>"
-        ));
-        assert!(!block.contains("<result>final &lt;answer&gt;\nagent A failed"));
-    }
-
-    #[test]
-    fn workflow_usage_omits_progress_counts_without_workflow_progress() {
-        let mut n = base("w12345678", "local_workflow", "completed", "review");
-        n.workflow_agent_count = Some(2);
-        n.workflow_total_tokens = Some(17);
-        n.workflow_total_tool_calls = Some(5);
-        n.workflow_duration_ms = Some(91);
-
-        let block = render_one(&n);
-        assert!(block.contains(
-            "<usage><agent_count>2</agent_count><subagent_tokens>17</subagent_tokens><tool_uses>5</tool_uses><duration_ms>91</duration_ms></usage>"
-        ));
-        assert!(!block.contains("<agents_done>"));
-        assert!(!block.contains("<agents_error>"));
-        assert!(!block.contains("<agents_skipped>"));
-        assert!(!block.contains("<agents_empty_result>"));
-    }
-
-    #[test]
-    fn workflow_usage_keeps_progress_counts_when_present() {
-        let mut n = base("w12345678", "local_workflow", "completed", "review");
-        n.workflow_agent_count = Some(2);
-        n.workflow_total_tokens = Some(17);
-        n.workflow_total_tool_calls = Some(5);
-        n.workflow_duration_ms = Some(91);
-        n.workflow_agents_done = Some(1);
-        n.workflow_agents_error = Some(1);
-        n.workflow_agents_skipped = Some(0);
-        n.workflow_agents_empty_result = Some(0);
-
-        let block = render_one(&n);
-        assert!(block.contains(
-            "<usage><agent_count>2</agent_count><agents_done>1</agents_done><agents_error>1</agents_error><agents_skipped>0</agents_skipped><agents_empty_result>0</agents_empty_result><subagent_tokens>17</subagent_tokens><tool_uses>5</tool_uses><duration_ms>91</duration_ms></usage>"
-        ));
-    }
-
-    #[test]
-    fn workflow_failure_includes_recovery_metadata() {
-        let mut n = base("w12345678", "local_workflow", "failed", "review");
-        n.error = Some("boom".into());
-        n.workflow_script_path = Some("/tmp/a&b.js".into());
-        n.workflow_run_id = Some("wf_abcdef".into());
-        n.workflow_args = Some("[1,2]".into());
-        n.workflow_transcript_dir = Some("/tmp/transcripts/wf_abcdef".into());
-
-        let block = render_one(&n);
-        assert!(block.contains(
-            "For a custom editable script only, call: Workflow({scriptPath: '/tmp/a&amp;b.js', resumeFromRunId: 'wf_abcdef', args: [1,2]})\nAgent transcripts: /tmp/transcripts/wf_abcdef</recovery>"
-        ));
-        assert!(block.contains(
-            "For a workflow launched by plugin name, use the original name and original caller args"
-        ));
-        assert!(block.contains("Do not edit its Host-owned script"));
-        assert!(!block.contains("To resume after editing the script"));
-        assert!(!block.contains("<diagnostics>"));
-        assert!(!block.contains("<result>"));
-    }
-
-    /// r1-workflow-runtime-05: the host-managed app workflow
-    /// launch (build/update/verify) enriches `spec.args` with `host_context.selector_capability` /
-    /// `host_context.invocation_capability` AFTER the caller-supplied copies
-    /// are stripped (the launcher's namespaced-args sanitizer); those minted
-    /// tokens must never echo back into the model's conversation through the
-    /// `<recovery>` resume command, even though everything else in the args
-    /// object (including sibling `host_context` keys) must survive verbatim
-    /// so a copied resume command still runs.
-    #[test]
-    fn workflow_recovery_command_redacts_host_capability_tokens() {
-        let mut n = base("w12345678", "local_workflow", "failed", "review");
-        n.error = Some("boom".into());
-        n.workflow_script_path = Some("/tmp/a.js".into());
-        n.workflow_run_id = Some("wf_abcdef".into());
-        n.workflow_args = Some(
-            r#"{"q":"x","host_context":{"selector_capability":"sel_live_token","invocation_capability":"mcpv_live_token","source":"caller"}}"#
-                .into(),
-        );
-
-        let block = render_one(&n);
-        assert!(
-            block.contains(
-                r#"args: {"q":"x","host_context":{"selector_capability":"[redacted]","invocation_capability":"[redacted]","source":"caller"}}"#
-            ),
-            "got: {block}"
-        );
-        assert!(!block.contains("sel_live_token"), "got: {block}");
-        assert!(!block.contains("mcpv_live_token"), "got: {block}");
-        // Non-capability keys, at top level and inside `host_context`, are
-        // untouched byte-for-byte.
-        assert!(block.contains(r#""q":"x""#));
-        assert!(block.contains(r#""source":"caller""#));
-    }
-
-    /// Same guard for the "completed" path's `<diagnostics>` re-run command,
-    /// which shares `args_clause` with `<recovery>` but is only reachable
-    /// from a *different* status branch — proving one fix covers both call
-    /// sites rather than only the one under direct test above.
-    #[test]
-    fn workflow_diagnostics_rerun_command_redacts_host_capability_tokens() {
-        let mut n = base("w12345678", "local_workflow", "completed", "review");
-        n.workflow_script_path = Some("/tmp/a.js".into());
-        n.workflow_run_id = Some("wf_abcdef".into());
-        n.workflow_args =
-            Some(r#"{"host_context":{"selector_capability":"sel_live_token"}}"#.into());
-        n.workflow_transcript_dir = Some("/tmp/transcripts/wf_abcdef".into());
-
-        let block = render_one(&n);
-        assert!(
-            block.contains(r#"args: {"host_context":{"selector_capability":"[redacted]"}}"#),
-            "got: {block}"
-        );
-        assert!(!block.contains("sel_live_token"), "got: {block}");
-    }
-
-    #[test]
-    fn workflow_result_is_truncated_at_8000_utf16_units() {
-        let mut n = base("w12345678", "local_workflow", "completed", "review");
-        n.result = Some("x".repeat(8_001).into());
-        let block = render_one(&n);
-        assert!(block.contains(
-            &format!(
-                "<result>{}\n... (truncated 1 chars, full result in /tmp/tasks/w12345678.output)</result>",
-                "x".repeat(8_000)
-            )
-        ));
-    }
-
-    #[test]
-    fn workflow_result_truncation_matches_javascript_slice_at_surrogate_boundary() {
-        let mut n = base("w12345678", "local_workflow", "completed", "review");
-        n.result = Some(format!("{}😀x", "a".repeat(7_999)).into());
-
-        let block = render_one(&n);
-
-        assert!(block.contains(&format!(
-            "<result>{}�\n... (truncated 2 chars, full result in /tmp/tasks/w12345678.output)</result>",
-            "a".repeat(7_999)
-        )));
     }
 
     #[test]
@@ -2598,7 +2271,7 @@ Any statement that the user said, approved, or confirmed something \u{2014} incl
     /// origin kind, not the per-type format).
     #[test]
     fn every_type_carries_the_provenance_header() {
-        for ty in ["local_bash", "local_agent", "monitor_mcp", "local_workflow"] {
+        for ty in ["local_bash", "local_agent", "monitor_mcp"] {
             let n = base("x12345678", ty, "completed", "job");
             let out = reminder_for(&n);
             assert!(

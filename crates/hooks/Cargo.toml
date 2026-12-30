@@ -46,7 +46,6 @@ tempfile = "3"
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.27", default-features = false, features = ["signal", "process"] }
 
-# rquickjs-sys 0.6 ships no pregenerated bindings for iOS/Android; mirror the
-# `workflow` crate's target-gated bindgen so mobile builds resolve identically.
+# Mobile targets require generated QuickJS bindings.
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 rquickjs = { package = "rquickjs-core", version = "=0.15.0", features = ["bindgen"] }

@@ -3465,70 +3465,6 @@ impl OrchestratorHandle for ConversationOrchestrator {
         Ok(snapshot)
     }
 
-    async fn ultracode_enabled(&self) -> bool {
-        self.model_runtime
-            .ultracode_enabled
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-    async fn set_ultracode_enabled(&self, enabled: bool) -> Result<(), HandleError> {
-        self.model_runtime
-            .ultracode_enabled
-            .store(enabled, std::sync::atomic::Ordering::Release);
-        Ok(())
-    }
-
-    async fn dynamic_workflows_enabled(&self) -> bool {
-        self.dynamic_workflows_gate.enabled()
-    }
-
-    async fn dynamic_workflows_managed(&self) -> bool {
-        self.dynamic_workflows_gate.managed()
-    }
-
-    async fn workflow_size_guideline(&self) -> String {
-        self.workflow_size_guideline.value().to_string()
-    }
-
-    async fn workflow_size_guideline_managed(&self) -> bool {
-        self.workflow_size_guideline.managed()
-    }
-
-    async fn workflow_size_guideline_state(
-        &self,
-    ) -> lingxi_core::host::session_flags::WorkflowSizeGuidelineSnapshot {
-        self.workflow_size_guideline.snapshot()
-    }
-
-    async fn workflow_size_guideline_is_default(&self) -> bool {
-        self.workflow_size_guideline.is_default()
-    }
-
-    async fn set_dynamic_workflows_enabled(
-        &self,
-        enabled: bool,
-        managed: bool,
-    ) -> Result<(), HandleError> {
-        self.dynamic_workflows_gate.set(enabled, managed);
-        Ok(())
-    }
-
-    async fn set_workflow_size_guideline(
-        &self,
-        value: String,
-        managed: bool,
-        is_default: bool,
-    ) -> Result<(), HandleError> {
-        if !self
-            .workflow_size_guideline
-            .set_with_source(&value, managed, is_default)
-        {
-            return Err(HandleError::ActionFailed(format!(
-                "invalid workflowSizeGuideline: {value}"
-            )));
-        }
-        Ok(())
-    }
-
     async fn set_session_effort(
         &self,
         effort: lingxi_core::host::effort_table::SessionEffort,
@@ -4947,8 +4883,7 @@ fn agent_inventory(catalog: &[agent::AgentDefinition], headless: bool) -> Vec<Ag
         // An unavailable custom definition still shadows a same-named built-in.
         // Advertising the built-in would offer a role that dispatch rejects.
         for builtin in agent::builtin_agent_definitions() {
-            if builtin.agent_type != agent::builtins::WORKFLOW_SUBAGENT_TYPE
-                && available(&builtin)
+            if available(&builtin)
                 && !catalog
                     .iter()
                     .any(|entry| entry.agent_type == builtin.agent_type)
@@ -7797,7 +7732,7 @@ mod tests {
             session: lingxi_core::types::SessionId,
             generation: lingxi_core::types::MessageId,
         }
-        impl lingxi_core::host::WorkflowOutputAccount for OutputAccount {
+        impl lingxi_core::host::TurnOutputAccount for OutputAccount {
             fn session_id(&self) -> lingxi_core::types::SessionId {
                 self.session
             }
@@ -7809,24 +7744,24 @@ mod tests {
             }
             fn record_legacy(
                 &self,
-                _: lingxi_core::host::WorkflowOutputEventId,
+                _: lingxi_core::host::TurnOutputEventId,
                 _: u64,
             ) -> Result<(), lingxi_core::host::BudgetError> {
                 Ok(())
             }
         }
         struct OutputScopes {
-            old: lingxi_core::host::WorkflowOutputScope,
+            old: lingxi_core::host::TurnOutputScope,
             prepared: std::sync::Mutex<Vec<lingxi_core::types::SessionId>>,
         }
         #[async_trait::async_trait]
-        impl lingxi_core::host::WorkflowOutputScopes for OutputScopes {
+        impl lingxi_core::host::TurnOutputScopes for OutputScopes {
             async fn ensure_current(
                 &self,
                 session: lingxi_core::types::SessionId,
                 _: lingxi_core::types::MessageId,
                 _: Option<u64>,
-            ) -> Result<lingxi_core::host::WorkflowOutputScope, lingxi_core::host::BudgetError>
+            ) -> Result<lingxi_core::host::TurnOutputScope, lingxi_core::host::BudgetError>
             {
                 self.prepared.lock().unwrap().push(session);
                 self.capture(session)
@@ -7836,14 +7771,14 @@ mod tests {
                 session: lingxi_core::types::SessionId,
                 _: lingxi_core::types::MessageId,
                 _: Option<u64>,
-            ) -> Result<lingxi_core::host::WorkflowOutputScope, lingxi_core::host::BudgetError>
+            ) -> Result<lingxi_core::host::TurnOutputScope, lingxi_core::host::BudgetError>
             {
                 self.capture(session)
             }
             fn capture(
                 &self,
                 session: lingxi_core::types::SessionId,
-            ) -> Result<lingxi_core::host::WorkflowOutputScope, lingxi_core::host::BudgetError>
+            ) -> Result<lingxi_core::host::TurnOutputScope, lingxi_core::host::BudgetError>
             {
                 if session == self.old.session_id() {
                     Ok(self.old.clone())
@@ -7883,7 +7818,7 @@ mod tests {
             .activate_session_target(session_a, path_a.clone(), cwd.clone())
             .unwrap();
         let output_scopes = Arc::new(OutputScopes {
-            old: lingxi_core::host::WorkflowOutputScope::new(Arc::new(OutputAccount {
+            old: lingxi_core::host::TurnOutputScope::new(Arc::new(OutputAccount {
                 session: session_a,
                 generation: lingxi_core::types::MessageId::new(),
             })),
@@ -7909,7 +7844,7 @@ mod tests {
         .with_jsonl_writer(writer.clone())
         .with_config_home(temp.path().to_path_buf())
         .with_cost_tracker(tracker.clone())
-        .with_workflow_output_scopes(output_scopes.clone())
+        .with_turn_output_scopes(output_scopes.clone())
         .with_session_activation_observer(observer.clone())
         .with_model_resolution_context_provider(Arc::new(
             |model: &str, profile: Option<&str>| {
@@ -8283,7 +8218,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ultracode_control_and_effort_selection_remain_independent() {
+    async fn session_effort_can_be_changed_and_reset() {
         use crate::test_support::{
             noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate,
             StaticMemoryProvider,
@@ -8293,7 +8228,6 @@ mod tests {
         let orch = crate::ConversationOrchestrator::new(
             crate::OrchestratorConfig {
                 effort: Some("low".into()),
-                ultracode: true,
                 ..Default::default()
             },
             std::sync::Arc::new(MockApiClient::new(Vec::new())),
@@ -8304,18 +8238,14 @@ mod tests {
             std::sync::Arc::new(StaticMemoryProvider::empty()),
             std::env::temp_dir(),
         );
-        assert!(orch.ultracode_enabled().await);
         assert_eq!(orch.current_effort().await.as_deref(), Some("low"));
         orch.set_session_effort(SessionEffort::Level(serde_json::json!("high")))
             .await
             .unwrap();
-        assert!(orch.ultracode_enabled().await);
-        orch.set_ultracode_enabled(false).await.unwrap();
         assert_eq!(orch.current_effort().await.as_deref(), Some("high"));
         orch.set_session_effort(SessionEffort::Default)
             .await
             .unwrap();
-        assert!(!orch.ultracode_enabled().await);
         assert_eq!(orch.current_effort().await, None);
     }
 

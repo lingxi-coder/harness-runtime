@@ -274,20 +274,18 @@ impl SubagentSpawner for AdmissionProbe {
             Ok(lease)
         }
     }
-    async fn spawn_workflow_with_observer_admitted(
+    async fn spawn_with_watchdog_admitted(
         &self,
         request: SubagentSpawnRequest,
         inherit: SubagentInheritance,
         progress: Option<tokio::sync::mpsc::Sender<String>>,
         observer: Option<Arc<dyn lingxi_core::host::subagent_spawn::SubagentSpawnObserver>>,
-        watchdog: WorkflowQueryWatchdog,
+        watchdog: SubagentQueryWatchdog,
         permit: PanelPoolPermit,
     ) -> Result<SubagentResult, SubagentSpawnError> {
         let result = self
             .inner
-            .spawn_workflow_with_observer_admitted(
-                request, inherit, progress, observer, watchdog, permit,
-            )
+            .spawn_with_watchdog_admitted(request, inherit, progress, observer, watchdog, permit)
             .await;
         let failure = match &result {
             Err(error) => Some(format!("admitted panel spawn rejected: {error}")),

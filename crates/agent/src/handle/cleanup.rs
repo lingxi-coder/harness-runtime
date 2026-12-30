@@ -77,7 +77,7 @@ impl Drop for McpCleanupGuard {
 /// transcript write and return on its own — before the hard `abort()`
 /// fallback. Kept short: this directly extends how long a caller that dropped
 /// the spawn future (Fusion panel timeout/cancel racing
-/// `spawn_workflow_with_observer`, or any other future combinator race) waits
+/// `spawn_with_watchdog`, or any other future combinator race) waits
 /// for cleanup. A named constant rather than a magic literal so the ceiling is
 /// easy to find and retune (G007 / F012).
 pub(super) const SPAWN_CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);

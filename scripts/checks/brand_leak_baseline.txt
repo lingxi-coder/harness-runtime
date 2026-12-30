@@ -527,7 +527,6 @@ G1	crates/runtime/src/mobile/unified_local_apps/tests.rs	LINGXI
 G1	crates/runtime/src/mobile/unified_local_apps/tests.rs	LingXi
 G1	crates/runtime/src/mobile/unified_local_apps/tests.rs	Lingxi
 G1	crates/runtime/src/mobile/unified_local_apps/tests.rs	\.lingxi
-G1	crates/runtime/src/mobile/workflow_support.rs	\.claude(?![A-Za-z0-9_.\-])
 G1	crates/runtime/tests/desktop/audio_injection.rs	\.lingxi
 G1	crates/runtime/tests/desktop/background_output_writer.rs	LINGXI
 G1	crates/runtime/tests/desktop/coordinator_activation.rs	LINGXI
@@ -713,10 +712,6 @@ G1	crates/tools/web/src/web_fetch_test.rs	LINGXI
 G1	crates/tools/web/src/web_fetch_test.rs	LingXi
 G1	crates/tools/web/src/web_fetch_test.rs	\.lingxi
 G1	crates/tools/web/src/web_search.rs	LINGXI
-G1	crates/tools/workflow/src/lib.rs	LINGXI
-G1	crates/tools/workflow/src/lib.rs	\.lingxi
-G1	crates/tools/workflow/src/ultracode.rs	LINGXI
-G1	crates/tools/workflow/src/workflow_input_schema.json	\.lingxi
 G1	crates/tools/worktree/src/worktree.rs	CLAUDE\.md
 G1	crates/tools/worktree/src/worktree.rs	LINGXI
 G1	crates/tools/worktree/src/worktree.rs	LingXi
@@ -1290,8 +1285,6 @@ G3	crates/tools/file/src/read.rs	LINGXI.md
 G3	crates/tools/meta/src/config.rs	.lingxi
 G3	crates/tools/task/src/task_test.rs	LINGXI_CONFIG_DIR
 G3	crates/tools/web/src/web_fetch_test.rs	.lingxi
-G3	crates/tools/workflow/src/lib.rs	.lingxi
-G3	crates/tools/workflow/src/workflow_input_schema.json	.lingxi
 G3	crates/tools/worktree/src/worktree.rs	.lingxi
 G3	crates/tools/worktree/src/worktree.rs	LINGXI.md
 G3	crates/visualization/tests/content-runtime.test.mjs	.lingxi
@@ -1359,7 +1352,6 @@ G4	crates/tools/task/src/reminder.rs	LINGXI_ENABLE_TASKS
 G4	crates/tools/task/src/reminder.rs	LINGXI_TODO_REMINDER_MODE
 G4	crates/tools/task/src/task.rs	LINGXI_ENABLE_TASKS
 G4	crates/tools/ui/src/push_notification.rs	LINGXI_REMOTE
-G4	crates/tools/workflow/src/lib.rs	LINGXI_DISABLE_WORKFLOWS
 G7	crates/configuration-admin/src/plugin_marketplace.rs	\.claude-plugin
 G7	crates/plugin/src/manager.rs	CLAUDE_PLUGIN_
 G7	crates/plugin/src/manager.rs	CLAUDE_PROJECT_DIR

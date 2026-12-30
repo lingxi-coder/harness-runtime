@@ -531,7 +531,7 @@ use lingxi_core::host::{
     FusionError, FusionExecutor, FusionInheritance, FusionModelHints, FusionModelRef, FusionOrigin,
     FusionPreset, FusionRequest, FusionRunId, FusionRunIdentity, FusionStatus, FusionSubmission,
     PanelClaim, PanelEvidence, PanelPosition, PanelReport, PanelRunStatus, RiskSeverity,
-    WorkflowQueryWatchdog, DEFAULT_FUSION_DIMENSIONS,
+    SubagentQueryWatchdog, DEFAULT_FUSION_DIMENSIONS,
 };
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use lingxi_core::types::AgentId;
@@ -684,16 +684,16 @@ impl SubagentSpawner for SyncBlockingAllocationSpawner {
         _request: SubagentSpawnRequest,
         _inherit: SubagentInheritance,
     ) -> Result<SubagentResult, SubagentSpawnError> {
-        unreachable!("Fusion panels use the observer-aware workflow spawn path")
+        unreachable!("Fusion panels use the observer-aware spawn path")
     }
 
-    async fn spawn_workflow_with_observer(
+    async fn spawn_with_watchdog(
         &self,
         request: SubagentSpawnRequest,
         _inherit: SubagentInheritance,
         _progress: Option<tokio::sync::mpsc::Sender<String>>,
         observer: Option<Arc<dyn lingxi_core::host::subagent_spawn::SubagentSpawnObserver>>,
-        _watchdog: WorkflowQueryWatchdog,
+        _watchdog: SubagentQueryWatchdog,
     ) -> Result<SubagentResult, SubagentSpawnError> {
         if !self.first.swap(true, Ordering::SeqCst) {
             self.entered.notify_one();
@@ -1131,16 +1131,16 @@ impl SubagentSpawner for CancelOnFirstAllocationSpawner {
         _request: SubagentSpawnRequest,
         _inherit: SubagentInheritance,
     ) -> Result<SubagentResult, SubagentSpawnError> {
-        unreachable!("Fusion panels use the observer-aware workflow spawn path")
+        unreachable!("Fusion panels use the observer-aware spawn path")
     }
 
-    async fn spawn_workflow_with_observer(
+    async fn spawn_with_watchdog(
         &self,
         request: SubagentSpawnRequest,
         _inherit: SubagentInheritance,
         _progress: Option<tokio::sync::mpsc::Sender<String>>,
         observer: Option<Arc<dyn lingxi_core::host::subagent_spawn::SubagentSpawnObserver>>,
-        _watchdog: WorkflowQueryWatchdog,
+        _watchdog: SubagentQueryWatchdog,
     ) -> Result<SubagentResult, SubagentSpawnError> {
         self.allocation_gate.cancelled().await;
         if !self.allocated.swap(true, Ordering::SeqCst) {
@@ -1208,7 +1208,7 @@ enum FakePanel {
     /// (short) usage figure, but the run must be marked `estimated`.
     SalvagedIncomplete(PanelReport),
     /// [Round-6 blocking B1] A spawner rejection that is SLOW: the panel task
-    /// is parked inside `spawn_workflow_with_observer` (in production:
+    /// is parked inside `spawn_with_watchdog` (in production:
     /// `build_subagent_context` connecting the panel's inline MCP servers)
     /// and has therefore run `PanelDispatch::mark`, but the pool has NOT
     /// allocated a child and never will — so no `Allocated` observation is
@@ -1544,13 +1544,13 @@ impl SubagentSpawner for FakeSpawner {
     /// than letting the trait default chain fall through to `spawn`) is what
     /// lets the fixture deliver the `Allocated` observation the production
     /// pool spawner delivers — see [`FakeSpawner::emit_allocated`].
-    async fn spawn_workflow_with_observer(
+    async fn spawn_with_watchdog(
         &self,
         request: SubagentSpawnRequest,
         _inherit: SubagentInheritance,
         _progress: Option<tokio::sync::mpsc::Sender<String>>,
         observer: Option<Arc<dyn lingxi_core::host::subagent_spawn::SubagentSpawnObserver>>,
-        _watchdog: WorkflowQueryWatchdog,
+        _watchdog: SubagentQueryWatchdog,
     ) -> Result<SubagentResult, SubagentSpawnError> {
         self.run_script(request, observer).await
     }
@@ -2546,7 +2546,7 @@ async fn cancel_joins_all_panel_tasks() {
 
 struct WatchdogSpawner {
     timeout: bool,
-    seen: Mutex<Vec<WorkflowQueryWatchdog>>,
+    seen: Mutex<Vec<SubagentQueryWatchdog>>,
 }
 
 impl WatchdogSpawner {
@@ -2568,20 +2568,20 @@ impl SubagentSpawner for WatchdogSpawner {
         unreachable!("run_panels must use the provider-stream watchdog path")
     }
 
-    async fn spawn_workflow_with_observer(
+    async fn spawn_with_watchdog(
         &self,
         _request: SubagentSpawnRequest,
         _inherit: SubagentInheritance,
         _progress: Option<tokio::sync::mpsc::Sender<String>>,
         _observer: Option<Arc<dyn lingxi_core::host::subagent_spawn::SubagentSpawnObserver>>,
-        watchdog: WorkflowQueryWatchdog,
+        watchdog: SubagentQueryWatchdog,
     ) -> Result<SubagentResult, SubagentSpawnError> {
         self.seen.lock().unwrap().push(watchdog);
         if self.timeout {
             return Ok(SubagentResult::Failed {
                 agent_id: AgentId::new(),
                 reason: format!(
-                    "{} workflow model query stalled while waiting for the next response event for {}ms",
+                    "{} subagent model query stalled while waiting for the next response event for {}ms",
                     lingxi_core::host::subagent_spawn::SUBAGENT_QUERY_TIMEOUT_REASON_PREFIX,
                     watchdog.stall_timeout_ms
                 ),
@@ -4065,16 +4065,16 @@ async fn outer_cancel_after_allocation_corrects_an_initial_zero_progress_snapsho
             _request: SubagentSpawnRequest,
             _inherit: SubagentInheritance,
         ) -> Result<SubagentResult, SubagentSpawnError> {
-            unreachable!("Fusion panels use the observer-aware workflow spawn path")
+            unreachable!("Fusion panels use the observer-aware spawn path")
         }
 
-        async fn spawn_workflow_with_observer(
+        async fn spawn_with_watchdog(
             &self,
             request: SubagentSpawnRequest,
             _inherit: SubagentInheritance,
             _progress: Option<tokio::sync::mpsc::Sender<String>>,
             observer: Option<Arc<dyn lingxi_core::host::subagent_spawn::SubagentSpawnObserver>>,
-            _watchdog: WorkflowQueryWatchdog,
+            _watchdog: SubagentQueryWatchdog,
         ) -> Result<SubagentResult, SubagentSpawnError> {
             self.allocation_gate.cancelled().await;
             if !self.allocated.swap(true, Ordering::SeqCst) {
@@ -4517,7 +4517,7 @@ async fn analyst_input_and_parent_material_never_contain_panel_profile_or_model_
 /// than serving one frozen at construction — a settings-file edit or the
 /// design's §11 kill switch (`fusion.enabled=false`) takes effect on the
 /// NEXT run, not the next process restart. `agent_surface()` (the surface
-/// the Agent tool and workflow bridge read `enabled`/`default_preset` from)
+/// the Agent tool reads `enabled`/`default_preset` from)
 /// must reflect a config-source mutation with no orchestrator rebuild.
 #[test]
 fn agent_surface_reloads_the_config_source_on_every_call() {
@@ -6613,7 +6613,7 @@ fn released_spawn_slots(err: &FusionError, reserved: u64) -> u64 {
 /// is at capacity, so the spawner rejects ALL THREE panels — but P3's
 /// rejection is slow (in production `build_subagent_context` connects the
 /// panel's inline MCP servers before the pool can refuse), so P3 is still
-/// parked inside `spawn_workflow_with_observer` when the bar seals the run
+/// parked inside `spawn_with_watchdog` when the bar seals the run
 /// and `abort_all()` kills it.
 ///
 /// ZERO subagents exist in this run, so all three reserved spawn slots must

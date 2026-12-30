@@ -58,24 +58,8 @@ use std::sync::Arc;
 use telemetry::tengu::plugin as plugin_telemetry;
 use telemetry::{AnalyticsBus, AnalyticsValue, LogEventMetadata, PiiTagged, Verified};
 use thiserror::Error;
-use tokio::io::AsyncReadExt;
 use tokio::sync::{Mutex, RwLock};
 use tool_api::ToolRegistry;
-
-fn same_workflow_file_identity(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
-    if !before.is_file() || !after.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        before.dev() == after.dev() && before.ino() == after.ino()
-    }
-    #[cfg(not(unix))]
-    {
-        before.len() == after.len() && before.modified().ok() == after.modified().ok()
-    }
-}
 
 #[cfg(test)]
 #[derive(Default)]
@@ -363,18 +347,8 @@ pub struct PluginManager {
     /// `expected_config.name` remains Native's public
     /// `plugin:{manifest.name}:{server}` namespace.
     plugin_mcp_owners: RwLock<HashMap<PluginId, Vec<PluginMcpServerOwner>>>,
-    /// Optional live plugin-workflow registry shared with `tool-workflow`'s
-    /// resolver and `tasks::handlers::local_workflow`'s nested `workflow()`
-    /// resolver (see [`workflow::PluginWorkflowRegistry`]). `None` until a
-    /// composition root wires one via [`Self::with_plugin_workflows`] — every
-    /// other component slot still materializes normally either way.
-    plugin_workflows: Option<Arc<workflow::PluginWorkflowRegistry>>,
     /// Live registry of plugin-declared custom themes (§14,
-    /// [`theme_registry::PluginThemeRegistry`]). Unlike `plugin_workflows`,
-    /// this port has no OTHER crate that needs to share the same `Arc` yet
-    /// (no TUI theme-selection surface exists to consume it — see the
-    /// module's deferral note), so `PluginManager` owns it directly rather
-    /// than taking it as an optional externally-constructed dependency.
+    /// [`theme_registry::PluginThemeRegistry`]).
     plugin_themes: Arc<PluginThemeRegistry>,
     /// Namespaced theme slugs (`{plugin}:{name}`) each plugin seeded into
     /// [`Self::plugin_themes`], so [`Self::unload_plugin`] can remove exactly
@@ -619,7 +593,6 @@ impl PluginManager {
             agent_catalog: None,
             plugin_agent_names: RwLock::new(HashMap::new()),
             plugin_mcp_owners: RwLock::new(HashMap::new()),
-            plugin_workflows: None,
             plugin_themes: Arc::new(PluginThemeRegistry::new()),
             plugin_theme_slugs: RwLock::new(HashMap::new()),
             task_registry: None,
@@ -654,49 +627,13 @@ impl PluginManager {
         self
     }
 
-    /// Share the host's live plugin-workflow registry with the plugin
-    /// lifecycle. The SAME `Arc` must also be handed to
-    /// `tool_workflow::WorkflowTool::with_plugin_workflows` and
-    /// `tasks::handlers::local_workflow::LocalWorkflowHandler::with_plugin_workflows`
-    /// so a plugin's saved workflow, once materialized here, is resolvable by
-    /// name through the SAME `Workflow` tool call and `workflow()` nested-call
-    /// path as a built-in/project/user workflow.
-    #[must_use]
-    pub fn with_plugin_workflows(
-        mut self,
-        registry: Arc<workflow::PluginWorkflowRegistry>,
-    ) -> Self {
-        self.plugin_workflows = Some(registry);
-        self
-    }
-
-    /// Composition-test seam for confirming consumers share one live workflow
-    /// registry allocation.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn shares_plugin_workflows(
-        &self,
-        registry: &Arc<workflow::PluginWorkflowRegistry>,
-    ) -> bool {
-        self.plugin_workflows
-            .as_ref()
-            .is_some_and(|wired| Arc::ptr_eq(wired, registry))
-    }
-
     /// The live plugin-theme registry (§14, [`theme_registry::PluginThemeRegistry`]).
-    /// `PluginManager` is the sole owner today (see the field doc), but hands
-    /// out the same `Arc` so a future TUI theme-selection surface can read
-    /// it without `PluginManager` growing an `Option`-wrapped setter the way
-    /// [`Self::with_plugin_workflows`] needed for a registry built OUTSIDE
-    /// this crate.
     ///
     /// ⚠️ **This registry has no production reader yet.** Nothing under
     /// `apps/`, `tui/`, `tui-core/`, or `traits/` calls this accessor or
     /// `theme_registry::resolve_theme`, and `tui_core::ThemeName::ALL` is a
     /// closed set of six palettes with no registry hook — so a plugin theme
-    /// is registered and then unreachable. Unlike the workflow registry
-    /// (which `engine-desktop::build` wires into four participants), the
-    /// theme half CANNOT be made reachable by wiring alone: it needs the
+    /// is registered and then unreachable. Displaying it needs the
     /// deferred TUI theme-selection feature (a `/theme` picker, a persisted
     /// choice, the oracle's `custom:` wire encoding `IW`/`Lb`, and a real
     /// user-theme store for `Aon`'s other half). Until then `load_plugin`'s
@@ -1825,31 +1762,6 @@ impl PluginManager {
             }
         }
 
-        // (d2) Workflows — read each declared/auto-scanned `.js` file
-        //      (`manifest.components.workflows`, §14), extract its own
-        //      `meta.name` and namespace `{plugin}:{name}` (oracle plugin-
-        //      workflow loader `v()` @169045500: `${pluginName}:${meta.name}`
-        //      — the SAME "parse the component's own declared name" rule (d)
-        //      applies to output styles, here reading the name from the
-        //      script's `export const meta = {…}` block instead of
-        //      frontmatter).
-        //
-        //      Native 2.1.295 `v()` applies the regular-file/524288-byte
-        //      bound, then calls `qS(..., { validateBody: false })`. Discovery
-        //      validates only the leading literal metadata and intentionally
-        //      keeps a valid `meta.name` even when the trailing body is invalid;
-        //      the catalog/launch boundary handles body syntax. There is no
-        //      filename fallback for a file without valid metadata.
-        //
-        //      Only collected when a registry is actually wired — the common
-        //      case (no composition root has called `with_plugin_workflows`
-        //      yet) does zero extra file I/O.
-        let workflow_entries = if self.plugin_workflows.is_some() {
-            validated_plugin_workflows(manifest, install_dir).await
-        } else {
-            Vec::new()
-        };
-
         // (d3) Themes — read each declared/auto-scanned `.json` file
         //      (`manifest.components.themes`, §14), validate it the way the
         //      oracle's `j(e,t,r)` does (256KB size cap checked BEFORE the
@@ -1858,7 +1770,7 @@ impl PluginManager {
         //      validation is thinner than the oracle's), and namespace
         //      `{plugin}:{basename}` (oracle `w0e`: `H=${P.name}:` + the
         //      file's basename minus `.json` — the SAME namespacing rule (c)
-        //      applies to skills/output-styles/workflows). A file that
+        //      applies to skills/output-styles). A file that
         //      cannot be stat'd/read is skipped without a warning (the
         //      common oracle case, a file discovery already verified exists
         //      going missing between discovery and enable); oversized or
@@ -2301,13 +2213,6 @@ impl PluginManager {
             .register_plugin_servers(manifest.id, configs)
             .await;
 
-        // 9. Replace this plugin owner's ordered workflow candidates. The
-        //    shared registry rebuilds its visible same-name snapshot and can
-        //    restore an earlier candidate when a later owner is unloaded.
-        if let Some(registry) = &self.plugin_workflows {
-            registry.register(manifest.id, workflow_entries);
-        }
-
         // 10. Themes — join the live plugin-theme registry (§14). Remember
         //     the namespaced slugs FIRST so `unload_plugin` can remove
         //     exactly these entries regardless of what else the registry
@@ -2506,11 +2411,6 @@ impl PluginManager {
             }
         }
         let _ = self.lsp_registry.unregister_plugin(id).await;
-        // Remove this owner and rebuild the snapshot from plugins that remain
-        // loaded; a previously shadowed valid workflow may become visible.
-        if let Some(registry) = &self.plugin_workflows {
-            registry.unregister(*id);
-        }
         // Theme cleanup: remove exactly the namespaced slugs this plugin
         // seeded into the plugin-theme registry.
         if let Some(slugs) = self.plugin_theme_slugs.write().await.remove(id) {
@@ -2552,146 +2452,6 @@ fn scope_plugin_skill_references(
     output
 }
 
-/// Shared by metadata-only discovery and live installation.
-pub async fn validated_plugin_workflows(
-    manifest: &PluginManifest,
-    install_dir: &Path,
-) -> Vec<workflow::PluginWorkflowEntry> {
-    let mut workflow_entries = Vec::new();
-    for wp in &manifest.components.workflows {
-        let abs = if wp.path.is_absolute() {
-            wp.path.clone()
-        } else {
-            install_dir.join(&wp.path)
-        };
-        // Native checks the discovered filename with `.endsWith(".js")`
-        // before following a symlink to its target (including `.js`).
-        if !abs
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .is_some_and(|name| name.ends_with(".js"))
-        {
-            continue;
-        }
-        // Discovery preserves a workflow's declared spelling so the
-        // `.js` suffix check above happens before following a file
-        // symlink. Re-resolve it here because the link may have
-        // changed since manifest discovery, and only accept a target
-        // still inside this plugin's canonical install root.
-        let Ok(root_metadata) = tokio::fs::symlink_metadata(install_dir).await else {
-            continue;
-        };
-        if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
-            continue;
-        }
-        let Ok(canonical_root) = tokio::fs::canonicalize(install_dir).await else {
-            continue;
-        };
-        let Ok(abs) = tokio::fs::canonicalize(&abs).await else {
-            continue;
-        };
-        if !abs.starts_with(&canonical_root) {
-            continue;
-        }
-        // Oracle `ZI(c,o,um)`: regular file (or a symlink resolving to
-        // one — `tokio::fs::metadata` follows links, matching `_()`'s
-        // `isFile()||isSymbolicLink()` readdir filter) AND at most
-        // `um` = 524288 bytes.
-        let Ok(metadata) = tokio::fs::metadata(&abs).await else {
-            continue;
-        };
-        if !metadata.is_file() || metadata.len() > workflow::MAX_WORKFLOW_SCRIPT_BYTES {
-            tracing::warn!(
-                path = %abs.display(),
-                "Plugin workflow {}: not a regular file or exceeds {} bytes — skipping",
-                abs.display(),
-                workflow::MAX_WORKFLOW_SCRIPT_BYTES
-            );
-            continue;
-        }
-        // Native decodes Buffer contents as UTF-8 with replacement.
-        // Bound the actual read too (the file can change after stat),
-        // then preserve that decoded string in the validated snapshot.
-        let Ok(file) = tokio::fs::File::open(&abs).await else {
-            continue;
-        };
-        let Ok(opened_metadata) = file.metadata().await else {
-            continue;
-        };
-        if !opened_metadata.is_file()
-            || opened_metadata.len() > workflow::MAX_WORKFLOW_SCRIPT_BYTES
-            || !same_workflow_file_identity(&metadata, &opened_metadata)
-        {
-            continue;
-        }
-        // The opened handle is fixed now. Recheck that the path used
-        // to reach it still resolves to the same contained target;
-        // this closes the discovery-to-open symlink-swap window
-        // without claiming protection against arbitrary filesystem
-        // mutation after this validation point.
-        let Ok(revalidated) = tokio::fs::canonicalize(&abs).await else {
-            continue;
-        };
-        if revalidated != abs || !revalidated.starts_with(&canonical_root) {
-            continue;
-        }
-        let Ok(current_metadata) = tokio::fs::metadata(&abs).await else {
-            continue;
-        };
-        if !same_workflow_file_identity(&opened_metadata, &current_metadata) {
-            continue;
-        }
-        let mut bytes = Vec::with_capacity(
-            usize::try_from(metadata.len().min(workflow::MAX_WORKFLOW_SCRIPT_BYTES)).unwrap_or(0),
-        );
-        let Ok(read) = file
-            .take(workflow::MAX_WORKFLOW_SCRIPT_BYTES.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .await
-        else {
-            continue;
-        };
-        if u64::try_from(read).unwrap_or(u64::MAX) > workflow::MAX_WORKFLOW_SCRIPT_BYTES {
-            tracing::warn!(
-                path = %abs.display(),
-                "Plugin workflow {}: not a regular file or exceeds {} bytes — skipping",
-                abs.display(),
-                workflow::MAX_WORKFLOW_SCRIPT_BYTES
-            );
-            continue;
-        }
-        let raw = String::from_utf8_lossy(&bytes).into_owned();
-        // Keep the JavaScript string's UTF-16 code units: meta.name
-        // may contain an unpaired surrogate that a Rust `String`
-        // cannot represent without changing its identity.
-        let Some(meta) = workflow::extract_workflow_meta(&raw) else {
-            continue;
-        };
-        let Some(name_units) = meta.name.string_units("") else {
-            continue;
-        };
-        if name_units.is_empty() {
-            continue;
-        }
-        let mut qualified_units = manifest.name.encode_utf16().collect::<Vec<_>>();
-        qualified_units.push(':' as u16);
-        qualified_units.extend(name_units);
-        let qualified_name = Utf16JsonProjection::root_string(
-            String::from_utf16_lossy(&qualified_units),
-            qualified_units,
-        )
-        .expect("validated workflow name is a root JSON string");
-        workflow_entries.push(workflow::PluginWorkflowEntry {
-            qualified_name,
-            script: raw,
-            script_path: abs,
-            plugin_name: manifest.name.clone(),
-        });
-    }
-
-    workflow_entries
-}
-
 #[cfg(test)]
 mod plugin_skill_reference_tests {
     use super::*;
@@ -2706,447 +2466,6 @@ mod plugin_skill_reference_tests {
             "Use $acme-plugin:frontend-design, $acme-plugin:device and \
              $ARGUMENTS. Keep $other and $plugin:device."
         );
-    }
-}
-
-#[cfg(test)]
-mod plugin_workflow_context_tests {
-    use super::*;
-    use command_api::CommandRegistry;
-    use hooks::HookRegistry;
-    use outputstyles::OutputStyleRegistry;
-    use platform_posix::{
-        PlainTextSecureStorage, PosixClock, PosixFileSystem, PosixHttp, PosixLspTransport,
-        PosixMcpTransport, PosixRuntime,
-    };
-    use skill::SkillRegistry;
-    use std::fs;
-    use tool_api::ToolRegistry;
-
-    async fn manager(
-        root: &Path,
-        workflows: Arc<workflow::PluginWorkflowRegistry>,
-    ) -> PluginManager {
-        let storage = PlainTextSecureStorage::new(root.join("secrets"))
-            .await
-            .unwrap();
-        let credentials = Arc::new(CredentialManager::new(
-            Arc::new(storage),
-            Arc::new(PosixClock::new()),
-            Arc::new(PosixHttp::new()),
-        ));
-        PluginManager::new(
-            Arc::new(PluginArchiveSession::new()),
-            root.to_path_buf(),
-            Arc::new(PosixFileSystem::new(root.to_path_buf())),
-            Arc::new(PosixHttp::new()),
-            Arc::new(PosixRuntime::new()),
-            credentials,
-            Arc::new(StrictPluginOnlyPolicy::empty()),
-            Arc::new(RwLock::new(CommandRegistry::new())),
-            Arc::new(RwLock::new(SkillRegistry::new())),
-            Arc::new(RwLock::new(HookRegistry::new())),
-            Arc::new(RwLock::new(OutputStyleRegistry::new())),
-            Arc::new(McpRegistry::new(Arc::new(PosixMcpTransport::new()))),
-            Arc::new(LspRegistry::new(Arc::new(PosixLspTransport::new()))),
-            Arc::new(RwLock::new(ToolRegistry::new())),
-        )
-        .with_plugin_workflows(workflows)
-    }
-
-    fn write_plugin(
-        root: &Path,
-        directory: &str,
-        manifest: serde_json::Value,
-        script: &str,
-    ) -> PathBuf {
-        write_plugin_file(root, directory, manifest, "workflow.js", script)
-    }
-
-    fn write_plugin_file(
-        root: &Path,
-        directory: &str,
-        manifest: serde_json::Value,
-        filename: &str,
-        script: &str,
-    ) -> PathBuf {
-        let plugin_dir = root.join(directory);
-        fs::create_dir_all(plugin_dir.join(".lingxi-plugin")).unwrap();
-        fs::create_dir_all(plugin_dir.join("scripts")).unwrap();
-        fs::write(
-            plugin_dir.join(".lingxi-plugin/plugin.json"),
-            serde_json::to_vec(&manifest).unwrap(),
-        )
-        .unwrap();
-        fs::write(plugin_dir.join("scripts").join(filename), script).unwrap();
-        plugin_dir
-    }
-
-    async fn enable_plugin(manager: &PluginManager, plugin_dir: &Path) {
-        let Some((id, manifest)) =
-            crate::discovery::load_plugin_from_path_with_mcp_gate(plugin_dir, false, None).await
-        else {
-            panic!("plugin fixture should load: {}", plugin_dir.display());
-        };
-        manager
-            .enable(&id, manifest, plugin_dir.to_path_buf())
-            .await
-            .expect("plugin enable should materialize its validated workflow");
-    }
-
-    async fn enable_plugin_with_source(
-        manager: &PluginManager,
-        plugin_dir: &Path,
-        install_source_id: &str,
-    ) {
-        let Some((id, manifest)) = crate::discovery::load_plugin_from_path_with_mcp_gate(
-            plugin_dir,
-            false,
-            Some(install_source_id),
-        )
-        .await
-        else {
-            panic!("plugin fixture should load: {}", plugin_dir.display());
-        };
-        manager
-            .enable(&id, manifest, plugin_dir.to_path_buf())
-            .await
-            .expect("plugin enable should materialize its validated workflow");
-    }
-
-    fn units(value: &Utf16JsonProjection) -> Vec<u16> {
-        value
-            .string_units("")
-            .expect("qualified name should be a root JSON string")
-    }
-
-    #[tokio::test]
-    async fn disabling_a_loaded_same_source_version_restores_shadowed_workflow() {
-        let tmp = tempfile::tempdir().unwrap();
-        let workflows = Arc::new(workflow::PluginWorkflowRegistry::new());
-        let manager = manager(tmp.path(), workflows.clone()).await;
-        let v1_script =
-            "export const meta = { name: 'deploy', description: 'Deploy v1' };\nlog('v1')";
-        let v2_script =
-            "export const meta = { name: 'deploy', description: 'Deploy v2' };\nlog('v2')";
-        let v1_dir = write_plugin(
-            tmp.path(),
-            "plugins/cache/acme/same/1.0.0",
-            serde_json::json!({
-                "name": "same",
-                "version": "1.0.0",
-                "workflows": "./scripts/workflow.js"
-            }),
-            v1_script,
-        );
-        let v2_dir = write_plugin(
-            tmp.path(),
-            "plugins/cache/acme/same/2.0.0",
-            serde_json::json!({
-                "name": "same",
-                "version": "2.0.0",
-                "workflows": "./scripts/workflow.js"
-            }),
-            v2_script,
-        );
-        // This fixture covers the owner registry's restoration behavior when
-        // two versions are independently loaded (for example by a host refresh
-        // racing a manual registration). Effective installed-plugin discovery
-        // is tested separately to select only the active Native lbn row.
-        let (v1_id, v1_manifest) = crate::discovery::load_plugin_from_path_with_mcp_gate(
-            &v1_dir,
-            false,
-            Some("same@acme"),
-        )
-        .await
-        .expect("v1 plugin fixture should load");
-        let (v2_id, v2_manifest) = crate::discovery::load_plugin_from_path_with_mcp_gate(
-            &v2_dir,
-            false,
-            Some("same@acme"),
-        )
-        .await
-        .expect("v2 plugin fixture should load");
-        manager
-            .enable(&v1_id, v1_manifest, v1_dir.clone())
-            .await
-            .expect("enable v1 owner");
-        manager
-            .enable(&v2_id, v2_manifest, v2_dir.clone())
-            .await
-            .expect("enable v2 owner");
-        assert_ne!(
-            v1_id, v2_id,
-            "each installed version has its own loaded owner"
-        );
-        assert_eq!(manager.loaded_plugin_ids().await.len(), 2);
-        assert_eq!(
-            workflows.resolve("same:deploy"),
-            Some(v2_dir.join("scripts/workflow.js").canonicalize().unwrap())
-        );
-
-        manager.disable(&v2_id).await.expect("disable shadowing v2");
-        assert!(matches!(
-            manager.plugin_state(&v1_id).await,
-            Some(PluginState::Loaded { .. })
-        ));
-        assert_eq!(
-            workflows.resolve("same:deploy"),
-            Some(v1_dir.join("scripts/workflow.js").canonicalize().unwrap()),
-            "unloading the active shadow restores the still-loaded v1 workflow"
-        );
-        manager.disable(&v1_id).await.expect("disable v1");
-        assert_eq!(workflows.resolve("same:deploy"), None);
-    }
-
-    #[tokio::test]
-    async fn workflow_snapshot_keeps_validated_script_raw_name_and_canonical_plugin_owner() {
-        let tmp = tempfile::tempdir().unwrap();
-        let workflows = Arc::new(workflow::PluginWorkflowRegistry::new());
-        let manager = manager(tmp.path(), workflows.clone()).await;
-        let plugin_script = concat!(
-            "export const meta = { name: 'deploy\\uD800', description: 'Deploy' };\n",
-            "// exact script bytes are captured once after validation\n",
-        );
-        let bare_script = "export const meta = { name: 'inspect', description: 'Inspect' };\n";
-        let renamed_script = "export const meta = { name: 'renamed', description: 'Renamed' };\n";
-        let plugin_dir = write_plugin(
-            tmp.path(),
-            "plugins/with-context",
-            serde_json::json!({
-                "name": "with-context",
-                "version": "1.0.0",
-                "workflows": "./scripts/workflow.js"
-            }),
-            plugin_script,
-        );
-        let bare_dir = write_plugin(
-            tmp.path(),
-            "plugins/without-optional-context",
-            serde_json::json!({
-                "name": "without-optional-context",
-                "version": "1.0.0",
-                "workflows": "./scripts/workflow.js"
-            }),
-            bare_script,
-        );
-        let renamed_dir = write_plugin(
-            tmp.path(),
-            "plugins/renamed-from-marketplace",
-            serde_json::json!({
-                "name": "renamed-plugin",
-                "renameFrom": "legacy-plugin",
-                "version": "1.0.0",
-                "workflows": "./scripts/workflow.js"
-            }),
-            renamed_script,
-        );
-
-        enable_plugin(&manager, &plugin_dir).await;
-        enable_plugin(&manager, &bare_dir).await;
-        enable_plugin_with_source(&manager, &renamed_dir, "legacy-plugin@marketplace-x").await;
-
-        let entries = workflows.entries();
-        assert_eq!(entries.len(), 3);
-        let mut expected_qualified = "with-context:deploy".encode_utf16().collect::<Vec<_>>();
-        expected_qualified.push(0xd800);
-        assert_eq!(units(&entries[0].qualified_name), expected_qualified);
-        assert_eq!(entries[0].plugin_name, "with-context");
-        assert_eq!(entries[0].script, plugin_script);
-        assert_eq!(
-            entries[0].script_path,
-            plugin_dir
-                .join("scripts/workflow.js")
-                .canonicalize()
-                .unwrap()
-        );
-
-        assert_eq!(
-            units(&entries[1].qualified_name),
-            "without-optional-context:inspect"
-                .encode_utf16()
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(entries[1].plugin_name, "without-optional-context");
-        assert_eq!(entries[1].script, bare_script);
-
-        assert_eq!(
-            units(&entries[2].qualified_name),
-            "renamed-plugin:renamed".encode_utf16().collect::<Vec<_>>()
-        );
-        assert_eq!(entries[2].plugin_name, "renamed-plugin");
-        assert_eq!(entries[2].script, renamed_script);
-    }
-
-    #[tokio::test]
-    async fn workflow_discovery_keeps_valid_meta_when_body_syntax_is_invalid() {
-        let tmp = tempfile::tempdir().unwrap();
-        let workflows = Arc::new(workflow::PluginWorkflowRegistry::new());
-        let manager = manager(tmp.path(), workflows.clone()).await;
-        let script = "export const meta = { name: 'malformed', description: 'd' };\nif (";
-        let plugin_dir = write_plugin(
-            tmp.path(),
-            "plugins/malformed-body",
-            serde_json::json!({
-                "name": "malformed-body",
-                "version": "1.0.0",
-                "workflows": "./scripts/workflow.js"
-            }),
-            script,
-        );
-
-        enable_plugin(&manager, &plugin_dir).await;
-
-        let entries = workflows.entries();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].script, script);
-        assert_eq!(
-            units(&entries[0].qualified_name),
-            "malformed-body:malformed"
-                .encode_utf16()
-                .collect::<Vec<_>>()
-        );
-        assert!(workflow::extract_workflow_meta(script).is_some());
-        assert!(workflow::validate_body(script).is_err());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn workflow_manager_loads_an_in_root_js_alias_to_a_non_js_target() {
-        use std::os::unix::fs::symlink;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let workflows = Arc::new(workflow::PluginWorkflowRegistry::new());
-        let manager = manager(tmp.path(), workflows.clone()).await;
-        let script = "export const meta = { name: 'linked', description: 'Linked' };\n";
-        let plugin_dir = write_plugin_file(
-            tmp.path(),
-            "plugins/linked-workflow",
-            serde_json::json!({
-                "name": "linked-workflow",
-                "version": "1.0.0",
-                "workflows": "./scripts/workflow.js"
-            }),
-            "workflow.js",
-            "placeholder",
-        );
-        let alias = plugin_dir.join("scripts/workflow.js");
-        fs::remove_file(&alias).unwrap();
-        fs::write(plugin_dir.join("scripts/target.mjs"), script).unwrap();
-        symlink(plugin_dir.join("scripts/target.mjs"), &alias).unwrap();
-
-        enable_plugin(&manager, &plugin_dir).await;
-
-        let entries = workflows.entries();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].script, script);
-        assert_eq!(
-            entries[0].script_path,
-            plugin_dir
-                .join("scripts/target.mjs")
-                .canonicalize()
-                .unwrap(),
-            "the loaded workflow snapshot stores the fixed canonical target"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn workflow_manager_rechecks_containment_after_declared_symlink_changes() {
-        use std::os::unix::fs::symlink;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let workflows = Arc::new(workflow::PluginWorkflowRegistry::new());
-        let manager = manager(tmp.path(), workflows.clone()).await;
-        let script = "export const meta = { name: 'swap', description: 'Swap' };\n";
-        let plugin_dir = write_plugin_file(
-            tmp.path(),
-            "plugins/swapped-workflow",
-            serde_json::json!({
-                "name": "swapped-workflow",
-                "version": "1.0.0",
-                "workflows": "./scripts/workflow.js"
-            }),
-            "workflow.js",
-            "placeholder",
-        );
-        let alias = plugin_dir.join("scripts/workflow.js");
-        fs::remove_file(&alias).unwrap();
-        let inside = plugin_dir.join("scripts/inside.mjs");
-        fs::write(&inside, script).unwrap();
-        symlink(&inside, &alias).unwrap();
-
-        let Some((id, manifest)) =
-            crate::discovery::load_plugin_from_path_with_mcp_gate(&plugin_dir, false, None).await
-        else {
-            panic!("plugin fixture should load before the link changes");
-        };
-        assert_eq!(manifest.components.workflows.len(), 1);
-
-        let outside = tmp.path().join("outside-workflow.mjs");
-        fs::write(&outside, script.replace("swap", "escaped")).unwrap();
-        fs::remove_file(&alias).unwrap();
-        symlink(&outside, &alias).unwrap();
-
-        manager
-            .enable(&id, manifest, plugin_dir.clone())
-            .await
-            .expect("a changed workflow symlink skips only that workflow");
-        assert!(
-            workflows.entries().is_empty(),
-            "the manager must recheck canonical containment at its actual read boundary"
-        );
-    }
-
-    #[tokio::test]
-    async fn workflow_discovery_replaces_invalid_utf8_like_native_buffer_decode() {
-        let tmp = tempfile::tempdir().unwrap();
-        let workflows = Arc::new(workflow::PluginWorkflowRegistry::new());
-        let manager = manager(tmp.path(), workflows.clone()).await;
-        let mut bytes = b"export const meta = { name: 'utf8', description: 'd' };\n// ".to_vec();
-        bytes.push(0xff);
-        let expected = String::from_utf8_lossy(&bytes).into_owned();
-        let plugin_dir = write_plugin(
-            tmp.path(),
-            "plugins/invalid-utf8",
-            serde_json::json!({
-                "name": "invalid-utf8",
-                "version": "1.0.0",
-                "workflows": "./scripts/workflow.js"
-            }),
-            "placeholder",
-        );
-        fs::write(plugin_dir.join("scripts/workflow.js"), &bytes).unwrap();
-
-        enable_plugin(&manager, &plugin_dir).await;
-
-        let entries = workflows.entries();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].script, expected);
-        assert!(entries[0].script.contains('\u{fffd}'));
-    }
-
-    #[tokio::test]
-    async fn workflow_discovery_ignores_non_javascript_component_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let workflows = Arc::new(workflow::PluginWorkflowRegistry::new());
-        let manager = manager(tmp.path(), workflows.clone()).await;
-        let script = "export const meta = { name: 'not-js', description: 'd' };";
-        let plugin_dir = write_plugin_file(
-            tmp.path(),
-            "plugins/non-js-workflow",
-            serde_json::json!({
-                "name": "non-js-workflow",
-                "version": "1.0.0",
-                "workflows": "./scripts/workflow.ts"
-            }),
-            "workflow.ts",
-            script,
-        );
-
-        enable_plugin(&manager, &plugin_dir).await;
-
-        assert!(workflows.entries().is_empty());
     }
 }
 

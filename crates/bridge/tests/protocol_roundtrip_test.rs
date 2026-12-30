@@ -234,7 +234,6 @@ fn frame_permission_request_round_trips() {
         worker: None,
         owner: None,
         suppress_always_allow_rule: false,
-        auto_mode_prompt: None,
     });
     assert_eq!(roundtrip(&f), f);
     let json = serde_json::to_string(&f).unwrap();

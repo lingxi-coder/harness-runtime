@@ -278,7 +278,7 @@ pub(crate) fn translate_response_blocks(content: &[LlmContentBlock]) -> Vec<Cont
                 // emitted instead of real characters, before the input is stored
                 // or dispatched — otherwise `Edit.old_string` never matches and
                 // paths don't resolve. Windows paths and genuinely-escaped
-                // sequences are left verbatim; `Workflow.script` is restored.
+                // sequences are left verbatim.
                 let source_input = core_projection_from_payload(input);
                 let (input, _stats) =
                     llm_runtime::unicode_repair::repair_tool_input(name, &source_input);

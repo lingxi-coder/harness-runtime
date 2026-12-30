@@ -25,19 +25,6 @@ pub struct BundledPromptContext<'a> {
     /// Exact effective tool-name snapshot for this invocation. None means the
     /// caller did not supply a tools option; Some([]) means an empty pool.
     pub available_tool_names: Option<&'a [Utf16JsonProjection]>,
-    /// Native eOe non-tool policy/gate predicates evaluated for this call.
-    pub workflow_authoring_base_allowed: bool,
-}
-
-impl BundledPromptContext<'_> {
-    /// Whether Native's Workflow authoring tail is available for this call.
-    #[must_use]
-    pub fn workflow_authoring_available(&self) -> bool {
-        self.workflow_authoring_base_allowed
-            && self
-                .available_tool_names
-                .is_none_or(|names| names.iter().any(|name| name.string_at("") == Some("Skill")))
-    }
 }
 
 /// Per-dispatch availability source used when expanding a registered prompt.
@@ -45,8 +32,6 @@ impl BundledPromptContext<'_> {
 pub struct BundledPromptAvailability {
     /// Exact tool-name snapshot; None and Some([]) have distinct meaning.
     pub available_tool_names: Option<Vec<Utf16JsonProjection>>,
-    /// Native eOe non-tool predicates for this invocation.
-    pub workflow_authoring_base_allowed: bool,
 }
 
 /// Current per-invocation source for dynamic prompt availability.
@@ -287,8 +272,7 @@ pub struct SlashCommand {
     /// Where the command was loaded from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loaded_from: Option<String>,
-    /// Advisory model guidance from skill metadata. UTF-16 is retained because
-    /// Native stores this field on dynamic workflow command descriptors.
+    /// Advisory model guidance from skill metadata, retaining exact UTF-16 units.
     #[serde(
         default,
         serialize_with = "lingxi_core::types::utf16_json::raw_json_serde::serialize_option",
@@ -334,10 +318,6 @@ pub struct SlashCommand {
     /// Stable order of the selected Native command factory within its source group.
     #[serde(skip)]
     pub native_catalog_order: Option<usize>,
-    /// Native prompt discriminator used by descriptor projection. The
-    /// dispatcher continues to use `SlashCommandKind`.
-    #[serde(skip)]
-    pub native_slash_kind: Option<NativeSlashKind>,
     /// Native synced-skill reservation fact used when resolving a bare name.
     #[serde(skip)]
     pub bare_name_reserved: bool,
@@ -403,7 +383,6 @@ impl Default for SlashCommand {
             plugin_name: None,
             native_source: None,
             native_catalog_order: None,
-            native_slash_kind: None,
             bare_name_reserved: false,
             argument_names: Vec::new(),
             skill_root: None,
@@ -430,14 +409,6 @@ pub enum NativeCommandType {
     Local,
     /// An interactive renderer command, excluded by Native Headless filtering.
     LocalJsx,
-}
-
-/// Native prompt kind consumed by Native descriptor projection, independently
-/// of the Harness dispatch kind and command type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NativeSlashKind {
-    /// The prompt launches a dynamic workflow through the Workflow tool.
-    Workflow,
 }
 
 impl SlashCommand {

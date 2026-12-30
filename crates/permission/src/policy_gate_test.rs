@@ -155,7 +155,7 @@ mod tests {
     }
 
     struct PlanApprovalInner {
-        seen: Arc<std::sync::Mutex<Vec<(String, Utf16JsonProjection, Option<AutoModePrompt>)>>>,
+        seen: Arc<std::sync::Mutex<Vec<(String, Utf16JsonProjection)>>>,
         response: PermissionOutcome,
     }
 
@@ -175,7 +175,7 @@ mod tests {
             self.seen
                 .lock()
                 .unwrap()
-                .push((name.to_string(), input.clone(), ctx.auto_mode_prompt));
+                .push((name.to_string(), input.clone()));
             self.response.clone()
         }
     }
@@ -2810,18 +2810,7 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
     }
 
     #[test]
-    fn auto_rows_hide_after_consecutive_or_total_denial_breaker() {
-        let reason = PermissionDecisionReason::SafetyCheck {
-            reason: "classifier-approvable action".into(),
-            classifier_approvable: true,
-            circuit_breaker: None,
-        };
-        let workflow_ctx = PermissionCheckContext {
-            classifier_approvable: Some(true),
-            request_source: Some(PermissionRequestSource::WorkflowAgent),
-            ..Default::default()
-        };
-
+    fn auto_mode_unavailable_after_consecutive_or_total_denial_breaker() {
         for denials in [3, 20] {
             let policy = Arc::new(PermissionPolicy::from_rules(
                 PermissionMode::Default,
@@ -2839,17 +2828,7 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
             }
             let gate =
                 PolicyPermissionGate::new(policy, RecordingInner::new(PermissionDecision::Allow));
-            assert_eq!(
-                gate.auto_prompt_for_ask(
-                    PermissionMode::Default,
-                    "Bash",
-                    &json!({ "command": "echo safe" }),
-                    &reason,
-                    &workflow_ctx,
-                ),
-                None,
-                "WorkflowBash Auto row must be hidden after {denials} denials"
-            );
+            assert!(!gate.can_request_auto_mode());
         }
     }
 
@@ -3481,32 +3460,6 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
             .expect("auto accepted when the gate is open");
     }
 
-    #[tokio::test]
-    async fn consumed_auto_prompt_transitions_live_mode_before_returning() {
-        // The engine marks the prompt eligible, then the policy gate owns the
-        // live mode transition. This keeps transport responses from merely
-        // looking like Auto while leaving authorization in Default mode.
-        let policy = PermissionPolicy::from_rules(PermissionMode::Default, Vec::new());
-        let gate = PolicyPermissionGate::new(
-            Arc::new(policy),
-            RecordingInner::new(PermissionDecision::Allow),
-        );
-        let ctx = PermissionCheckContext {
-            auto_mode_prompt: Some(AutoModePrompt::WorkflowBash),
-            ..PermissionCheckContext::default()
-        };
-        let outcome = gate
-            .consume_auto_outcome(
-                PermissionOutcome::AllowAuto {
-                    updated_input: None,
-                },
-                &ctx,
-            )
-            .await;
-        assert!(matches!(outcome, PermissionOutcome::AllowAuto { .. }));
-        assert_eq!(gate.permission_mode().as_deref(), Some("auto"));
-    }
-
     /// REGRESSION: "Full access" silently skipped the plan dialog.
     ///
     /// Every other gate here is a SAFETY gate, and BypassPermissions is the user
@@ -3589,48 +3542,15 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
     }
 
     #[tokio::test]
-    async fn consumed_auto_prompt_rechecks_disabled_mode_and_rejects_stale_response() {
-        let policy = PermissionPolicy::from_rules(PermissionMode::Default, Vec::new());
-        let gate = PolicyPermissionGate::new(
-            Arc::new(policy),
-            RecordingInner::new(PermissionDecision::Allow),
-        );
-        let ctx = PermissionCheckContext {
-            auto_mode_prompt: Some(AutoModePrompt::WorkflowBash),
-            ..PermissionCheckContext::default()
-        };
-
-        // Simulate an administrator update winning immediately before the
-        // user response is consumed. The second availability check must deny
-        // the stale selection and leave the live mode at Default.
-        gate.update_auto_mode_disabled_from_settings(true);
-        let outcome = gate
-            .consume_auto_outcome(
-                PermissionOutcome::AllowAuto {
-                    updated_input: None,
-                },
-                &ctx,
-            )
-            .await;
-        assert!(matches!(outcome, PermissionOutcome::Deny { .. }));
-        assert_eq!(gate.permission_mode().as_deref(), Some("default"));
-    }
-
-    #[tokio::test]
     async fn ineligible_auto_response_degrades_to_one_shot_without_switching_mode() {
         let policy = PermissionPolicy::from_rules(PermissionMode::Default, Vec::new());
         let gate = PolicyPermissionGate::new(
             Arc::new(policy),
             RecordingInner::new(PermissionDecision::Allow),
         );
-        let outcome = gate
-            .consume_auto_outcome(
-                PermissionOutcome::AllowAuto {
-                    updated_input: Some(json!({"command": "echo hi"})),
-                },
-                &PermissionCheckContext::default(),
-            )
-            .await;
+        let outcome = PolicyPermissionGate::one_shot_outcome(PermissionOutcome::AllowAuto {
+            updated_input: Some(json!({"command": "echo hi"})),
+        });
         assert!(matches!(
             outcome,
             PermissionOutcome::Allow {

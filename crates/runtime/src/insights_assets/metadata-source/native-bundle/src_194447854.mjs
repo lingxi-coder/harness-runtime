@@ -144,7 +144,7 @@ function cfo(e,n){let{droppedBlocks:r,cleanedRows:s,wrappedRows:h,droppedRows:y,
 function JLt(e){let n=e;if(!L(n))return"keep";let{subtype:r}=n,s=[...s0e(n,"content"),...ufo(n)];return s.length===0?"keep":{target:n,subtype:r,edits:s}}
 function ufo(e){switch(e.subtype){case"stop_hook_summary":return wfo(e);case"informational":return r0e(e,"content");case"memory_saved":return[...OU(e,"writtenPaths","required"),...zLt(e,"verb"),...u4(e,["teamCount"])];case"permission_retry":return OU(e,"commands","required");case"model_refusal_fallback":return[...r0e(e,"content"),...OU(e,"retractedMessageUuids","optional"),...s0e(e,"fallbackModel","fill"),...s0e(e,"originalModel","fill")];case"compact_boundary":return yfo(e);case"scheduled_task_fire":return[...OU(e,"foldedUuids","optional"),...u4(e,["noOpStreak"]),...zLt(e,"streakStartedAt")];case"local_command":return[...r0e(e,"content"),...Sfo(e,"commandRun",gfo())];case"turn_duration":return[...f4(e.durationMs)?[]:[{kind:"set",key:"durationMs",value:0}],...f4(e.budgetTokens)&&f4(e.budgetLimit)||GLt.every((n)=>e[n]===void 0)?u4(e,["budgetNudges"]):GLt.flatMap((n)=>e[n]===void 0?[]:[{kind:"remove",key:n}]),...u4(e,ffo)];default:return[]}}
 var GLt=["budgetTokens","budgetLimit","budgetNudges"];
-var ffo=["messageCount","pendingBackgroundAgentCount","pendingWorkflowCount","briefHiddenCount"];
+var ffo=["messageCount","pendingBackgroundAgentCount","briefHiddenCount"];
 function u4(e,n){return n.flatMap((r)=>e[r]===void 0||mfo(e[r])?[]:[{kind:"remove",key:r}])}
 function pfo(e,n){return n.flatMap((r)=>e[r]===void 0||f4(e[r])?[]:[{kind:"remove",key:r}])}
 function mfo(e){return typeof e==="number"&&Number.isSafeInteger(e)&&e>=0}

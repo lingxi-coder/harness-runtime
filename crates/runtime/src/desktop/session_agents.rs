@@ -127,9 +127,7 @@ pub fn agent_id_from_path(path: &Path) -> Option<String> {
         .map(|id| id.to_string())
 }
 
-/// Recursively find ordinary, non-symlink agent transcripts.  Workflow runs
-/// are nested below `subagents/workflows/<run-id>` and therefore need the
-/// recursive walk; symlinks are ignored rather than followed.
+/// Recursively find ordinary, non-symlink agent transcripts.
 pub async fn collect_transcript_paths(root: &Path) -> std::io::Result<Vec<PathBuf>> {
     match tokio::fs::symlink_metadata(root).await {
         Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -411,7 +409,7 @@ impl DesktopSessionAgentObserver {
     }
 
     async fn emit_activity(&self, agent_id: lingxi_core::types::AgentId, activity: ClientTextDto) {
-        // A workflow retry can arrive through a different observer worker.
+        // A retry can arrive through a different observer worker.
         // Check and update under one lock so delayed telemetry cannot revive
         // an idle or terminal child between separate liveness checks.
         let event = {
@@ -450,16 +448,6 @@ impl DesktopSessionAgentObserver {
         // transcript directory before allocation crosses an async boundary.
         if let Some(session_id) = origin_session_id {
             return session_id.as_uuid().to_string();
-        }
-        // Workflow spawns write under the actual parent session's
-        // `subagents/workflows/<run>` directory. Prefer that id so nested
-        // workers remain fenced to the transcript the bridge opened.
-        if let Some(session_id) = agent::workflow_transcript_subdir_override()
-            .and_then(|path| path.ancestors().nth(3).map(Path::to_path_buf))
-            .and_then(|path| path.file_name().map(|name| name.to_owned()))
-            .and_then(|name| name.to_str().map(str::to_owned))
-        {
-            return session_id;
         }
         self.session_id
             .read()

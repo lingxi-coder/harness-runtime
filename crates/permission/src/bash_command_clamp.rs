@@ -32,15 +32,7 @@
 //!   PANIC out of the rule engine into [`clamp_crash_deny_message`] instead of
 //!   unwinding, but ONLY while a clamp is active (upstream `gCi` is a tool's
 //!   `permissionCheckFailureDecision`, invoked by `wTv`/`FJa` @290295374).
-//!
-//! ## Inert in a default install
-//!
-//! Nothing in a stock LingXi session produces a `bash_command_clamp` layer:
-//! upstream feeds it from the workflow `agent()` option `opts.bashCommandClamp`
-//! (cc-238 @229230054), and this port's `workflow` crate has no `agent()`
-//! options. Every gate below is therefore OFF today and has zero wire-byte
-//! impact — but it is now correctly gated, so the moment a spawn seam attaches
-//! a clamp layer the behavior matches upstream exactly.
+//! The clamp is inactive unless the caller supplies a policy layer.
 
 use crate::shell_command::{command_exact_allowed, command_fully_allowed, split_command};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;

@@ -693,6 +693,10 @@ mod tests {
     fn branded(text: &str) -> String {
         text.replace("Claude Code", "LingXi")
             .replace("CLAUDE.md", "LINGXI.md")
+            .replace(
+                "the Agent tool, workflows, or deep-research",
+                "the Agent tool",
+            )
     }
 
     #[test]

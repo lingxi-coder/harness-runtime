@@ -436,18 +436,18 @@ impl SubagentSpawner for BackgroundAgentSpawner {
     /// records whether the pool really handed the panel a child. If the
     /// default chain ate the observer, every bar-aborted panel would be
     /// classified `"not_dispatched"` and the Agent tool would release spawn
-    /// slots for subagents that really exist. The workflow idle `watchdog`
+    /// slots for subagents that really exist. The subagent idle `watchdog`
     /// rides the same method and would be dropped with it.
-    async fn spawn_workflow_with_observer(
+    async fn spawn_with_watchdog(
         &self,
         request: SubagentSpawnRequest,
         inherit: SubagentInheritance,
         progress: Option<tokio::sync::mpsc::Sender<String>>,
         observer: Option<Arc<dyn lingxi_core::host::subagent_spawn::SubagentSpawnObserver>>,
-        watchdog: lingxi_core::host::subagent_spawn::WorkflowQueryWatchdog,
+        watchdog: lingxi_core::host::subagent_spawn::SubagentQueryWatchdog,
     ) -> Result<SubagentResult, SubagentSpawnError> {
         self.inner
-            .spawn_workflow_with_observer(request, inherit, progress, observer, watchdog)
+            .spawn_with_watchdog(request, inherit, progress, observer, watchdog)
             .await
     }
 
@@ -702,7 +702,7 @@ mod tests {
     #[derive(Default)]
     struct ForwardingProbeSpawner {
         /// Method names, in call order: "spawn" | "spawn_with_progress" |
-        /// "spawn_with_observer" | "spawn_workflow_with_observer".
+        /// "spawn_with_observer" | "spawn_with_watchdog".
         calls: StdMutex<Vec<&'static str>>,
         /// `true` once a call arrived carrying `Some(observer)`.
         saw_observer: AtomicBool,
@@ -753,18 +753,15 @@ mod tests {
             Err(SubagentSpawnError::Internal("probe".into()))
         }
 
-        async fn spawn_workflow_with_observer(
+        async fn spawn_with_watchdog(
             &self,
             _request: SubagentSpawnRequest,
             _inherit: SubagentInheritance,
             progress: Option<tokio::sync::mpsc::Sender<String>>,
             observer: Option<Arc<dyn lingxi_core::host::subagent_spawn::SubagentSpawnObserver>>,
-            watchdog: lingxi_core::host::subagent_spawn::WorkflowQueryWatchdog,
+            watchdog: lingxi_core::host::subagent_spawn::SubagentQueryWatchdog,
         ) -> Result<SubagentResult, SubagentSpawnError> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push("spawn_workflow_with_observer");
+            self.calls.lock().unwrap().push("spawn_with_watchdog");
             if progress.is_some() {
                 self.saw_progress.store(true, Ordering::SeqCst);
             }
@@ -1452,13 +1449,13 @@ export function register(on) {
     /// The decorator must FORWARD the observer/watchdog spawn paths to `inner`
     /// rather than letting the trait's default chain collapse them onto
     /// `spawn`. Fusion passes a `PanelAllocationObserver` through
-    /// `spawn_workflow_with_observer` to learn whether a panel was really
+    /// `spawn_with_watchdog` to learn whether a panel was really
     /// allocated a child; if this decorator ever wraps the spawner fusion is
     /// built with, a dropped observer makes every bar-aborted panel misreport
     /// as never-dispatched and the Agent tool over-releases the spawn quota.
-    /// The workflow watchdog is dropped by the same default chain.
+    /// The subagent watchdog is dropped by the same default chain.
     #[tokio::test]
-    async fn workflow_spawn_forwards_the_observer_and_watchdog_to_inner() {
+    async fn watched_spawn_forwards_the_observer_and_watchdog_to_inner() {
         let runtime: Arc<dyn RuntimeSpawner> = Arc::new(MockRuntimeSpawner::default());
         let dir = tempfile::tempdir().unwrap();
         let fs = Arc::new(PosixFileSystem::new(PathBuf::from(dir.path())));
@@ -1481,7 +1478,7 @@ export function register(on) {
         let (tx, _rx) = tokio::sync::mpsc::channel::<String>(4);
 
         let _ = deco
-            .spawn_workflow_with_observer(
+            .spawn_with_watchdog(
                 request(None),
                 SubagentInheritance {
                     tool_invoker: Arc::new(MockInvoker),
@@ -1489,7 +1486,7 @@ export function register(on) {
                 },
                 Some(tx),
                 Some(observer),
-                lingxi_core::host::subagent_spawn::WorkflowQueryWatchdog {
+                lingxi_core::host::subagent_spawn::SubagentQueryWatchdog {
                     stall_timeout_ms: 4321,
                     max_retries: 2,
                     retry_response_body: false,
@@ -1499,8 +1496,8 @@ export function register(on) {
 
         assert_eq!(
             probe.calls.lock().unwrap().as_slice(),
-            &["spawn_workflow_with_observer"],
-            "the decorator must reach the wrapped spawner's workflow path, not \
+            &["spawn_with_watchdog"],
+            "the decorator must reach the wrapped spawner's watchdog path, not \
              collapse onto plain `spawn` through the trait default chain"
         );
         assert!(
@@ -1514,7 +1511,7 @@ export function register(on) {
         assert_eq!(
             probe.saw_watchdog_ms.load(Ordering::SeqCst),
             4321,
-            "the workflow watchdog must survive the decorator hop"
+            "the subagent watchdog must survive the decorator hop"
         );
     }
 

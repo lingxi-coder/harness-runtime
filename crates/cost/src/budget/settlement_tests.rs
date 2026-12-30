@@ -5,7 +5,7 @@ use crate::{
     CostHydration, CostMutationId, CostPersistAck, CostPersistError, CostPersistence, CostState,
     CostStateVector, PricingCatalog, Usage,
 };
-use lingxi_core::host::WorkflowOutputScope;
+use lingxi_core::host::TurnOutputScope;
 use lingxi_core::types::{MessageId, SessionId};
 use tokio::sync::mpsc;
 
@@ -41,7 +41,7 @@ impl CostPersistence for Persistence {
 async fn setup() -> (
     Arc<CostTracker>,
     BudgetEnforcer,
-    WorkflowOutputScope,
+    TurnOutputScope,
     mpsc::Receiver<AttemptPersistRequest>,
 ) {
     let session = SessionId::new();
@@ -74,7 +74,7 @@ async fn setup() -> (
         tracker.clone(),
     );
     let scope = enforcer
-        .workflow_output_scopes()
+        .turn_output_scopes()
         .begin_turn(session, MessageId::new(), Some(100))
         .await
         .unwrap();
@@ -99,7 +99,7 @@ async fn setup() -> (
     (tracker, enforcer, scope, rx)
 }
 
-fn receipt(scope: &WorkflowOutputScope) -> AttemptReceipt {
+fn receipt(scope: &TurnOutputScope) -> AttemptReceipt {
     AttemptReceipt {
         session_id: scope.session_id(),
         attempt_id: "settlement".into(),
@@ -234,7 +234,7 @@ async fn budgeted_settlement_late_old_turn_does_not_update_new_turn() {
         .unwrap();
     let request = requests.recv().await.unwrap();
     let new = enforcer
-        .workflow_output_scopes()
+        .turn_output_scopes()
         .begin_turn(old.session_id(), MessageId::new(), Some(100))
         .await
         .unwrap();
@@ -298,7 +298,7 @@ async fn budgeted_settlement_old_account_reconstruction_keeps_duplicate_identity
     let weak = session.reservations.lock().unwrap().output_scopes[&generation]
         .owner
         .clone();
-    let factory = enforcer.workflow_output_scopes();
+    let factory = enforcer.turn_output_scopes();
     let next = factory
         .begin_turn(session_id, MessageId::new(), Some(100))
         .await

@@ -970,8 +970,8 @@ async fn agent_inline_pdf_reaches_next_provider_once_with_live_and_deferred_tool
         .collect();
         let mut api = ResultStreamMockApiClient::new(turns);
         if deferred {
-            Arc::get_mut(&mut api).unwrap().workflow_watchdog =
-                Some(lingxi_core::host::WorkflowQueryWatchdog {
+            Arc::get_mut(&mut api).unwrap().query_watchdog =
+                Some(lingxi_core::host::SubagentQueryWatchdog {
                     stall_timeout_ms: 60_000,
                     max_retries: 0,
                     retry_response_body: true,
@@ -4029,9 +4029,9 @@ async fn subagent_near_limit_wrap_up_is_exact_and_dispatches_once_through_wrappe
 
     let tempdir = tempfile::tempdir().expect("tempdir");
     let api = NearLimitHintApiClient::new(text_response("done", Some("end_turn")), true);
-    let wrapped = Arc::new(crate::api::WorkflowWatchdogApiClient::new(
+    let wrapped = Arc::new(crate::api::WatchdogApiClient::new(
         api.clone(),
-        lingxi_core::host::WorkflowQueryWatchdog {
+        lingxi_core::host::SubagentQueryWatchdog {
             stall_timeout_ms: 1_000,
             max_retries: 0,
             retry_response_body: false,
@@ -4213,13 +4213,13 @@ async fn near_limit_noninteractive_subagent_gets_hint_but_does_not_dispatch_chec
 }
 
 #[tokio::test]
-async fn workflow_watchdog_times_out_stream_open() {
-    let policy = lingxi_core::host::WorkflowQueryWatchdog {
+async fn query_watchdog_times_out_stream_open() {
+    let policy = lingxi_core::host::SubagentQueryWatchdog {
         stall_timeout_ms: 10,
         max_retries: 0,
         retry_response_body: false,
     };
-    let result = await_workflow_query_phase::<(), _>(
+    let result = await_query_phase::<(), _>(
         async {
             std::future::pending::<()>().await;
             Ok(())
@@ -4228,25 +4228,25 @@ async fn workflow_watchdog_times_out_stream_open() {
         "opening the response stream",
     )
     .await;
-    assert!(matches!(result, Err(ref error) if is_workflow_watchdog_timeout(error)));
+    assert!(matches!(result, Err(ref error) if is_query_watchdog_timeout(error)));
 }
 
 #[tokio::test]
-async fn workflow_watchdog_times_out_before_first_event() {
+async fn query_watchdog_times_out_before_first_event() {
     use futures::StreamExt;
     let stream =
         futures::stream::pending::<Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>>()
             .boxed();
-    let mut watched = with_workflow_stream_watchdog(
+    let mut watched = with_stream_watchdog(
         stream,
-        Some(lingxi_core::host::WorkflowQueryWatchdog {
+        Some(lingxi_core::host::SubagentQueryWatchdog {
             stall_timeout_ms: 10,
             max_retries: 0,
             retry_response_body: false,
         }),
     );
     let event = watched.next().await.expect("watchdog error event");
-    assert!(matches!(event, Err(ref error) if is_workflow_watchdog_timeout(error)));
+    assert!(matches!(event, Err(ref error) if is_query_watchdog_timeout(error)));
     assert!(
         watched.next().await.is_none(),
         "timeout terminates the stream"
@@ -4254,7 +4254,7 @@ async fn workflow_watchdog_times_out_before_first_event() {
 }
 
 #[tokio::test]
-async fn workflow_watchdog_resets_between_events_and_has_no_total_deadline() {
+async fn query_watchdog_resets_between_events_and_has_no_total_deadline() {
     use futures::StreamExt;
     let stream = futures::stream::unfold(0_u8, |index| async move {
         if index == 4 {
@@ -4264,9 +4264,9 @@ async fn workflow_watchdog_resets_between_events_and_has_no_total_deadline() {
         Some((Ok(ev_message_start()), index + 1))
     })
     .boxed();
-    let watched = with_workflow_stream_watchdog(
+    let watched = with_stream_watchdog(
         stream,
-        Some(lingxi_core::host::WorkflowQueryWatchdog {
+        Some(lingxi_core::host::SubagentQueryWatchdog {
             stall_timeout_ms: 20,
             max_retries: 0,
             retry_response_body: false,
@@ -4302,21 +4302,20 @@ impl lingxi_core::host::ToolInvoker for SlowInvoker {
 }
 
 #[tokio::test]
-async fn workflow_watchdog_does_not_cover_tool_execution() {
+async fn query_watchdog_does_not_cover_tool_execution() {
     let inner = StreamingMockApiClient::new(vec![
         streamed_tool_use_turn("Read", "tool_use"),
         streamed_text_turn("done", "end_turn"),
     ]);
-    let api: Arc<dyn crate::api::SubagentApiClient> =
-        Arc::new(crate::api::WorkflowWatchdogApiClient::new(
-            inner,
-            lingxi_core::host::WorkflowQueryWatchdog {
-                stall_timeout_ms: 10,
-                max_retries: 0,
-                retry_response_body: false,
-            },
-            Vec::new(),
-        ));
+    let api: Arc<dyn crate::api::SubagentApiClient> = Arc::new(crate::api::WatchdogApiClient::new(
+        inner,
+        lingxi_core::host::SubagentQueryWatchdog {
+            stall_timeout_ms: 10,
+            max_retries: 0,
+            retry_response_body: false,
+        },
+        Vec::new(),
+    ));
     let invoker: Arc<dyn lingxi_core::host::ToolInvoker> = Arc::new(SlowInvoker {
         delay: std::time::Duration::from_millis(35),
     });
@@ -4382,22 +4381,21 @@ impl lingxi_core::host::SubagentSpawnObserver for RetryObserver {
 }
 
 #[tokio::test]
-async fn workflow_watchdog_retries_five_times_then_fails_without_partial_salvage() {
+async fn query_watchdog_retries_five_times_then_fails_without_partial_salvage() {
     let inner = Arc::new(TimeoutAfterToolApi {
         calls: AtomicUsize::new(0),
     });
     let observer = Arc::new(RetryObserver::default());
     let observer_dyn: Arc<dyn lingxi_core::host::SubagentSpawnObserver> = observer.clone();
-    let api: Arc<dyn crate::api::SubagentApiClient> =
-        Arc::new(crate::api::WorkflowWatchdogApiClient::new(
-            inner.clone(),
-            lingxi_core::host::WorkflowQueryWatchdog {
-                stall_timeout_ms: 10,
-                max_retries: 5,
-                retry_response_body: false,
-            },
-            vec![observer_dyn],
-        ));
+    let api: Arc<dyn crate::api::SubagentApiClient> = Arc::new(crate::api::WatchdogApiClient::new(
+        inner.clone(),
+        lingxi_core::host::SubagentQueryWatchdog {
+            stall_timeout_ms: 10,
+            max_retries: 5,
+            retry_response_body: false,
+        },
+        vec![observer_dyn],
+    ));
     let ctx = loop_ctx(api, Some(CountingInvoker::new()), 3);
     let (event_tx, event_rx) = mpsc::channel(1);
     drop(event_tx);
@@ -4416,7 +4414,7 @@ async fn workflow_watchdog_retries_five_times_then_fails_without_partial_salvage
     assert!(events.iter().any(|event| matches!(
         event,
         SubagentEvent::Failed { error, .. }
-            if error.contains("workflow query timeout")
+            if error.contains("subagent query timeout")
     )));
     assert!(
         !events
@@ -5996,7 +5994,7 @@ async fn schema_invalid_output_retried_then_captured() {
 
 /// cc 2.1.196 (M9): a schema-rejected StructuredOutput attempt does NOT
 /// render beside its retry — no duplicate recap. The result surface a
-/// workflow/Agent consumer renders is the terminal `Completed.result`
+/// Agent consumer renders is the terminal `Completed.result`
 /// (`PoolSubagentSpawner::spawn` ignores Message events): after a rejected
 /// attempt + a valid retry there is EXACTLY ONE Completed, its payload is the
 /// retry's, and the rejected payload appears nowhere in it.
@@ -6873,15 +6871,15 @@ async fn registered_panel_rounds_derive_fresh_calls_and_preserve_registration() 
 }
 
 #[tokio::test]
-async fn workflow_watchdog_wrapper_threads_opts_to_the_inner_client() {
+async fn query_watchdog_wrapper_threads_opts_to_the_inner_client() {
     let api = OptsOnlyCapturingApiClient::new(vec![
         tool_use_response("Read", Some("tool_use")),
         text_response("done", Some("end_turn")),
     ]);
     let wrapped: Arc<dyn crate::api::SubagentApiClient> =
-        Arc::new(crate::api::WorkflowWatchdogApiClient::new(
+        Arc::new(crate::api::WatchdogApiClient::new(
             api.clone(),
-            lingxi_core::host::WorkflowQueryWatchdog {
+            lingxi_core::host::SubagentQueryWatchdog {
                 stall_timeout_ms: 60_000,
                 max_retries: 0,
                 retry_response_body: false,
@@ -6909,12 +6907,12 @@ async fn workflow_watchdog_wrapper_threads_opts_to_the_inner_client() {
         assert_eq!(
             o.max_output_tokens,
             Some(4096),
-            "turn {turn}: WorkflowWatchdogApiClient dropped max_output_tokens"
+            "turn {turn}: WatchdogApiClient dropped max_output_tokens"
         );
         assert_eq!(
             o.query_source_label.as_deref(),
             Some("fusion_panel"),
-            "turn {turn}: WorkflowWatchdogApiClient dropped query_source_label"
+            "turn {turn}: WatchdogApiClient dropped query_source_label"
         );
     }
 }
@@ -7030,7 +7028,7 @@ async fn schema_replaces_inherited_structured_output_tool() {
     assert_eq!(
         structured[0].input_schema.as_json_source().to_owned(),
         stage_schema.to_string(),
-        "the workflow stage schema must replace the inherited generic schema"
+        "the caller schema must replace the inherited generic schema"
     );
 }
 
@@ -7225,18 +7223,9 @@ fn companion_note_absent_for_non_nke_tools() {
     }
 }
 
-#[test]
-fn companion_note_workflow_follows_tool_permissions() {
-    assert!(companion_note_for_disallowed_tool("Workflow").is_none());
-    assert!(companion_note_for_disallowed_tool("TaskOutput").is_some());
-}
-
 #[tokio::test]
 async fn loop_nke_tool_refusal_includes_companion_note() {
-    // Workflow follows the resolved catalog/allow-list and is not in the
-    // universal NKE set. AskUserQuestion is universally unavailable and gets
-    // the §7 companion note; both requests are denied by this Read-only pool.
-    for (tool, expect_companion_note) in [("Workflow", false), ("AskUserQuestion", true)] {
+    for (tool, expect_companion_note) in [("Bash", false), ("AskUserQuestion", true)] {
         let api = StreamingMockApiClient::new(vec![
             streamed_tool_use_turn(tool, "tool_use"),
             streamed_text_turn("done", "end_turn"),
@@ -9567,7 +9556,7 @@ struct ResultStreamMockApiClient {
     calls: AtomicUsize,
     histories: Mutex<Vec<Vec<ConversationMessage>>>,
     retry_stop: Mutex<Option<Arc<ParseRetryStop>>>,
-    workflow_watchdog: Option<lingxi_core::host::WorkflowQueryWatchdog>,
+    query_watchdog: Option<lingxi_core::host::SubagentQueryWatchdog>,
 }
 impl ResultStreamMockApiClient {
     fn new(turns: Vec<Vec<Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>>>) -> Arc<Self> {
@@ -9576,7 +9565,7 @@ impl ResultStreamMockApiClient {
             calls: AtomicUsize::new(0),
             histories: Mutex::new(Vec::new()),
             retry_stop: Mutex::new(None),
-            workflow_watchdog: None,
+            query_watchdog: None,
         })
     }
     fn call_count(&self) -> usize {
@@ -9592,14 +9581,14 @@ impl crate::api::SubagentApiClient for ResultStreamMockApiClient {
         Ok(futures::StreamExt::boxed(futures::stream::iter(events)))
     }
 
-    fn workflow_query_watchdog(&self) -> Option<lingxi_core::host::WorkflowQueryWatchdog> {
-        self.workflow_watchdog
+    fn query_watchdog(&self) -> Option<lingxi_core::host::SubagentQueryWatchdog> {
+        self.query_watchdog
     }
 
     // Accept registered contexts so the scripted malformed response reaches
     // the runner's ownership guard instead of the trait's adapter guard.
 
-    async fn observe_workflow_query_retry(&self, agent_id: AgentId, attempt: u32, reason: String) {
+    async fn observe_query_retry(&self, agent_id: AgentId, attempt: u32, reason: String) {
         let stop = self.retry_stop.lock().unwrap().clone();
         if let Some(stop) = stop {
             lingxi_core::host::SubagentSpawnObserver::on_event(
@@ -9648,14 +9637,14 @@ fn response_body_transport_error() -> llm_runtime::LlmError {
 }
 
 #[tokio::test]
-async fn generic_workflow_does_not_retry_response_body_transport_errors() {
+async fn generic_watchdog_does_not_retry_response_body_transport_errors() {
     let api = ResultStreamMockApiClient::new(vec![
         vec![Err(response_body_transport_error())],
         valid_design_turn(),
     ]);
-    let wrapped = Arc::new(crate::api::WorkflowWatchdogApiClient::new(
+    let wrapped = Arc::new(crate::api::WatchdogApiClient::new(
         api.clone(),
-        lingxi_core::host::WorkflowQueryWatchdog::default(),
+        lingxi_core::host::SubagentQueryWatchdog::default(),
         Vec::new(),
     ));
     let ctx = loop_ctx(wrapped, None, 6);
@@ -9670,7 +9659,7 @@ async fn generic_workflow_does_not_retry_response_body_transport_errors() {
 }
 
 #[tokio::test]
-async fn workflow_body_retry_honors_the_physical_route_veto() {
+async fn watchdog_body_retry_honors_the_physical_route_veto() {
     let error = LlmError::ResponseDiagnostics {
         source: Box::new(response_body_transport_error()),
         route_replay_forbidden: true,
@@ -9678,9 +9667,9 @@ async fn workflow_body_retry_honors_the_physical_route_veto() {
         rate_limit_message: None,
     };
     let api = ResultStreamMockApiClient::new(vec![vec![Err(error)], valid_design_turn()]);
-    let wrapped = Arc::new(crate::api::WorkflowWatchdogApiClient::new(
+    let wrapped = Arc::new(crate::api::WatchdogApiClient::new(
         api.clone(),
-        lingxi_core::host::WorkflowQueryWatchdog {
+        lingxi_core::host::SubagentQueryWatchdog {
             stall_timeout_ms: 60_000,
             max_retries: 2,
             retry_response_body: true,
@@ -9699,7 +9688,7 @@ async fn workflow_body_retry_honors_the_physical_route_veto() {
 }
 
 #[tokio::test]
-async fn generic_workflow_watchdog_preserves_server_content_retry_and_usage_behavior() {
+async fn generic_query_watchdog_preserves_server_content_retry_and_usage_behavior() {
     let api = ResultStreamMockApiClient::new(vec![
         vec![
             Ok(ev_message_start()),
@@ -9711,7 +9700,7 @@ async fn generic_workflow_watchdog_preserves_server_content_retry_and_usage_beha
                     input: json_payload(&serde_json::json!({})),
                 },
             }),
-            Err(workflow_watchdog_timeout_error(
+            Err(query_watchdog_timeout_error(
                 "waiting for the next response event",
                 Duration::from_secs(1),
             )),
@@ -9721,9 +9710,9 @@ async fn generic_workflow_watchdog_preserves_server_content_retry_and_usage_beha
             .map(Ok)
             .collect(),
     ]);
-    let wrapped = Arc::new(crate::api::WorkflowWatchdogApiClient::new(
+    let wrapped = Arc::new(crate::api::WatchdogApiClient::new(
         api.clone(),
-        lingxi_core::host::WorkflowQueryWatchdog::default(),
+        lingxi_core::host::SubagentQueryWatchdog::default(),
         Vec::new(),
     ));
     let ctx = loop_ctx(wrapped, None, 6);
@@ -9763,9 +9752,9 @@ async fn host_create_transport_retry_preserves_completed_scaffold_and_read() {
         valid_design_turn(),
     ]);
     let observer = Arc::new(RetryObserver::default());
-    let wrapped = Arc::new(crate::api::WorkflowWatchdogApiClient::new(
+    let wrapped = Arc::new(crate::api::WatchdogApiClient::new(
         api.clone(),
-        lingxi_core::host::WorkflowQueryWatchdog {
+        lingxi_core::host::SubagentQueryWatchdog {
             stall_timeout_ms: 60_000,
             max_retries: 1,
             retry_response_body: true,
@@ -9806,16 +9795,16 @@ async fn host_create_transport_retry_preserves_completed_scaffold_and_read() {
 async fn host_create_transport_retry_shares_watchdog_limit_and_fails_closed() {
     let api = ResultStreamMockApiClient::new(vec![
         vec![Err(response_body_transport_error())],
-        vec![Err(workflow_watchdog_timeout_error(
+        vec![Err(query_watchdog_timeout_error(
             "waiting for the next response event",
             Duration::from_secs(1),
         ))],
         vec![Err(response_body_transport_error())],
         valid_design_turn(),
     ]);
-    let wrapped = Arc::new(crate::api::WorkflowWatchdogApiClient::new(
+    let wrapped = Arc::new(crate::api::WatchdogApiClient::new(
         api.clone(),
-        lingxi_core::host::WorkflowQueryWatchdog {
+        lingxi_core::host::SubagentQueryWatchdog {
             stall_timeout_ms: 60_000,
             max_retries: 2,
             retry_response_body: true,
@@ -9851,9 +9840,9 @@ async fn host_create_transport_retry_discards_tools_from_interrupted_response() 
         .collect();
     interrupted.push(Err(response_body_transport_error()));
     let api = ResultStreamMockApiClient::new(vec![interrupted, valid_design_turn()]);
-    let wrapped = Arc::new(crate::api::WorkflowWatchdogApiClient::new(
+    let wrapped = Arc::new(crate::api::WatchdogApiClient::new(
         api.clone(),
-        lingxi_core::host::WorkflowQueryWatchdog {
+        lingxi_core::host::SubagentQueryWatchdog {
             stall_timeout_ms: 60_000,
             max_retries: 1,
             retry_response_body: true,
@@ -9885,7 +9874,7 @@ async fn host_create_transport_retry_discards_tools_from_interrupted_response() 
 async fn host_create_transport_retry_never_replays_an_unclosed_server_tool() {
     for error in [
         response_body_transport_error(),
-        workflow_watchdog_timeout_error(
+        query_watchdog_timeout_error(
             "waiting for the next response event",
             Duration::from_secs(1),
         ),
@@ -9905,9 +9894,9 @@ async fn host_create_transport_retry_never_replays_an_unclosed_server_tool() {
             ],
             valid_design_turn(),
         ]);
-        let wrapped = Arc::new(crate::api::WorkflowWatchdogApiClient::new(
+        let wrapped = Arc::new(crate::api::WatchdogApiClient::new(
             api.clone(),
-            lingxi_core::host::WorkflowQueryWatchdog {
+            lingxi_core::host::SubagentQueryWatchdog {
                 stall_timeout_ms: 60_000,
                 max_retries: 2,
                 retry_response_body: true,
@@ -9933,7 +9922,7 @@ async fn host_create_transport_retry_never_replays_an_unclosed_server_tool() {
 
 #[tokio::test]
 async fn host_create_transport_retry_is_not_a_generic_error_retry() {
-    for (workflow, failure) in [
+    for (with_watchdog, failure) in [
         (false, vec![Err(response_body_transport_error())]),
         (
             true,
@@ -9950,10 +9939,10 @@ async fn host_create_transport_retry_is_not_a_generic_error_retry() {
         (true, malformed_structured_turn("Write")),
     ] {
         let api = ResultStreamMockApiClient::new(vec![failure, valid_design_turn()]);
-        let client: Arc<dyn crate::api::SubagentApiClient> = if workflow {
-            Arc::new(crate::api::WorkflowWatchdogApiClient::new(
+        let client: Arc<dyn crate::api::SubagentApiClient> = if with_watchdog {
+            Arc::new(crate::api::WatchdogApiClient::new(
                 api.clone(),
-                lingxi_core::host::WorkflowQueryWatchdog {
+                lingxi_core::host::SubagentQueryWatchdog {
                     stall_timeout_ms: 60_000,
                     max_retries: 2,
                     retry_response_body: true,
@@ -9982,7 +9971,7 @@ async fn host_create_transport_retry_is_not_a_generic_error_retry() {
 /// CC 2.1.207/2.1.208 `wTy` (`cutoffNote:`+"${e.message}\n\n"+"Everything below…").
 const EXPECTED_SERVER_ERROR_CUTOFF: &str = "Agent terminated early due to an API error: API Error: Server error mid-response. The response above may be incomplete.\n\nEverything below is PARTIAL output recovered from the agent before it was cut off. The agent did NOT finish its task \u{2014} treat these results as incomplete.";
 
-/// A workflow role with a schema must report the stream failure, rather than
+/// A subagent with a schema must report the stream failure, rather than
 /// returning a successful prose envelope that bypasses its output contract.
 #[tokio::test]
 async fn structured_agent_midstream_error_does_not_complete_with_partial_prose() {
@@ -10077,8 +10066,8 @@ fn create_parse_recovery_api(
     turns: Vec<Vec<Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>>>,
 ) -> Arc<ResultStreamMockApiClient> {
     let mut api = ResultStreamMockApiClient::new(turns);
-    Arc::get_mut(&mut api).unwrap().workflow_watchdog =
-        Some(lingxi_core::host::WorkflowQueryWatchdog {
+    Arc::get_mut(&mut api).unwrap().query_watchdog =
+        Some(lingxi_core::host::SubagentQueryWatchdog {
             stall_timeout_ms: 60_000,
             max_retries: 0,
             retry_response_body: true,
@@ -10283,7 +10272,7 @@ async fn host_create_json_correction_shares_hard_run_cap_with_structured_output(
 async fn host_create_json_correction_requires_host_policy_and_advertised_local_tool() {
     for case in [
         "ordinary agent",
-        "default workflow",
+        "default watchdog",
         "no parse retries",
         "unadvertised tool",
         "disallowed tool",
@@ -10296,10 +10285,10 @@ async fn host_create_json_correction_requires_host_policy_and_advertised_local_t
             valid_design_turn(),
         ]);
         if case == "ordinary agent" {
-            Arc::get_mut(&mut api).unwrap().workflow_watchdog = None;
-        } else if case == "default workflow" {
-            Arc::get_mut(&mut api).unwrap().workflow_watchdog =
-                Some(lingxi_core::host::WorkflowQueryWatchdog::default());
+            Arc::get_mut(&mut api).unwrap().query_watchdog = None;
+        } else if case == "default watchdog" {
+            Arc::get_mut(&mut api).unwrap().query_watchdog =
+                Some(lingxi_core::host::SubagentQueryWatchdog::default());
         }
         let invoker = CountingInvoker::new();
         let mut ctx = loop_ctx(api.clone(), Some(invoker.clone()), 5);
@@ -10442,9 +10431,9 @@ async fn design_parse_recovery_preserves_prior_tools_and_reports_retry() {
         valid_design_turn(),
     ]);
     let observer = Arc::new(RetryObserver::default());
-    let wrapped = Arc::new(crate::api::WorkflowWatchdogApiClient::new(
+    let wrapped = Arc::new(crate::api::WatchdogApiClient::new(
         api.clone(),
-        lingxi_core::host::WorkflowQueryWatchdog {
+        lingxi_core::host::SubagentQueryWatchdog {
             stall_timeout_ms: 60_000,
             max_retries: 0,
             retry_response_body: false,
@@ -11157,7 +11146,7 @@ async fn a_restored_run_appends_only_new_messages_to_its_transcript() {
 /// `CTy = {"rate_limit","overloaded","server_error"}` does not contain that, so
 /// the oracle rethrows. Recovering it instead is a one-bit difference with a
 /// large blast radius: the caller receives a `completed` result whose content
-/// says the agent was cut off and did nothing, which a workflow stage records
+/// says the agent was cut off and did nothing, which a caller records
 /// as output and moves past. Three stalled generate attempts each "succeeded"
 /// that way before the verify stage noticed the app was still the template.
 #[test]
@@ -13432,9 +13421,9 @@ async fn complete_only_assistant_row_keeps_one_native_row_for_mod_and_sibling_to
         streamed_text_turn("next request answer", "end_turn"),
     ]);
     let watchdog_api: Arc<dyn crate::api::SubagentApiClient> =
-        Arc::new(crate::api::WorkflowWatchdogApiClient::new(
+        Arc::new(crate::api::WatchdogApiClient::new(
             api.clone(),
-            lingxi_core::host::WorkflowQueryWatchdog {
+            lingxi_core::host::SubagentQueryWatchdog {
                 stall_timeout_ms: 60_000,
                 max_retries: 1,
                 retry_response_body: true,

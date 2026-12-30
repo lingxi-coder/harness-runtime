@@ -232,7 +232,7 @@ mod tests {
 
     #[tokio::test]
     async fn plugin_without_installed_identity_uses_native_source_fallback_in_mod_input() {
-        let mut definition = crate::builtins::workflow_subagent_definition();
+        let mut definition = crate::builtins::builtin_agent_definitions().remove(0);
         definition.agent_type = "unresolved:review".into();
         definition.source = crate::definition::AgentSource::Plugin;
         definition.offer_provider = None;

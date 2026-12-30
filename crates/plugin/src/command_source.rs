@@ -195,7 +195,7 @@ fn run_command_source(command: &str, timeout_secs: u64) -> Result<PathBuf, Strin
     if !has_plugin_content {
         let shown_path: String = printed.chars().take(200).collect();
         return Err(format!(
-            "Plugin source command `{shown}` printed `{shown_path}`, but that directory has no plugin content (expected {}/, {}/, or a commands/, skills/, agents/, hooks/, themes/, output-styles/, monitors/, workflows/, SKILL.md, .mcp.json, or .lsp.json at the top level). Nothing was installed.",
+            "Plugin source command `{shown}` printed `{shown_path}`, but that directory has no plugin content (expected {}/, {}/, or a commands/, skills/, agents/, hooks/, themes/, output-styles/, monitors/, SKILL.md, .mcp.json, or .lsp.json at the top level). Nothing was installed.",
             branding::PLUGIN_MANIFEST_DIR,
             branding::CLAUDE_PLUGIN_MANIFEST_DIR
         ));
@@ -265,7 +265,6 @@ fn is_plugin_content_entry(name: &str) -> bool {
             | "themes"
             | "output-styles"
             | "monitors"
-            | "workflows"
             | "SKILL.md"
             | ".mcp.json"
             | ".lsp.json"

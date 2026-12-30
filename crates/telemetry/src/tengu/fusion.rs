@@ -1,6 +1,6 @@
 //! `tengu_fusion_*` event name constants.
 //!
-//! Like `workflow`, these are string-locked but intentionally excluded from the
+//! These are string-locked but intentionally excluded from the
 //! count-locked `ALL_EVENT_NAMES` snapshot.
 
 /// Fusion run accepted and panel set resolved.

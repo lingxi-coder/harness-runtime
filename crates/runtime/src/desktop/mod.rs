@@ -119,6 +119,7 @@ pub use orchestrator::native_computer::VerifiedComputerProfile;
 use orchestrator::{ConversationOrchestrator, ProviderApiAdapter};
 use permission::gate::PermissionGate;
 
+use crate::deferred_tool_invoker::DeferredToolInvoker;
 use skill::SkillRegistry;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -438,156 +439,6 @@ fn ephemeral_session_home() -> Result<std::path::PathBuf, BuildError> {
 #[cfg(test)]
 #[path = "tests/managed_otel_env_tests.rs"]
 mod managed_otel_env_tests;
-
-/// M10 (T13): a late-bound [`lingxi_core::host::tool_invoker::ToolInvoker`] resolving the
-/// composition-root construction cycle.
-///
-/// The teammate handler is registered into the `TaskRegistry` (which needs
-/// `&mut self`, so BEFORE the registry is `Arc`-wrapped) yet must inherit the
-/// parent's `Arc<ToolRegistry>` as its tool-dispatch seam — and that registry is
-/// assembled AFTER the task registry exists (its `BuiltinToolContext` carries
-/// `task_registry.clone()`). Naively this is a cycle.
-///
-/// `DeferredToolInvoker` breaks it: it is constructed empty, injected into the
-/// teammate handler up front, and [`set`](Self::set) is called exactly once with
-/// the real `RegistryToolInvoker` after `tools` is built. This preserves the
-/// recursion-lock invariant (the teammate dispatches through the SAME
-/// `Arc<ToolRegistry>` the parent owns — `RegistryToolInvoker` stores that Arc
-/// verbatim) while satisfying the construction order. A teammate cannot dispatch
-/// a tool before `build()` returns, so the cell is always filled before first
-/// use.
-struct DeferredToolInvoker {
-    inner: std::sync::OnceLock<Arc<dyn lingxi_core::host::tool_invoker::ToolInvoker>>,
-}
-
-impl DeferredToolInvoker {
-    fn new() -> Self {
-        Self {
-            inner: std::sync::OnceLock::new(),
-        }
-    }
-
-    /// Fill the cell with the real invoker. Idempotent-safe: a second call is a
-    /// no-op (the first binding wins), matching the build-once semantics.
-    fn set(&self, invoker: Arc<dyn lingxi_core::host::tool_invoker::ToolInvoker>) {
-        let _ = self.inner.set(invoker);
-    }
-}
-
-#[async_trait::async_trait]
-impl lingxi_core::host::tool_invoker::ToolInvoker for DeferredToolInvoker {
-    fn fork_for_memory(
-        &self,
-        inherit_reads: bool,
-    ) -> Option<Arc<dyn lingxi_core::host::tool_invoker::ToolInvoker>> {
-        self.inner
-            .get()
-            .and_then(|invoker| invoker.fork_for_memory(inherit_reads))
-    }
-
-    fn trusted_session_profile(
-        &self,
-    ) -> Option<lingxi_core::host::session_context::SessionModeSnapshot> {
-        self.inner
-            .get()
-            .and_then(|invoker| invoker.trusted_session_profile())
-    }
-
-    fn durable_origin_state(
-        &self,
-    ) -> Option<lingxi_core::host::tool_invoker::ToolInvocationContextState> {
-        self.inner
-            .get()
-            .and_then(|invoker| invoker.durable_origin_state())
-    }
-
-    async fn cleanup_computer_inputs(
-        &self,
-        agent_id: lingxi_core::types::AgentId,
-        origin_session_id: Option<lingxi_core::types::SessionId>,
-    ) -> Result<(), lingxi_core::host::tool_invoker::ToolInvokerError> {
-        match self.inner.get() {
-            Some(inner) => {
-                inner
-                    .cleanup_computer_inputs(agent_id, origin_session_id)
-                    .await
-            }
-            None => Ok(()),
-        }
-    }
-
-    fn permission_mode(&self) -> Option<String> {
-        self.inner
-            .get()
-            .and_then(|invoker| invoker.permission_mode())
-    }
-
-    fn tool_is_concurrency_safe(&self, name: &str, input: &Utf16JsonProjection) -> Option<bool> {
-        self.inner
-            .get()
-            .and_then(|invoker| invoker.tool_is_concurrency_safe(name, input))
-    }
-
-    async fn invoke_supplied_detailed(
-        &self,
-        name: &str,
-        input: Utf16JsonProjection,
-        ctx: lingxi_core::host::tool_invoker::SubagentInvocationContext,
-        supplied: Arc<dyn std::any::Any + Send + Sync>,
-    ) -> Result<
-        lingxi_core::host::tool_invoker::ToolInvocationResult,
-        lingxi_core::host::tool_invoker::ToolInvokerError,
-    > {
-        match self.inner.get() {
-            Some(invoker) => {
-                invoker
-                    .invoke_supplied_detailed(name, input, ctx, supplied)
-                    .await
-            }
-            None => Err(lingxi_core::host::tool_invoker::ToolInvokerError::Internal(
-                "DeferredToolInvoker: tool dispatch attempted before build() bound the registry"
-                    .into(),
-            )),
-        }
-    }
-
-    async fn invoke_detailed(
-        &self,
-        name: &str,
-        input: Utf16JsonProjection,
-        ctx: lingxi_core::host::tool_invoker::SubagentInvocationContext,
-    ) -> Result<
-        lingxi_core::host::tool_invoker::ToolInvocationResult,
-        lingxi_core::host::tool_invoker::ToolInvokerError,
-    > {
-        match self.inner.get() {
-            Some(invoker) => invoker.invoke_detailed(name, input, ctx).await,
-            None => Err(lingxi_core::host::tool_invoker::ToolInvokerError::Internal(
-                "DeferredToolInvoker: tool dispatch attempted before build() bound the registry"
-                    .into(),
-            )),
-        }
-    }
-
-    async fn invoke(
-        &self,
-        name: &str,
-        input: Utf16JsonProjection,
-        ctx: lingxi_core::host::tool_invoker::SubagentInvocationContext,
-    ) -> Result<Utf16JsonProjection, lingxi_core::host::tool_invoker::ToolInvokerError> {
-        match self.inner.get() {
-            Some(invoker) => invoker.invoke(name, input, ctx).await,
-            None => Err(lingxi_core::host::tool_invoker::ToolInvokerError::Internal(
-                "DeferredToolInvoker: tool dispatch attempted before build() bound the registry"
-                    .into(),
-            )),
-        }
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
 
 /// Late-bound teammate system-prompt renderer. The weak reference avoids the
 /// cycle `orchestrator -> tools -> task registry -> teammate handler ->
@@ -1050,319 +901,6 @@ pub fn desktop_tool_registry(
         None,
     );
     reg
-}
-
-/// Launches `LocalWorkflow` background tasks for the `Workflow` tool by spawning
-/// through the shared [`tasks::registry::TaskRegistry`]. A named workflow uses
-/// the exact script snapshot selected by `WorkflowTool`; only an explicit
-/// `scriptPath` is read after its permission snapshot, and inline scripts use
-/// the call's own source.
-struct TaskRegistryWorkflowLauncher {
-    registry: Arc<tasks::registry::TaskRegistry>,
-    /// Project cwd that owns the session directory; fixed for the session.
-    project_cwd: std::path::PathBuf,
-    /// Live cwd shared with Bash/orchestrator and sampled for each launch.
-    current_cwd: Arc<std::sync::Mutex<std::path::PathBuf>>,
-    /// The claude home directory (e.g. `~/.claude`), used to derive
-    /// `transcriptDir = <sessionProjectDir>/<sessionId>/subagents/workflows/<runId>`.
-    lingxi_home: std::path::PathBuf,
-    /// The main session UUID (bare uuid string, no `sess:` prefix), threaded
-    /// from the composition root's `main_session_uuid` so the transcript dir
-    /// anchors on the correct session.
-    session_uuid: String,
-    /// Live provider-qualified session model selection published after the
-    /// orchestrator exists.
-    default_model_selection_provider:
-        Arc<std::sync::OnceLock<agent::handle::DefaultModelSelectionProvider>>,
-}
-
-#[async_trait::async_trait]
-impl tool_workflow::WorkflowLauncher for TaskRegistryWorkflowLauncher {
-    async fn launch(
-        &self,
-        mut spec: tool_workflow::WorkflowLaunchSpec,
-    ) -> Result<tool_workflow::WorkflowLaunched, tool_workflow::WorkflowLaunchError> {
-        // Tool-driven calls carry the live originating session; only legacy
-        // callers that omit it should fall back to the boot session.  Keeping
-        // this identity through path derivation and TaskRegistry spawn keeps
-        // late workflow settlement on the session that launched it after a
-        // Clear/Resume switch.
-        let session_uuid = spec
-            .session_uuid
-            .clone()
-            .unwrap_or_else(|| self.session_uuid.clone());
-        let cwd = self
-            .current_cwd
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let abs = |p: &str| -> std::path::PathBuf {
-            let path = std::path::Path::new(p);
-            if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                cwd.join(path)
-            }
-        };
-        // A caller-supplied scriptPath must carry the exact approval snapshot
-        // produced by `WorkflowTool::check_permissions`. Never reopen the
-        // model pathname here: a parent or leaf symlink may have retargeted
-        // since the nested Read decision.
-        let script =
-            if let Some(raw_path) = spec.script_path.as_deref().filter(|path| !path.is_empty()) {
-                let approval = spec.script_path_approval.take().ok_or_else(|| {
-                    tool_workflow::WorkflowLaunchError::Message(
-                        "Workflow scriptPath permission snapshot is missing; refusing to read it"
-                            .into(),
-                    )
-                })?;
-                let requested = abs(raw_path);
-                if approval.requested != requested {
-                    return Err(tool_workflow::WorkflowLaunchError::Message(
-                        "Workflow scriptPath changed after permission was checked".into(),
-                    ));
-                }
-                tool_workflow::read_script_path_after_permission(&approval)?
-            } else if let Some(script) = spec.resolved_workflow_script.take() {
-                script
-            } else if spec.name.as_deref().is_some_and(|name| !name.is_empty()) {
-                return Err(tool_workflow::WorkflowLaunchError::Message(
-                    "named workflow launch is missing its validated catalog snapshot".into(),
-                ));
-            } else {
-                tool_workflow::resolve_script_at(&spec, |path| std::fs::read_to_string(abs(path)))?
-            };
-        // Reject a malformed `meta` block at the tool boundary (claude-code parses
-        // + validates `meta` when the Workflow tool accepts a script). The
-        // byte-exact message surfaces to the model as the tool error.
-        workflow::validate_meta(&script).map_err(|error| match error.source_diagnostic() {
-            Some(diagnostic) => tool_workflow::WorkflowLaunchError::Source(diagnostic.clone()),
-            None => tool_workflow::WorkflowLaunchError::Message(error.to_string()),
-        })?;
-        // Determinism gate (claude-code validateInput `if (e.script && HKa(...))`):
-        // an INLINE `script` may not use Date.now()/Math.random()/new Date()
-        // (breaks resume). Author-controlled `scriptPath`/`name` files are exempt.
-        let is_inline = spec.script.as_deref().is_some_and(|s| !s.is_empty())
-            && spec
-                .script_path
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .is_none();
-        if is_inline {
-            if let Err(workflow::WorkflowError::Script(m)) = workflow::check_determinism(&script) {
-                return Err(tool_workflow::WorkflowLaunchError::Message(m));
-            }
-        }
-        if let Err(error) = workflow::validate_body(&script) {
-            let error = match error {
-                workflow::WorkflowError::Engine(message)
-                | workflow::WorkflowError::Script(message) => message,
-                workflow::WorkflowError::ScriptSource(diagnostic) => {
-                    return Err(tool_workflow::WorkflowLaunchError::Source(diagnostic));
-                }
-            };
-            let run_id = tool_workflow::mint_run_id(spec.resume_from_run_id.as_deref());
-            let workflow_name = workflow::meta_string_value(&script, "name");
-            let summary = workflow::meta_string_value(&script, "description");
-            return Ok(tool_workflow::WorkflowLaunched {
-                task_id: tasks::generate_task_id(tasks::TaskType::LocalWorkflow),
-                run_id: Some(run_id),
-                workflow_name,
-                summary,
-                error: Some(error),
-                ..Default::default()
-            });
-        }
-        // Resume gate (claude-code validateInput errorCode 3): a `resumeFromRunId`
-        // that names a STILL-RUNNING workflow is rejected — two runs sharing a run
-        // id would race on the same journal. The WorkflowTool can't reach the task
-        // registry from its `ToolUseContext`, so the gate lives here in the
-        // launcher (which owns the registry). Message byte-exact (`ED` = TaskStop).
-        if let Some(rid) = spec.resume_from_run_id.as_deref().filter(|s| !s.is_empty()) {
-            if !tool_workflow::is_valid_run_id(rid) {
-                return Err(tool_workflow::WorkflowLaunchError::Message(format!(
-                    "resumeFromRunId {rid:?} is not a workflow run id (expected wf_ followed by \
-                     at least 6 lowercase alphanumerics or dashes)"
-                )));
-            }
-            if let Some(task_id) = self.registry.find_running_workflow_by_run_id(rid).await {
-                return Err(tool_workflow::WorkflowLaunchError::Message(format!(
-                    "Workflow {rid} is still running (task {task_id}). Stop it first with \
-                     TaskStop({{taskId: \"{task_id}\"}}) before resuming."
-                )));
-            }
-        }
-
-        // Mint the run id at launch (fresh) or reuse the resume id — so it can be
-        // returned in the tool result (claude-code `runId`) for `resumeFromRunId`.
-        // A clock-nanos × per-process sequence gives a unique id (host clock use
-        // is fine — only the workflow SCRIPT is barred from the clock). The
-        // surfaced shape matches claude-code 2.1.195 `wf_${randomUUID().slice(0,12)}`
-        // = `wf_` + 8 hex + `-` + 3 hex (the first 12 chars of a v4 UUID).
-        let run_id = tool_workflow::mint_run_id(spec.resume_from_run_id.as_deref());
-        // `meta.name` → `workflowName` in the result.
-        let workflow_name = workflow::meta_string_value(&script, "name");
-        // `meta.description` → `summary` in the result (claude-code `p = c.meta.description`).
-        let summary = workflow::meta_string_value(&script, "description");
-        let task_description = summary
-            .clone()
-            .unwrap_or_else(|| "Dynamic workflow".to_string());
-        // Reserve before the first run-id-derived filesystem write. Collect
-        // every subsequent error in one block so release is unconditional.
-        let reservation = self
-            .registry
-            .try_reserve_workflow_run_id(&run_id)
-            .await
-            .map_err(|error| tool_workflow::WorkflowLaunchError::Message(error.to_string()))?;
-        let launch_result = async {
-            // Persist the script so it is editable + re-runnable via `scriptPath`
-            // (claude-code persists every invocation's script "under the session
-            // directory"). A `scriptPath` input is already on disk → return it as-is;
-            // an inline/`name` script is written under the session's workflow directory.
-            let subagents = orchestrator::transcript_paths::subagents_dir(
-                &self.lingxi_home,
-                &self.project_cwd.to_string_lossy(),
-                &session_uuid,
-            );
-            let script_path = if let Some(p) = spec.script_path.as_deref().filter(|s| !s.is_empty())
-            {
-                abs(p).to_str().map(str::to_string).ok_or_else(|| {
-                    tool_workflow::WorkflowLaunchError::Message(
-                        "workflow script path is not valid UTF-8".to_string(),
-                    )
-                })?
-            } else {
-                let session_dir = subagents.parent().ok_or_else(|| {
-                    tool_workflow::WorkflowLaunchError::Message(
-                        "cannot derive workflow session directory".to_string(),
-                    )
-                })?;
-                let dir = session_dir.join("workflows");
-                let file = dir.join(format!("{run_id}.js"));
-                std::fs::create_dir_all(&dir).map_err(|error| {
-                    tool_workflow::WorkflowLaunchError::Message(format!(
-                        "cannot create workflow script directory '{}': {error}",
-                        dir.display()
-                    ))
-                })?;
-                std::fs::write(&file, &script).map_err(|error| {
-                    tool_workflow::WorkflowLaunchError::Message(format!(
-                        "cannot persist workflow script '{}': {error}",
-                        file.display()
-                    ))
-                })?;
-                file.to_str().map(str::to_string).ok_or_else(|| {
-                    tool_workflow::WorkflowLaunchError::Message(
-                        "workflow script path is not valid UTF-8".to_string(),
-                    )
-                })?
-            };
-            // `transcriptDir` = `<sessionProjectDir>/<sessionId>/subagents/workflows/<runId>`
-            // (claude-code `Nte(runId)` → `path.join(CU() ?? _g(gr()), xt(), "subagents",
-            // "workflows", e)`). We derive via `orchestrator::transcript_paths::subagents_dir`
-            // which computes `<lingxi_home>/projects/<sanitize(cwd)>/<session_uuid>/subagents`,
-            // then append `workflows/<runId>`.
-            let transcript_dir = { subagents.join("workflows").join(&run_id) };
-            std::fs::create_dir_all(&transcript_dir).map_err(|error| {
-                tool_workflow::WorkflowLaunchError::Message(format!(
-                    "cannot create workflow transcript directory '{}': {error}",
-                    transcript_dir.display()
-                ))
-            })?;
-            let transcript_dir_wire = transcript_dir.to_str().map(str::to_string);
-            // Derive telemetry fields for tengu_workflow_launched (oracle §7).
-            // Claude keeps launch origin separate from the verbatim-builtin
-            // flag: an arbitrary scriptPath is still sourced as `scriptPath`,
-            // while a named workflow is builtin only when the resolver chose
-            // that exact bundled name and source.
-            let has_script_path = spec
-                .script_path
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .is_some();
-            let named_source = spec
-                .workflow_source
-                .as_ref()
-                .map(tool_workflow::WorkflowCatalogSource::task_source);
-            let named_builtin = matches!(
-                spec.workflow_source.as_ref(),
-                Some(tool_workflow::WorkflowCatalogSource::Builtin)
-            ) && spec.script.as_deref().is_none_or(str::is_empty);
-            let has_name = spec.name.as_deref().filter(|s| !s.is_empty()).is_some();
-            // Claude's invocation mode uses scriptPath first, then the named
-            // selector, then a standalone inline script. Keep telemetry's
-            // origin in that order when callers provide multiple selectors;
-            // a named call may still carry an explicit script body.
-            let (invocation_mode, workflow_source) = if has_script_path {
-                ("scriptPath".to_string(), "scriptPath".to_string())
-            } else if has_name {
-                (
-                    "named".to_string(),
-                    named_source.unwrap_or("custom").to_string(),
-                )
-            } else {
-                ("inline".to_string(), "inline".to_string())
-            };
-            let task_id = self
-                .registry
-                .spawn(
-                    tasks::TaskType::LocalWorkflow,
-                    tasks::TaskSpawnInput::LocalWorkflow {
-                        session_uuid: Some(session_uuid.clone()),
-                        // Display name = the script's `meta.name` (claude-code
-                        // `workflowName`), so an INLINE workflow shows its real name
-                        // in `/workflows` rather than the empty fallback; a named
-                        // workflow falls back to its saved `spec.name`.
-                        workflow_id: workflow_name
-                            .clone()
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| spec.name.clone())
-                            .unwrap_or_default(),
-                        script,
-                        resume_from_run_id: spec.resume_from_run_id.clone(),
-                        // The `args` global, serialised to a JSON string for the runtime.
-                        args: spec
-                            .args
-                            .as_ref()
-                            .map(|v| serde_json::to_string(v).unwrap_or_default()),
-                        run_id: Some(run_id.clone()),
-                        invocation_mode: Some(invocation_mode),
-                        workflow_source: Some(workflow_source),
-                        script_is_verbatim_builtin: Some(named_builtin),
-                        transcript_subdir: Some(transcript_dir.clone()),
-                        // `t.agentId != null` in claude-code: the Workflow tool stamps
-                        // the invocation source before handing the launch spec off.
-                        launched_from_subagent: spec.launched_from_subagent,
-                        tool_use_id: spec.tool_use_id.clone(),
-                        creator_teammate_name: spec.creator_teammate_name.clone(),
-                        creator_team_name: spec.creator_team_name.clone(),
-                        creator_agent_id: spec
-                            .creator_agent_id
-                            .as_deref()
-                            .and_then(lingxi_core::types::AgentId::parse_prefixed),
-                    },
-                    task_description.into(),
-                )
-                .await
-                .map_err(|e| tool_workflow::WorkflowLaunchError::Message(e.to_string()))?;
-            self.registry
-                .set_workflow_resume_metadata(&task_id, script_path.clone(), transcript_dir.clone())
-                .await
-                .map_err(|error| tool_workflow::WorkflowLaunchError::Message(error.to_string()))?;
-            Ok(tool_workflow::WorkflowLaunched {
-                task_id,
-                run_id: Some(run_id.clone()),
-                script_path: Some(script_path),
-                workflow_name,
-                summary,
-                transcript_dir: transcript_dir_wire,
-                error: None,
-            })
-        }
-        .await;
-        drop(reservation);
-        launch_result
-    }
 }
 
 /// Composition-root source of the `Stop` / `SubagentStop` hook
@@ -1883,119 +1421,6 @@ impl std::fmt::Debug for DesktopAudio {
     }
 }
 
-#[cfg(test)]
-fn resolve_workflow_size_guideline(
-    cfg: &DesktopConfig,
-    cwd: &std::path::Path,
-    managed_layers: &[lingxi_core::settings::SettingsJson],
-) -> Result<(tool_workflow::WorkflowSizeGuideline, bool, bool), lingxi_core::settings::SettingsError>
-{
-    let defaults = lingxi_core::settings::SettingsJson {
-        workflow_size_guideline: Some("medium".to_string()),
-        ..Default::default()
-    };
-    let user_settings_path = cfg.lingxi_home.join("settings.json");
-    let effective = lingxi_core::settings::Settings::load_with_layers_from_user_path(
-        lingxi_core::settings::LoadInputs {
-            env: &std::collections::BTreeMap::new(),
-            project_dir: cwd,
-            defaults,
-        },
-        lingxi_core::settings::FileLayerScope {
-            include_user: cfg.setting_source_scope.0,
-            include_project: cfg.setting_source_scope.1,
-            include_local: cfg.local_settings_enabled(),
-        },
-        lingxi_core::settings::SupplementalLayers {
-            cli_layer: cfg.flag_settings.as_ref(),
-            managed_layers,
-        },
-        Some(&user_settings_path),
-    )?;
-    let wire = effective
-        .settings
-        .workflow_size_guideline
-        .as_deref()
-        .unwrap_or("medium");
-    let guideline = tool_workflow::WorkflowSizeGuideline::from_wire(wire);
-    let source = effective
-        .effective_for("workflowSizeGuideline")
-        .and_then(|provenance| provenance.contributors.last())
-        .copied();
-    let managed = source == Some(lingxi_core::settings::tracer::Source::Managed);
-    let is_default = source == Some(lingxi_core::settings::tracer::Source::Defaults);
-    Ok((guideline, managed, is_default))
-}
-
-#[cfg(test)]
-fn resolve_workflow_session_enabled(
-    cfg: &DesktopConfig,
-    cwd: &std::path::Path,
-    managed_layers: &[lingxi_core::settings::SettingsJson],
-) -> Result<(bool, bool), lingxi_core::settings::SettingsError> {
-    let defaults = lingxi_core::settings::SettingsJson {
-        enable_workflows: Some(true),
-        ..Default::default()
-    };
-    let user_settings_path = cfg.lingxi_home.join("settings.json");
-    let effective = lingxi_core::settings::Settings::load_with_layers_from_user_path(
-        lingxi_core::settings::LoadInputs {
-            env: &std::collections::BTreeMap::new(),
-            project_dir: cwd,
-            defaults,
-        },
-        lingxi_core::settings::FileLayerScope {
-            include_user: cfg.setting_source_scope.0,
-            include_project: cfg.setting_source_scope.1,
-            include_local: cfg.local_settings_enabled(),
-        },
-        lingxi_core::settings::SupplementalLayers {
-            cli_layer: cfg.flag_settings.as_ref(),
-            managed_layers,
-        },
-        Some(&user_settings_path),
-    )?;
-    let enabled = effective.settings.enable_workflows.unwrap_or(true);
-    let managed = effective
-        .effective_for("enableWorkflows")
-        .and_then(|provenance| provenance.contributors.last())
-        .copied()
-        == Some(lingxi_core::settings::tracer::Source::Managed);
-    Ok((enabled, managed))
-}
-
-pub(super) fn resolve_workflow_size_guideline_from_effective(
-    effective: &lingxi_core::settings::EffectiveSettings,
-) -> (tool_workflow::WorkflowSizeGuideline, bool, bool) {
-    let wire = effective
-        .settings
-        .workflow_size_guideline
-        .as_deref()
-        .unwrap_or("medium");
-    let guideline = tool_workflow::WorkflowSizeGuideline::from_wire(wire);
-    let source = effective
-        .effective_for("workflowSizeGuideline")
-        .and_then(|provenance| provenance.contributors.last())
-        .copied();
-    (
-        guideline,
-        source == Some(lingxi_core::settings::tracer::Source::Managed),
-        source == Some(lingxi_core::settings::tracer::Source::Defaults),
-    )
-}
-
-pub(super) fn resolve_workflow_session_enabled_from_effective(
-    effective: &lingxi_core::settings::EffectiveSettings,
-) -> (bool, bool) {
-    let enabled = effective.settings.enable_workflows.unwrap_or(true);
-    let managed = effective
-        .effective_for("enableWorkflows")
-        .and_then(|provenance| provenance.contributors.last())
-        .copied()
-        == Some(lingxi_core::settings::tracer::Source::Managed);
-    (enabled, managed)
-}
-
 fn base_command_registry(native_defaults: bool) -> CommandRegistry {
     let mut reg = CommandRegistry::new();
     register_all_builtin_commands(&mut reg);
@@ -2099,8 +1524,6 @@ async fn desktop_command_registry(
     // `/reload-skills` (batch 8) mutates it live so a reload refreshes the set
     // the rest of the session sees.
     shared_registry: Arc<RwLock<CommandRegistry>>,
-    workflow_tool: Arc<tool_workflow::WorkflowTool>,
-    workflow_command_snapshot: Arc<crate::workflow_catalog::WorkflowCommandSnapshot>,
     tools: Arc<ToolRegistry>,
 ) -> Result<CommandRegistry, lingxi_core::settings::SettingsError> {
     let mut reg = base_command_registry(native_defaults);
@@ -2154,14 +1577,11 @@ async fn desktop_command_registry(
         gates.safe_mode,
         disable_agent_view,
     );
-    let prepare_workflows = workflow_command_snapshot.prepare_reload(workflow_tool.clone());
     let media_tools = tools.clone();
     let reload_finalizer: command_api::builtins::reload_skills::PrepareReload =
         Arc::new(move || {
-            let publish = prepare_workflows();
             let tools = media_tools.clone();
             Box::new(move |registry| {
-                publish(registry);
                 crate::media_skill::register_media_skill_for_tools(registry, tools);
             })
         });
@@ -2719,15 +2139,6 @@ pub struct DesktopRuntime {
     /// The desktop task registry shared with the tool context (the TUI / a
     /// transport wraps it in a poller to read live background-task state).
     pub task_registry: Arc<tasks::registry::TaskRegistry>,
-    /// Test-only handle to the exact Workflow tool registered by the desktop
-    /// composition root. Keeping this observable lets the composition test
-    /// exercise the live permission gate rather than a separately-built tool.
-    #[cfg(test)]
-    pub(crate) wired_workflow_tool: Arc<tool_workflow::WorkflowTool>,
-    /// Event-driven lifecycle/progress feed for the interactive TUI. Hosts
-    /// take this receiver once and merge it into their existing TurnEvent
-    /// channel; a host that does not render a TUI may simply drop it.
-    pub workflow_events: Option<tokio::sync::mpsc::UnboundedReceiver<DesktopWorkflowEvent>>,
     /// M10: the per-session coordinator team registry. One is constructed per
     /// `build()` regardless of mode so the status feed (and the PHASE-2 command
     /// router) always have a handle to read; it is observable but empty (no
@@ -3254,67 +2665,6 @@ impl DesktopRuntime {
                 ordinary_turn_succeeded,
             )
             .await
-    }
-}
-
-/// Push-only workflow updates emitted by the desktop composition root.
-///
-/// The registry remains authoritative for snapshots and control operations;
-/// this feed only removes the old timer/polling dependency from the live TUI
-/// path. It intentionally carries the task runtime's structured progress DTO
-/// instead of depending on a presentation crate.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DesktopWorkflowEvent {
-    /// One structured phase/agent update from a running workflow.
-    Progress {
-        task_id: String,
-        run_id: String,
-        progress: tasks::handlers::local_workflow::WorkflowProgressUpdate,
-    },
-    /// A workflow task transitioned to a new registry status.
-    Status {
-        task_id: String,
-        status: tasks::TaskStatus,
-    },
-}
-
-struct DesktopWorkflowEventSink {
-    registry: Arc<tasks::registry_status_sink::RegistryStatusSink>,
-    tx: tokio::sync::mpsc::UnboundedSender<DesktopWorkflowEvent>,
-}
-
-#[async_trait::async_trait]
-impl tasks::handlers::TaskStatusSink for DesktopWorkflowEventSink {
-    async fn set_status(&self, task_id: &str, status: tasks::TaskStatus) {
-        tasks::handlers::TaskStatusSink::set_status(&*self.registry, task_id, status).await;
-        let _ = self.tx.send(DesktopWorkflowEvent::Status {
-            task_id: task_id.to_owned(),
-            status,
-        });
-    }
-
-    async fn is_registered(&self, task_id: &str) -> bool {
-        tasks::handlers::TaskStatusSink::is_registered(&*self.registry, task_id).await
-    }
-
-    async fn is_terminal(&self, task_id: &str) -> bool {
-        tasks::handlers::TaskStatusSink::is_terminal(&*self.registry, task_id).await
-    }
-}
-
-#[async_trait::async_trait]
-impl tasks::handlers::local_workflow::WorkflowProgressSink for DesktopWorkflowEventSink {
-    async fn emit_workflow_progress(
-        &self,
-        task_id: &str,
-        run_id: &str,
-        progress: tasks::handlers::local_workflow::WorkflowProgressUpdate,
-    ) {
-        let _ = self.tx.send(DesktopWorkflowEvent::Progress {
-            task_id: task_id.to_owned(),
-            run_id: run_id.to_owned(),
-            progress,
-        });
     }
 }
 
@@ -3941,18 +3291,6 @@ fn load_effective_settings_for_config(
     cfg: &DesktopConfig,
     managed_snapshot: Option<&settings_watch::ManagedSettingsSnapshot>,
 ) -> Result<lingxi_core::settings::EffectiveSettings, lingxi_core::settings::SettingsError> {
-    load_effective_settings_for_config_with_defaults(
-        cfg,
-        managed_snapshot,
-        lingxi_core::settings::schema::SettingsJson::default(),
-    )
-}
-
-fn load_effective_settings_for_config_with_defaults(
-    cfg: &DesktopConfig,
-    managed_snapshot: Option<&settings_watch::ManagedSettingsSnapshot>,
-    defaults: lingxi_core::settings::SettingsJson,
-) -> Result<lingxi_core::settings::EffectiveSettings, lingxi_core::settings::SettingsError> {
     let (include_user, include_project) = if cfg.restricted {
         (false, false)
     } else {
@@ -3968,7 +3306,7 @@ fn load_effective_settings_for_config_with_defaults(
             include_local: cfg.local_settings_enabled(),
         },
         &env,
-        defaults,
+        lingxi_core::settings::SettingsJson::default(),
     )
 }
 
@@ -4235,18 +3573,6 @@ fn load_merged_attribution(
         attribution.and_then(|a| a.pr),
         eff.settings.include_co_authored_by,
     ))
-}
-
-/// Load `settings.workflowKeywordTriggerEnabled`. The default remains off,
-/// matching Claude Code's optional setting.
-fn load_merged_workflow_keyword_trigger_enabled(
-    project_dir: &std::path::Path,
-) -> Result<bool, lingxi_core::settings::SettingsError> {
-    load_merged_settings(project_dir).map(|eff| {
-        eff.settings
-            .workflow_keyword_trigger_enabled
-            .unwrap_or(false)
-    })
 }
 
 /// Load the merged `settings.skipWebFetchPreflight` (project + user + env layers)
@@ -5228,7 +4554,6 @@ pub struct PluginRefreshCounts {
 /// because plugins are materialised after the orchestrator is constructed.
 struct DesktopRepoRootReloader {
     registry: Arc<RwLock<CommandRegistry>>,
-    workflow_command_snapshot: Arc<crate::workflow_catalog::WorkflowCommandSnapshot>,
     cwd: std::path::PathBuf,
     lingxi_home: std::path::PathBuf,
     managed_dir: Option<std::path::PathBuf>,
@@ -5245,7 +4570,6 @@ struct DesktopRepoRootReloader {
     prompt_directory_capabilities: PromptDirectoryCapabilities,
     prompt_roots: RwLock<Vec<std::path::PathBuf>>,
     catalog_reload_lock: tokio::sync::Mutex<()>,
-    reload_finalizer: OnceLock<command_api::builtins::reload_skills::PrepareReload>,
     registered_roots: Arc<RwLock<Vec<std::path::PathBuf>>>,
     plugin_runtime: Arc<RwLock<Option<Arc<PluginRuntime>>>>,
 }
@@ -5258,14 +4582,12 @@ impl DesktopRepoRootReloader {
         native_skill_roots: Vec<std::path::PathBuf>,
         safe_mode: bool,
         bare: bool,
-        workflow_command_snapshot: Arc<crate::workflow_catalog::WorkflowCommandSnapshot>,
         agent_catalog: Arc<RwLock<Vec<agent::AgentDefinition>>>,
         prompt_directory_capabilities: PromptDirectoryCapabilities,
         initial_prompt_roots: Vec<std::path::PathBuf>,
     ) -> Self {
         Self {
             registry,
-            workflow_command_snapshot,
             cwd,
             lingxi_home,
             managed_dir: Some(crate::desktop::settings_watch::managed_settings_dir()),
@@ -5279,7 +4601,6 @@ impl DesktopRepoRootReloader {
             prompt_directory_capabilities,
             prompt_roots: RwLock::new(initial_prompt_roots),
             catalog_reload_lock: tokio::sync::Mutex::new(()),
-            reload_finalizer: OnceLock::new(),
             registered_roots: Arc::new(RwLock::new(Vec::new())),
             plugin_runtime: Arc::new(RwLock::new(None)),
         }
@@ -5292,10 +4613,6 @@ impl DesktopRepoRootReloader {
 
     fn registered_roots(&self) -> Arc<RwLock<Vec<std::path::PathBuf>>> {
         self.registered_roots.clone()
-    }
-
-    fn set_reload_finalizer(&self, finalizer: command_api::builtins::reload_skills::PrepareReload) {
-        let _ = self.reload_finalizer.set(finalizer);
     }
 
     async fn set_plugin_runtime(&self, runtime: Option<Arc<PluginRuntime>>) {
@@ -5343,7 +4660,7 @@ impl lingxi_core::host::RepoRootReloader for DesktopRepoRootReloader {
                 .collect::<Vec<_>>();
             self.append_nested_skill_dirs(&mut additional_skill_dirs)
                 .await;
-            let handler = self.live_prompt_reload_handler(
+            let handler = self.prompt_reload_handler(
                 self.registry.clone(),
                 &additional_skill_dirs,
                 &command_dirs,
@@ -5385,9 +4702,6 @@ impl lingxi_core::host::RepoRootReloader for DesktopRepoRootReloader {
                     .push("plugin catalog is disabled in this runtime".to_string()),
             }
         }
-        if request.reload_skills || request.reload_plugins {
-            self.workflow_command_snapshot.refresh().await;
-        }
         outcome
     }
 }
@@ -5405,7 +4719,6 @@ impl lingxi_core::host::RepoRootReloader for DesktopRepoRootReloader {
 /// of the plugin-agent catalog portion.
 pub struct PluginRuntime {
     manager: Arc<plugin::PluginManager>,
-    workflow_command_snapshot: Arc<crate::workflow_catalog::WorkflowCommandSnapshot>,
     load_order: RwLock<Vec<lingxi_core::types::PluginId>>,
     analytics_bus: Arc<telemetry::AnalyticsBus>,
     plugins_dir: std::path::PathBuf,
@@ -5553,7 +4866,6 @@ impl PluginRuntime {
             }
         }
         if counts.errors > 0 {
-            self.workflow_command_snapshot.refresh().await;
             return counts;
         }
         self.load_order.write().await.clear();
@@ -5585,7 +4897,6 @@ impl PluginRuntime {
             }
         }
         counts.mcp = self.manager.registered_plugin_mcp_count().await;
-        self.workflow_command_snapshot.refresh().await;
         counts
     }
 }

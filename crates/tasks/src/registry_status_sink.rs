@@ -201,16 +201,6 @@ impl TaskStatusSink for RegistryStatusSink {
         }
     }
 
-    async fn set_workflow_outcome(
-        &self,
-        task_id: &str,
-        outcome: lingxi_core::host::task_registry::WorkflowTerminalOutcome,
-    ) {
-        if let Some(reg) = self.registry() {
-            reg.set_workflow_outcome(task_id, outcome).await;
-        }
-    }
-
     async fn set_fusion_outcome(&self, task_id: &str, run_id: String, final_text: String) {
         if let Some(reg) = self.registry() {
             reg.set_fusion_outcome(task_id, run_id, final_text).await;
@@ -264,20 +254,6 @@ impl TaskStatusSink for RegistryStatusSink {
                 .await;
         } else {
             self.set_fusion_outcome(task_id, run_id, final_text).await;
-            self.set_status(task_id, status).await;
-        }
-    }
-
-    async fn finish_workflow_terminal(
-        &self,
-        task_id: &str,
-        outcome: lingxi_core::host::task_registry::WorkflowTerminalOutcome,
-        status: TaskStatus,
-    ) {
-        if let Some(reg) = self.registry() {
-            let _ = reg.finish_workflow_terminal(task_id, outcome, status).await;
-        } else {
-            self.set_workflow_outcome(task_id, outcome).await;
             self.set_status(task_id, status).await;
         }
     }

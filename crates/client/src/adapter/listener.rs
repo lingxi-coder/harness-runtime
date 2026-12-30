@@ -27,7 +27,7 @@
 
 use std::sync::Arc;
 
-use crate::protocol::{events::ClientEvent, listings::WorkflowProgressDto};
+use crate::protocol::events::ClientEvent;
 use async_trait::async_trait;
 
 use crate::adapter::sink::ClientEventSink;
@@ -52,20 +52,6 @@ pub trait ClientEventListener: Send + Sync {
     /// Implementations must be cheap / non-blocking with respect to the engine
     /// task — they typically enqueue onto the host UI's event stream.
     async fn on_event(&self, event: ClientEvent);
-
-    /// Deliver one structured workflow progress update directly to the host.
-    ///
-    /// This deliberately stays outside [`ClientEvent`]: that enum is already
-    /// close to UniFFI's fixed metadata limit, while a dedicated callback also
-    /// makes the live child-event channel explicit instead of encouraging
-    /// clients to reconstruct state from transcript events.
-    async fn on_workflow_progress(
-        &self,
-        _origin_session_id: String,
-        _task_id: String,
-        _run_id: String,
-        _progress: WorkflowProgressDto,
-    );
 }
 
 /// Bridges a foreign [`ClientEventListener`] to the adapter's transport-agnostic
@@ -116,7 +102,7 @@ mod tests {
 
     use crate::adapter::sink::ClientEventSink;
 
-    use super::{ClientEventListener, ListenerSink, WorkflowProgressDto};
+    use super::{ClientEventListener, ListenerSink};
 
     /// A host-fake [`ClientEventListener`] that records every delivered event —
     /// the off-device stand-in for a Swift/Kotlin listener (plan F3-02).
@@ -127,14 +113,6 @@ mod tests {
 
     #[async_trait]
     impl ClientEventListener for FakeListener {
-        async fn on_workflow_progress(
-            &self,
-            _: String,
-            _: String,
-            _: String,
-            _: WorkflowProgressDto,
-        ) {
-        }
         async fn on_event(&self, event: ClientEvent) {
             self.received.lock().await.push(event);
         }

@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use futures::FutureExt;
 use lingxi_core::host::{
     ModelAttemptContext, ModelAttemptRegistrationId, ModelAttemptRun, ModelAttemptStage,
-    WorkflowOutputScope, WorkflowOutputScopes,
+    TurnOutputScope, TurnOutputScopes,
 };
 use llm_runtime::{LlmError, ModelAttemptUsageCompleteness};
 use std::{
@@ -25,7 +25,7 @@ pub(crate) struct DesktopFusionAttempts {
     budget: Arc<cost::BudgetEnforcer>,
     tracker: Arc<cost::CostTracker>,
     prices: Arc<cost::PricingCatalog>,
-    outputs: Arc<dyn WorkflowOutputScopes>,
+    outputs: Arc<dyn TurnOutputScopes>,
     profiles: ProfilePermits,
     registry: Mutex<HashMap<ModelAttemptRegistrationId, Weak<RunAuthority>>>,
 }
@@ -43,7 +43,7 @@ struct PinnedRoute {
 
 struct RunAuthority {
     captured: fusion::FusionAttemptRegistration,
-    output: WorkflowOutputScope,
+    output: TurnOutputScope,
     tracker: Arc<cost::CostTracker>,
     budget: Arc<cost::BudgetEnforcer>,
     profiles: ProfilePermits,
@@ -201,7 +201,7 @@ impl DesktopFusionAttempts {
         budget: Arc<cost::BudgetEnforcer>,
         tracker: Arc<cost::CostTracker>,
         prices: Arc<cost::PricingCatalog>,
-        outputs: Arc<dyn WorkflowOutputScopes>,
+        outputs: Arc<dyn TurnOutputScopes>,
     ) -> Arc<Self> {
         Arc::new(Self {
             service: Arc::downgrade(&service),

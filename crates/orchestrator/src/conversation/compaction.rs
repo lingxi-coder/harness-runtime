@@ -3941,11 +3941,6 @@ impl ConversationOrchestrator {
             ),
             std::sync::atomic::Ordering::Relaxed,
         );
-        // Feed the shared workflow `budget.spent()` pool: this is the single
-        // per-response chokepoint both turn drivers call, so adding the
-        // response's output tokens here accumulates the main-loop side of the
-        // pool. A launched workflow's subagents add their output tokens to the
-        // same `Arc`, so `budget.spent()` reads main loop + all workflows.
         if self.model_runtime.output_scopes.is_none() {
             self.compaction_runtime.output_token_pool.fetch_add(
                 usage
@@ -4008,19 +4003,13 @@ impl ConversationOrchestrator {
         }))
     }
 
-    /// The shared output-token pool backing a launched workflow's
-    /// `budget.spent()`. The composition root hands the returned `Arc` to the
-    /// `LocalWorkflowHandler` so the script's `spent()` reflects the union of
-    /// main-loop and all-workflow output tokens. See [`Self::output_token_pool`].
+    /// Cumulative main-loop output for sessions without scoped accounting.
     #[must_use]
     pub fn output_token_pool(&self) -> Arc<std::sync::atomic::AtomicU64> {
         self.compaction_runtime.output_token_pool.clone()
     }
 
-    /// The turn-start output baseline (claude-code `xtr`) backing a launched
-    /// workflow's turn-relative `budget.spent()`. The composition root hands this
-    /// `Arc` to the `LocalWorkflowHandler` (snapshotted at workflow spawn). See
-    /// [`Self::turn_start_output_baseline`].
+    /// Snapshot of the output pool when the current turn began.
     #[must_use]
     pub fn turn_start_output_baseline(&self) -> Arc<std::sync::atomic::AtomicU64> {
         self.compaction_runtime.turn_start_output_baseline.clone()

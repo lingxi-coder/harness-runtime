@@ -279,7 +279,7 @@ impl DurableHarness {
             },
             tracker.clone(),
         ));
-        let outputs = budget.workflow_output_scopes();
+        let outputs = budget.turn_output_scopes();
         let scope = outputs
             .begin_turn(
                 session,
@@ -659,7 +659,7 @@ async fn desktop_attempt_registration_allows_pick_when_optional_synthesis_is_una
         harness.authority.budget.clone(),
         harness.authority.tracker.clone(),
         Arc::new(cost::PricingCatalog::empty().with_entry(route().pricing)),
-        harness.authority.budget.workflow_output_scopes(),
+        harness.authority.budget.turn_output_scopes(),
     );
     let registered = host
         .register(captured)
@@ -781,7 +781,7 @@ fn desktop_attempt_service_hook_backedge_is_weak() {
     ));
     let weak_service = Arc::downgrade(&service);
     let (tracker, budget) = tracker_and_budget();
-    let outputs = budget.workflow_output_scopes();
+    let outputs = budget.turn_output_scopes();
     let host = DesktopFusionAttempts::new(
         service.clone(),
         budget,
@@ -1064,7 +1064,7 @@ impl fusion::FusionAttemptLivePolicy for Live {
     }
 }
 struct Output(lingxi_core::types::SessionId, lingxi_core::types::MessageId);
-impl lingxi_core::host::WorkflowOutputAccount for Output {
+impl lingxi_core::host::TurnOutputAccount for Output {
     fn session_id(&self) -> lingxi_core::types::SessionId {
         self.0
     }
@@ -1076,7 +1076,7 @@ impl lingxi_core::host::WorkflowOutputAccount for Output {
     }
     fn record_legacy(
         &self,
-        _: lingxi_core::host::WorkflowOutputEventId,
+        _: lingxi_core::host::TurnOutputEventId,
         _: u64,
     ) -> Result<(), lingxi_core::host::BudgetError> {
         Ok(())
@@ -1086,7 +1086,7 @@ impl lingxi_core::host::WorkflowOutputAccount for Output {
 async fn authority() -> Arc<RunAuthority> {
     let (tracker, budget) = tracker_and_budget();
     let session = tracker.session_id().await;
-    let output = WorkflowOutputScope::new(Arc::new(Output(
+    let output = TurnOutputScope::new(Arc::new(Output(
         session,
         lingxi_core::types::MessageId::new(),
     )));

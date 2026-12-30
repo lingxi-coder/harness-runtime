@@ -9,8 +9,8 @@ use crate::{OrchestratorConfig, ProviderApiAdapter, TurnOutcome};
 use async_trait::async_trait;
 use lingxi_core::host::instructions::InstructionRendering;
 use lingxi_core::host::{
-    BudgetError, FileSystem, OutputStream, WorkflowOutputAccount, WorkflowOutputEventId,
-    WorkflowOutputScope, WorkflowOutputScopes,
+    BudgetError, FileSystem, OutputStream, TurnOutputAccount, TurnOutputEventId, TurnOutputScope,
+    TurnOutputScopes,
 };
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use lingxi_core::types::{ContentBlock, ConversationMessage, MessageId, SessionId, ToolUseId};
@@ -277,7 +277,7 @@ struct OutputAccount {
     generation: MessageId,
 }
 
-impl WorkflowOutputAccount for OutputAccount {
+impl TurnOutputAccount for OutputAccount {
     fn session_id(&self) -> SessionId {
         self.session
     }
@@ -287,14 +287,14 @@ impl WorkflowOutputAccount for OutputAccount {
     fn spent(&self) -> u64 {
         0
     }
-    fn record_legacy(&self, _: WorkflowOutputEventId, _: u64) -> Result<(), BudgetError> {
+    fn record_legacy(&self, _: TurnOutputEventId, _: u64) -> Result<(), BudgetError> {
         Ok(())
     }
 }
 
 #[derive(Default)]
 struct CaptureScopes {
-    current: StdMutex<Option<WorkflowOutputScope>>,
+    current: StdMutex<Option<TurnOutputScope>>,
     cancel_on_capture: StdMutex<Option<CancellationToken>>,
     cancelled_captures: AtomicUsize,
     reject_with_cancel: StdMutex<Option<CancellationToken>>,
@@ -302,13 +302,13 @@ struct CaptureScopes {
 }
 
 #[async_trait]
-impl WorkflowOutputScopes for CaptureScopes {
+impl TurnOutputScopes for CaptureScopes {
     async fn ensure_current(
         &self,
         session: SessionId,
         generation: MessageId,
         max: Option<u64>,
-    ) -> Result<WorkflowOutputScope, BudgetError> {
+    ) -> Result<TurnOutputScope, BudgetError> {
         if let Some(scope) = self.current.lock().unwrap().clone() {
             return Ok(scope);
         }
@@ -320,8 +320,8 @@ impl WorkflowOutputScopes for CaptureScopes {
         session: SessionId,
         generation: MessageId,
         _: Option<u64>,
-    ) -> Result<WorkflowOutputScope, BudgetError> {
-        let scope = WorkflowOutputScope::new(Arc::new(OutputAccount {
+    ) -> Result<TurnOutputScope, BudgetError> {
+        let scope = TurnOutputScope::new(Arc::new(OutputAccount {
             session,
             generation,
         }));
@@ -329,7 +329,7 @@ impl WorkflowOutputScopes for CaptureScopes {
         Ok(scope)
     }
 
-    fn capture(&self, session: SessionId) -> Result<WorkflowOutputScope, BudgetError> {
+    fn capture(&self, session: SessionId) -> Result<TurnOutputScope, BudgetError> {
         // Both drivers call this after preparing context and before provider
         // admission. Unlike the rejection seam below, return a valid scope so
         // the ordinary Code cancellation gate must stop physical dispatch.
@@ -512,7 +512,7 @@ impl Fixture {
         .with_session_id(session_id)
         .with_config_home(home.clone())
         .with_mid_turn_input(steering.clone())
-        .with_workflow_output_scopes(capture_scopes.clone())
+        .with_turn_output_scopes(capture_scopes.clone())
         .with_jsonl_writer(durable_writer(
             fs.clone(),
             &transcript,
@@ -648,7 +648,7 @@ impl Fixture {
         .expect("cold resume the actual durable transcript")
         .with_config_home(self.home.clone())
         .with_mid_turn_input(self.steering.clone())
-        .with_workflow_output_scopes(self.capture_scopes.clone());
+        .with_turn_output_scopes(self.capture_scopes.clone());
         cold.streaming_api = self.adapter.clone();
         self.orch = ConversationOrchestrator::into_shared(cold);
         self.orch.session.lock().await.model_profile = Some(PROFILE.into());

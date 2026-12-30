@@ -248,7 +248,7 @@ mod tests {
         ));
         drop(
             budget
-                .workflow_output_scopes()
+                .turn_output_scopes()
                 .begin_turn(session, lingxi_core::types::MessageId::new(), Some(100))
                 .await
                 .unwrap(),
@@ -314,7 +314,7 @@ mod tests {
     #[tokio::test]
     async fn retention_cache_core_is_unpinned_but_external_tracker_and_output_views_pin() {
         let (tracker, budget, session, gate, _) = fixture().await;
-        let scopes = budget.workflow_output_scopes();
+        let scopes = budget.turn_output_scopes();
         let scope = Arc::new(scopes.capture(session).unwrap());
         let weak = Arc::downgrade(&scope);
         assert!(tracker
@@ -390,7 +390,7 @@ mod tests {
             .unwrap();
         token.begin_close().unwrap();
         token.finalize().await.unwrap();
-        assert!(budget.workflow_output_scopes().capture(session).is_err());
+        assert!(budget.turn_output_scopes().capture(session).is_err());
         assert!(tracker.ledger.existing_entry(session).is_none());
         assert!(!gate.retention_gate().is_live());
         drop(
@@ -409,7 +409,7 @@ mod tests {
         assert_eq!(tracker.total_nano_usd().await, 42);
         assert_eq!(
             budget
-                .workflow_output_scopes()
+                .turn_output_scopes()
                 .ensure_current(session, lingxi_core::types::MessageId::new(), Some(100))
                 .await
                 .unwrap()

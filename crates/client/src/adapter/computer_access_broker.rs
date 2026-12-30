@@ -240,7 +240,7 @@ impl ComputerAccessBroker {
     }
 
     /// Remove only requests whose owning tool has dropped its reply receiver.
-    /// A new Agent owner or a background workflow keeps its live request.
+    /// A new Agent owner or a background task keeps its live request.
     pub async fn cancel_closed(&self) -> usize {
         let mut pending = self.pending.lock().await;
         let before = pending.len();

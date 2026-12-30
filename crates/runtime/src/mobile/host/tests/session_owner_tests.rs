@@ -549,15 +549,6 @@ fn cancelled_assembly_retires_the_partially_built_owner() {
                 std::future::pending::<()>().await;
             }
         }
-
-        async fn on_workflow_progress(
-            &self,
-            _origin_session_id: String,
-            _task_id: String,
-            _run_id: String,
-            _progress: client::protocol::listings::WorkflowProgressDto,
-        ) {
-        }
     }
 
     let tmp = tempfile::tempdir().unwrap();

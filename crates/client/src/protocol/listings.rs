@@ -530,62 +530,6 @@ pub struct SessionAgentMessageRowDto {
     pub api_error_json: Option<String>,
 }
 
-/// Connection-scoped live workflow/subagent progress row.
-///
-/// This mirrors Claude Code's `workflow_agent` reducer shape closely enough for
-/// clients to key by `(run_id, index)` and update a row in place while keeping
-/// every field UniFFI-friendly.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct WorkflowProgressDto {
-    pub kind: String,
-    pub index: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phase_index: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phase_title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fallback_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_use_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub queued_at_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_at_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_progress_at_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attempt: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_attempt_reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_calls: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_tool_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_tool_summary: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_preview: Option<String>,
-}
-
 // ── Slash commands ───────────────────────────────────────────────────────────
 
 /// One slash-command catalog entry — the display-relevant fields of
@@ -792,18 +736,14 @@ pub struct DoctorSummaryDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TaskRowDto {
-    /// 9-char `[bartwmdksfe][0-9a-z]{8}` task id.
+    /// 9-character task id.
     pub task_id: String,
-    /// Task type wire string (one of the 7 byte-locked variants).
+    /// Task type wire string.
     pub task_type: String,
     /// Task status.
     pub status: TaskStatusDto,
     /// Human-readable description.
     pub description: crate::protocol::text::ClientTextDto,
-    /// Whether this row represents a paused local workflow that can be
-    /// resumed through the explicit `ResumeWorkflow` command.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub can_resume: bool,
     /// Wall-clock start time, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at_ms: Option<u64>,

@@ -195,4 +195,7 @@
 /// to computer-access records. The JSON fields are optional, but the generated
 /// UniFFI request/response record layouts change. Native libraries and generated
 /// Kotlin/Swift bindings must be regenerated and shipped together.
-pub const CLIENT_PROTOCOL_VERSION: &str = "34.0.0";
+/// Version 35 removes the script-resume command, its event, the associated
+/// progress callback, and obsolete task and permission fields. The Agent
+/// icon now identifies the tool it represents. Regenerate both native bindings.
+pub const CLIENT_PROTOCOL_VERSION: &str = "35.0.0";

@@ -64,7 +64,6 @@ mod tests {
                         is_preload: false,
                         main_loop_model: None,
                         available_tool_names: names,
-                        workflow_authoring_base_allowed: false,
                     },
                 )
                 .unwrap()

@@ -38,7 +38,6 @@ pub const RESTRICTED_DEFAULT_BUILTIN_DENY: &[&str] = &[
     "REPL",
     "RemoteTrigger",
     "WebFetch",
-    "Workflow",
 ];
 
 /// Session-owned presentation for native headless children. The host supplies

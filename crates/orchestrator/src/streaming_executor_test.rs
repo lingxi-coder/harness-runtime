@@ -3483,7 +3483,6 @@ mod tests {
         let names = [
             "Skill",
             "ListAgents",
-            "Workflow",
             "ReadNotifications",
             "StructuredOutput",
         ];

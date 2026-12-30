@@ -36,6 +36,7 @@ def host_body(body, model):
     for source, target in BRANDING:
         body = body.replace(source, target)
     body = expected_host_body(body)
+    body = body.replace("the Agent tool, workflows, or deep-research", "the Agent tool")
     assert body.count(FAST_SWITCH) == 1
     body = body.replace(FAST_SWITCH, ". It can be toggled with /fast.")
     assert body.count(NATIVE_EDIT) == int(model in {"claude-fable-5-2", "claude-mythos-5-2"})
@@ -94,19 +95,19 @@ def tool_cases(root, binary):
             files.append({"tool": tool, "lean": lean, "output": explicit[tool]})
         full = descriptions("all")
         default = descriptions("default")
-        for name in ("Agent", "Bash", "ListAgents", "ScheduleWakeup", "Skill", "Workflow"):
+        for name in ("Agent", "Bash", "ListAgents", "ScheduleWakeup", "Skill"):
             assert full[name] == default[name]
         full["ToolSearch"] = default["ToolSearch"]
         catalog[model] = {name: sha(full[name]) for name in (
             "Agent", "Bash", "CronCreate", "CronDelete", "CronList", "EnterWorktree",
             "ExitWorktree", "ListAgents", "Monitor", "ScheduleWakeup", "SendMessage",
-            "Skill", "ToolSearch", "Workflow",
+            "Skill", "ToolSearch",
         )}
     # Lean with reminder tags instead of system turns.
     catalog["claude-opus-4-8"] = {
         item["name"]: sha(item["description"]) for item in json.loads(
             (root / "default/claude-opus-4-8/request-01.json").read_bytes()
-        )["tools"] if item["name"] in ("Agent", "Bash", "Skill", "ToolSearch", "Workflow")
+        )["tools"] if item["name"] in ("Agent", "Bash", "Skill", "ToolSearch")
     }
     return {"file_and_task": files, "catalog": catalog}
 

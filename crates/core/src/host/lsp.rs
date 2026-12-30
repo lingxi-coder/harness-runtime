@@ -258,7 +258,7 @@ pub trait NewDiagnosticsSource: Send + Sync {
     /// Release any workspace-scoped resources owned by this source.
     ///
     /// Most sources are passive views over a process-wide registry and need no
-    /// cleanup. Mobile workflow sources override this hook so the final agent
+    /// cleanup. Mobile workspace sources override this hook so the final agent
     /// using an app workspace shuts down its LSP child and clears diagnostics.
     async fn close(&self) {}
 }

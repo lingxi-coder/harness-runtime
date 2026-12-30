@@ -451,7 +451,7 @@ mod tests {
     #[test]
     fn only_local_agent_tasks_count_as_a_live_fork() {
         let mut t = task("running", Some("s"));
-        t.task_type = "local_workflow".into();
+        t.task_type = "local_bash".into();
         assert!(!has_live_fork(&[t], &"s".into()));
     }
 

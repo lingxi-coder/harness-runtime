@@ -16,7 +16,7 @@ pub use crate::tool_trait::generated_builtin_result;
 /// A stub `FileSystem` that panics on general-purpose methods.
 ///
 /// Security-sensitive root-confined methods use the production on-disk helper
-/// so cron/workflow-style tests exercise real no-follow/atomic behavior. Other
+/// so cron tests exercise real no-follow/atomic behavior. Other
 /// methods remain fail-fast to expose accidental test dependencies.
 pub struct PanickingFs;
 
@@ -558,7 +558,7 @@ pub fn make_stub_http() -> Arc<dyn lingxi_core::host::http::HttpTransport> {
     Arc::new(PanickingHttp)
 }
 
-// ===== M4-04 workflow-tool test stubs =======================================
+// ===== M4-04 worktree test stubs =======================================
 
 use lingxi_core::host::worktree::{
     WorktreeChangeSummary, WorktreeError, WorktreeHandle, WorktreeInfo, WorktreeManager,

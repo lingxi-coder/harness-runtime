@@ -28,7 +28,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-TOOL_NAMES = ["AskUserQuestion", "Agent", "Skill", "Task", "Workflow", "Bash",
+TOOL_NAMES = ["AskUserQuestion", "Agent", "Skill", "Task", "Bash",
               "Read", "Edit", "Write", "Grep", "Glob", "TodoWrite"]
 BRAND = [("LINGXI.md", "CLAUDE.md"), ("~/.lingxi", "~/.claude"),
          (".lingxi/", ".claude/"), ("LingXi", "Claude Code"),

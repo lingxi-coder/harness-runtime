@@ -873,14 +873,7 @@ mod tests {
             prepare_app_config(no_gate, profile()),
             Err(AppInvocationError::MissingPermissionGate)
         ));
-        for tool in [
-            "Agent",
-            "Skill",
-            "Workflow",
-            "McpAuth",
-            "LocalApp",
-            "StructuredOutput",
-        ] {
+        for tool in ["Agent", "Skill", "McpAuth", "LocalApp", "StructuredOutput"] {
             let mut profile = profile();
             profile.tool_policy.builtin_tools.insert(tool.into());
             assert!(matches!(

@@ -682,7 +682,6 @@ impl MockTaskRegistryHandle {
             "local_agent" => 'a',
             "remote_agent" => 'r',
             "in_process_teammate" => 't',
-            "local_workflow" => 'w',
             "monitor_mcp" => 'm',
             "dream" => 'd',
             "local_fusion" => 'f',

@@ -7,20 +7,9 @@
     "notes": "Contains only observable contracts and short public UI fragments; no binary or private source is embedded."
   },
   "pinned_contracts": {
-    "ultracode": {
-      "transitions": ["enter", "sparse", "exit"],
-      "default_sparse_cadence": 10,
-      "keyword": "ultracode"
-    },
     "observer": {
       "fields": ["observer", "observerMessage", "observeSubagents"],
       "default_max_depth": 3
-    },
-    "deep_research": {
-      "manual_only": true,
-      "stages": ["Scope", "Search", "Fetch", "Verify", "Synthesize"],
-      "votes_per_claim": 3,
-      "max_fetch": 15
     },
     "opus_5_bash_addition": "Command output is displayed to you, not reliably to the user.",
     "mcp_get_help": "Unapproved .mcp.json servers are shown as Pending approval and not connected to; approved servers are health-checked.",

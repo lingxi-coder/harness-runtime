@@ -1717,7 +1717,7 @@ impl FusionOrchestrator {
     /// decode a real, usage-bearing response left `realized_nano_usd`
     /// (priced from `priced_analyst`, via `price_realized_usage`) counting
     /// tokens that `input_tokens`/`output_tokens`/`provider_requests` never
-    /// did — so `<usage>` and a workflow-tracked token budget both
+    /// did — so `<usage>` and a turn-level token budget both
     /// under-reported the very tokens the run was just billed for.
     fn record_failed_analyst_usage(
         acc: AnalystUsage,
@@ -2731,7 +2731,7 @@ pub(crate) fn check_panel_bar(
         // [Round-6 blocking B1] "Allocated", not "reached the spawner":
         // `panel::panel_from_join_error` keys the distinction on the
         // spawner's own `Allocated` observation, because entering
-        // `spawn_workflow_with_observer` (which connects the panel's inline
+        // `spawn_with_watchdog` (which connects the panel's inline
         // MCP servers before the pool can even refuse) proves nothing about
         // whether a subagent — and therefore a billable provider call —
         // ever came to exist.
@@ -2757,7 +2757,7 @@ pub(crate) fn check_panel_bar(
 /// Own a reservation together with the last settlement snapshot for this
 /// run. The outer executor normally drains this guard and awaits `commit`,
 /// but a parent is also allowed to drop the whole Fusion future (for example
-/// when a workflow forcibly aborts its tool task). In that case the guard's
+/// when a caller forcibly aborts its tool task). In that case the guard's
 /// Drop path must preserve known spend instead of delegating to
 /// `ReservationLease::drop`, whose purpose is only to release an untouched
 /// hold.
@@ -3625,7 +3625,7 @@ mod record_failed_analyst_usage_tests {
         // [Round-4 review finding 4] The same real usage that gets PRICED
         // into `realized_nano_usd` (via `priced_analyst`, asserted above)
         // must also be rolled into the run's `FusionUsage` token/request
-        // counts — otherwise `<usage>` and a workflow token budget both
+        // counts — otherwise `<usage>` and a turn token budget both
         // under-report the very tokens this run was just billed for.
         assert_eq!(
             usage.input_tokens, 120,

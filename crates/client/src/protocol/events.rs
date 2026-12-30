@@ -441,15 +441,6 @@ define_client_event! {
         tasks: Vec<crate::protocol::tool_display::PlanTaskDto>,
     },
 
-    // A paused workflow was replaced by a newly launched resumed run.
-    WorkflowResumed {
-        previous_task_id: String,
-        task: TaskRowDto,
-        run_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        origin_session_id: Option<String>,
-    },
-
     ConversationControlsChanged {
         controls: ConversationControlsDto,
     },
@@ -1279,17 +1270,6 @@ impl From<ClientEventWire> for ClientEvent {
                 delay_ms,
             },
             ClientEventWire::PlanUpdated { tasks } => Self::PlanUpdated { tasks },
-            ClientEventWire::WorkflowResumed {
-                previous_task_id,
-                task,
-                run_id,
-                origin_session_id,
-            } => Self::WorkflowResumed {
-                previous_task_id,
-                task,
-                run_id,
-                origin_session_id,
-            },
             ClientEventWire::ConversationControlsChanged { controls } => {
                 Self::ConversationControlsChanged { controls }
             }
@@ -1577,20 +1557,6 @@ where
     serde_json::from_str(raw.get()).map_err(E::custom)
 }
 
-fn event_raw_optional<T, E>(
-    fields: &mut HashMap<String, Box<RawValue>>,
-    name: &'static str,
-) -> Result<Option<T>, E>
-where
-    T: serde::de::DeserializeOwned,
-    E: serde::de::Error,
-{
-    match fields.remove(name) {
-        Some(raw) => serde_json::from_str(raw.get()).map_err(E::custom),
-        None => Ok(None),
-    }
-}
-
 fn event_raw_object_json<E>(fields: HashMap<String, Box<RawValue>>) -> Result<String, E>
 where
     E: serde::de::Error,
@@ -1635,12 +1601,6 @@ impl<'de> Deserialize<'de> for ClientEvent {
             }),
             "task_row" => Ok(Self::TaskRow {
                 task: event_raw_required(&mut fields, "task")?,
-            }),
-            "workflow_resumed" => Ok(Self::WorkflowResumed {
-                previous_task_id: event_raw_required(&mut fields, "previous_task_id")?,
-                task: event_raw_required(&mut fields, "task")?,
-                run_id: event_raw_required(&mut fields, "run_id")?,
-                origin_session_id: event_raw_optional(&mut fields, "origin_session_id")?,
             }),
             "session_agent_message" => {
                 let session_id = event_raw_required(&mut fields, "session_id")?;

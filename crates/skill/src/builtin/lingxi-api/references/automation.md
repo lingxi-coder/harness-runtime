@@ -10,7 +10,6 @@ Choose by who owns the work and when it should run.
 | Ask a shared Bot to repeat work | In a Bot DM, send `/schedule` followed by the task and timing. In a channel, select the Bot with @ first, then write `/schedule` and the request. Check the receipt and **Schedules** in that conversation. |
 | Enqueue a session prompt | `CronCreate` takes `prompt` and a five-field `cron` in the host's local time. Compare the user's time zone first. By default `recurring` is true and `durable` is false. For one run set `recurring: false`. Use `CronList` and `CronDelete` for existing jobs. |
 | Wake this main interaction later | `ScheduleWakeup` requires a host wakeup queue. |
-| Run a reusable procedure | Use the available Workflow tools and `workflow-authoring` skill. |
 | Delegate independent work | Use the [agent](agents.md) or [Bot](bots.md) task service and its returned ID. |
 
 Goals track a completion condition, with a limit of 4,000 UTF-16 code units.
@@ -40,6 +39,6 @@ running job can be waiting for approval. Check the final receipt.
   keep their authorized cwd.
 
 Check Harness `crates/command-api/src/builtins/goal.rs`, `crates/tools/cron`,
-`crates/cron`, `crates/workflow` and product `docs/WORKSPACE_STORAGE.md`,
+`crates/cron` and product `docs/WORKSPACE_STORAGE.md`,
 `apps/electron/src/main/{scheduled,scheduled-workspaces}.ts` and
 `packages/teams/{ChatSchedulesDialog.tsx,messages.ts}`.

@@ -62,7 +62,7 @@ pub enum ToolIconDto {
     Edit,
     Terminal,
     Globe,
-    Workflow,
+    Agent,
     ListChecks,
     Sparkles,
     Plug,

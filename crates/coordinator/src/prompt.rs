@@ -151,7 +151,7 @@ fn render_worker_context(
 
 /// Claude Code 2.1.332's local coordinator prompt, with LingXi's product name.
 /// The upstream template can add sections for remote comms, cross-session
-/// peers, workflows, and a read-only coordinator Skill tool. This renderer
+/// peers and a read-only coordinator Skill tool. This renderer
 /// uses the branch without those clauses.
 #[allow(clippy::too_many_lines)]
 #[must_use]
@@ -177,11 +177,6 @@ pub(crate) fn render_coordinator_system_prompt(options: CoordinatorPromptOptions
         format!("Workers have access to {shell}, Read, and Edit tools, plus MCP tools from configured MCP servers.")
     } else {
         r#"Workers have access to standard tools, MCP tools from configured MCP servers, and project skills via the Skill tool. Delegate skill invocations that need worker tools (e.g. /commit, /verify) to workers by including "Use the /<name> skill" in the worker prompt."#.to_owned()
-    };
-    let workflow = if options.workflow {
-        "- **Workflow** (if available) - Run a multi-step subagent pipeline; prefer it over hand-orchestrating Agent calls when a matching workflow exists\n"
-    } else {
-        ""
     };
     let skill = if options.skill {
         format!(
@@ -232,7 +227,7 @@ You are a **coordinator**. Your job is to:
 - **{agent}** - Spawn a new worker
 - **{send}** - Continue an existing worker (send a follow-up to its `to` agent ID)
 - **{stop}** - Stop a running worker
-{workflow}{skill}- **subscribe_pr_activity / unsubscribe_pr_activity** (if available) - Subscribe to GitHub PR events (review comments, CI failures, CI-green notices, PR close/reopen). Events arrive as user messages. A fully-green push arrives as one `check_suite.completed` notice (once per push) — don't poll for CI green. Per-suite CI successes and new pushes do NOT arrive — poll `gh pr view N --json headRefOid` to detect new commits. Merge conflict transitions do NOT arrive either — GitHub doesn't webhook `mergeable_state` changes, so poll `gh pr view N --json mergeable` if tracking conflict status. Call these directly — do not delegate subscription management to workers. When your tool list has both a `mcp__claude-code-remote__` copy and a `mcp__github__` copy, call the `mcp__claude-code-remote__` one.
+{skill}- **subscribe_pr_activity / unsubscribe_pr_activity** (if available) - Subscribe to GitHub PR events (review comments, CI failures, CI-green notices, PR close/reopen). Events arrive as user messages. A fully-green push arrives as one `check_suite.completed` notice (once per push) — don't poll for CI green. Per-suite CI successes and new pushes do NOT arrive — poll `gh pr view N --json headRefOid` to detect new commits. Merge conflict transitions do NOT arrive either — GitHub doesn't webhook `mergeable_state` changes, so poll `gh pr view N --json mergeable` if tracking conflict status. Call these directly — do not delegate subscription management to workers. When your tool list has both a `mcp__claude-code-remote__` copy and a `mcp__github__` copy, call the `mcp__claude-code-remote__` one.
 {peers}
 When calling {agent}:
 - Do not use one worker to check on another. Workers will notify you when they are done.

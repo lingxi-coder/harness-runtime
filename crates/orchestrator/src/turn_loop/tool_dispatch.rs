@@ -891,7 +891,7 @@ pub(crate) fn rule_decision_otel_source(rule_source: Option<&str>, allow: bool) 
 
 /// A tool-owned ASK is part of the call's permission contract, rather than a
 /// replacement for the policy gate's result.  MCP tools expose their clamp via
-/// the `Tool` metadata and structured `PermissionDecisionReason`; workflow
+/// the `Tool` metadata and structured `PermissionDecisionReason`; file
 /// tools expose the nested Read check through `blocked_path`.  A `SafetyCheck`
 /// is no question that a rule for the tool may answer.  Keep the
 /// ordinary Bash sandbox ASK separate so its existing allow-rule/bypass
@@ -920,7 +920,7 @@ pub(super) fn tool_permission_ask_is_protected(
 
 /// Whether a tool-owned ASK must not be rescued by a `PermissionRequest`
 /// hook.  MCP/org ceilings and explicit `requiresUserInteraction` contracts
-/// are hard per-call boundaries.  A Workflow `scriptPath`, however, asks for
+/// are hard per-call boundaries.  A blocked file path, however, may require
 /// an ordinary nested `Read` and may be approved by the configured permission
 /// handler; its `blocked_path` metadata is still forwarded to the transport,
 /// but does not make the hook rescue unsafe. This remains independent of a
@@ -7669,7 +7669,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                             // MCP/org ceilings and explicit requiresUserInteraction
                             // asks are excluded from this rescue arm: their
                             // per-call contracts cannot be overridden by a
-                            // PermissionRequest hook allow. A Workflow nested Read
+                            // PermissionRequest hook allow. A nested Read
                             // is intentionally not in that set; it is an ordinary
                             // Read ask and may be approved by the configured handler.
                             // With NEITHER trigger the allow STANDS UNCHECKED — we

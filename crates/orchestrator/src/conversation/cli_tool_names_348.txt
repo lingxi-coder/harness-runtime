@@ -37,7 +37,6 @@ ListAgents
 ShareOnboardingGuide
 Poll
 Yield
-Workflow
 CronCreate
 CronDelete
 CronList

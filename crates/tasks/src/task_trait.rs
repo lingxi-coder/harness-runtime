@@ -221,57 +221,6 @@ pub enum TaskSpawnInput {
         /// teammate parks awaiting the first injected message).
         description: Utf16JsonProjection,
     },
-    /// Spawn a local workflow.
-    LocalWorkflow {
-        /// Session that owns this workflow row. Desktop and mobile launchers
-        /// pass the originating session so late agent/Fusion work keeps its
-        /// budget and transcript identity; the desktop registry may still
-        /// leave listing filters unscoped.
-        session_uuid: Option<String>,
-        /// Workflow identifier.
-        workflow_id: String,
-        /// The model-authored workflow script source (JavaScript) to execute.
-        script: String,
-        /// Resume a prior run (`wf_…`): journaled `agent()` results for the
-        /// longest unchanged prefix of `agent()` calls are replayed instead of
-        /// re-spawned.
-        resume_from_run_id: Option<String>,
-        /// The `args` global value (the Workflow tool's `args` input), as a JSON
-        /// string. `None` ⇒ `undefined`.
-        args: Option<String>,
-        /// The run id (`wf_…`) to use for a FRESH run, minted by the launcher so
-        /// it can be returned in the Workflow tool result (claude-code `runId`).
-        /// `None` ⇒ the worker mints one. Ignored when `resume_from_run_id` is
-        /// set (the resume id wins).
-        run_id: Option<String>,
-        // ── Telemetry fields (oracle §7 `tengu_workflow_launched` payload) ──
-        /// How the workflow was invoked: `"scriptPath"` | `"named"` | `"inline"`.
-        /// Derived from the original `WorkflowLaunchSpec` by the launcher.
-        invocation_mode: Option<String>,
-        /// The resolved workflow source category: `"built-in"`,
-        /// `"projectSettings"`, `"userSettings"`, `"plugin"`,
-        /// `"scriptPath"`, or `"inline"`.
-        workflow_source: Option<String>,
-        /// Whether the resolved script is byte-identical to a bundled built-in.
-        /// This is intentionally separate from `workflow_source`: a named
-        /// built-in with an explicit script override still has source
-        /// `"built-in"`, but is not verbatim for telemetry redaction.
-        script_is_verbatim_builtin: Option<bool>,
-        /// Launch-pinned transcript directory for every child this workflow
-        /// spawns. `None` keeps the spawner's session-derived default.
-        transcript_subdir: Option<std::path::PathBuf>,
-        /// `true` when launched from a subagent context (`t.agentId != null`).
-        launched_from_subagent: bool,
-        /// Originating Workflow tool-use id for `<tool-use-id>` in the terminal
-        /// task notification.
-        tool_use_id: Option<String>,
-        /// Creator display/team/id ownership for rest-notification deferral.
-        creator_teammate_name: Option<String>,
-        /// Team containing the creator, when it belongs to one.
-        creator_team_name: Option<String>,
-        /// Persistent identity of the creator agent, when available.
-        creator_agent_id: Option<lingxi_core::types::AgentId>,
-    },
     /// Spawn an MCP monitor.
     MonitorMcp {
         /// Server name to monitor.

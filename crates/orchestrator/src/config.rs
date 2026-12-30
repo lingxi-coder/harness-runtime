@@ -573,23 +573,6 @@ pub struct OrchestratorConfig {
     /// effort keep byte-identical transcripts.
     #[serde(default)]
     pub effort: Option<String>,
-    /// Explicit initial Ultracode switch, independent of the effort level.
-    #[serde(default)]
-    pub ultracode: bool,
-
-    /// Remote feature-flag cadence for Ultracode maintenance reminders.
-    /// The environment override is resolved inside `tool-workflow` and wins.
-    #[serde(default)]
-    pub ultracode_feature_flag_cadence: Option<u32>,
-
-    /// Product-default Ultracode cadence. `None` falls back to the oracle's
-    /// hardcoded ten non-meta turns.
-    #[serde(default)]
-    pub ultracode_product_default_cadence: Option<u32>,
-
-    /// `settings.workflowKeywordTriggerEnabled`.
-    #[serde(default)]
-    pub workflow_keyword_trigger_enabled: bool,
 
     /// (gap218 #43) Whether an IN-PLACE resume (`resume_session`, the bridge /
     /// desktop hot-resume surface) may adopt the resumed agent's frontmatter
@@ -663,10 +646,6 @@ impl Default for OrchestratorConfig {
             plans_directory: None,
             plan_files: None,
             effort: None,
-            ultracode: false,
-            ultracode_feature_flag_cadence: None,
-            ultracode_product_default_cadence: None,
-            workflow_keyword_trigger_enabled: false,
             apply_resumed_agent_model: false,
         }
     }
@@ -794,10 +773,6 @@ mod tests {
             plans_directory: Some("docs/plans".into()),
             plan_files: None,
             effort: Some("high".into()),
-            ultracode: true,
-            ultracode_feature_flag_cadence: Some(12),
-            ultracode_product_default_cadence: Some(10),
-            workflow_keyword_trigger_enabled: true,
             apply_resumed_agent_model: true,
 
             ..OrchestratorConfig::default()
@@ -866,10 +841,6 @@ mod tests {
         assert_eq!(back.user_email.as_deref(), Some("u@example.com"));
         assert_eq!(back.plan_mode_instructions.as_deref(), Some("MY BODY"));
         assert_eq!(back.plans_directory.as_deref(), Some("docs/plans"));
-        assert!(back.ultracode);
-        assert_eq!(back.ultracode_feature_flag_cadence, Some(12));
-        assert_eq!(back.ultracode_product_default_cadence, Some(10));
-        assert!(back.workflow_keyword_trigger_enabled);
         assert!(back.apply_resumed_agent_model);
     }
 

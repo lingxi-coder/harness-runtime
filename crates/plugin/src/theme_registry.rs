@@ -4,7 +4,7 @@
 //! `plugin::discovery` already parses `themes` (a `union([path, path[]])`
 //! over directories/`.json` files, replacing — not merging with — the
 //! `themes/` auto-scan) into `PluginComponents::themes`, but nothing
-//! materializes it. Unlike workflows, this is not a wiring gap: **this port
+//! materializes it. This is not a wiring gap: **this port
 //! has no theme subsystem at all** — no theme registry, no theme settings
 //! key, no `custom:` slug handling anywhere in `tui`/`tui-core`/`traits`.
 //! `tui_core::theme` only offers 6 fixed built-in [`BASE_THEME_NAMES`]. This

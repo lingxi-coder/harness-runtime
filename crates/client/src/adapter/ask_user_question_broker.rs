@@ -335,7 +335,7 @@ impl AskUserQuestionBroker {
     ///
     /// A live turn can be cooperatively quiesced while a Block-style question
     /// is parked. Its resolver future is dropped by the turn cancellation
-    /// path, which closes only that request's sender. Workflow requests share
+    /// path, which closes only that request's sender. Other requests share
     /// this broker but keep their receivers open, so they are left untouched.
     pub async fn cancel_closed(&self) -> usize {
         let closed = loop {

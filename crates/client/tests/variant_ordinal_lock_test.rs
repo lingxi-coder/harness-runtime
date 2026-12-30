@@ -1,4 +1,4 @@
-//! Positional ABI baseline for Client protocol 34.0.0.
+//! Positional ABI baseline for Client protocol 35.0.0.
 //! SendAudioPrompt follows DataResponse without shifting any existing ordinal.
 
 const COMMANDS_SRC: &str = include_str!("../src/protocol/commands.rs");
@@ -31,7 +31,6 @@ const COMMAND_ORDINALS: &[&str] = &[
     "TaskList",
     "TaskOutput",
     "TaskStop",
-    "ResumeWorkflow",
     "RequestExit",
     "GetConversationControls",
     "SetReasoningSelection",
@@ -151,7 +150,6 @@ const EVENT_ORDINALS: &[&str] = &[
     "Attachment",
     "ApiRetry",
     "PlanUpdated",
-    "WorkflowResumed",
     "ConversationControlsChanged",
     "FastModeChanged",
     "DecisionRequest",

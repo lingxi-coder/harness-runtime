@@ -79,8 +79,8 @@ pub use display::AgentDisplay;
 pub use handle::{
     agent_listing_candidates, agent_listing_entries, order_headless_candidates,
     tools_denied_agent_types, tools_denied_agent_types_in_pool, tools_description,
-    with_transcript_subdir_override, workflow_transcript_subdir_override, DefaultModelSelection,
-    DefaultModelSelectionProvider, PoolSubagentSpawner, RuntimeLink, StreamingSubagentSpawner,
+    DefaultModelSelection, DefaultModelSelectionProvider, PoolSubagentSpawner, RuntimeLink,
+    StreamingSubagentSpawner,
 };
 pub use mod_agent_offer::{filter_agent_offer_candidates, AgentOfferContext};
 // Shared renderer for the current per-turn agent catalog reminder.

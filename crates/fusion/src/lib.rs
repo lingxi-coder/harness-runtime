@@ -2,7 +2,7 @@
 //!
 //! This crate implements the Fusion state machine. Callers depend on
 //! [`lingxi_core::host::FusionExecutor`]; composition roots inject a
-//! [`FusionOrchestrator`]. There is no public Agent / slash / workflow entry
+//! [`FusionOrchestrator`]. There is no public Agent / slash entry
 //! here — those land in later PRs.
 
 #![forbid(unsafe_code)]

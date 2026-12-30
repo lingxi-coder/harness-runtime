@@ -424,9 +424,9 @@ pub struct FusionInheritance {
     /// activated. `None` preserves legacy behavior for callers that do not
     /// expose a pre-run runtime snapshot.
     pub effective_timeout_ms: Option<u64>,
-    /// Original workflow output account. This trusted, non-serialized
+    /// Original turn output account. This trusted, non-serialized
     /// capability must not follow a newer turn in the same session.
-    pub output_scope: Option<crate::host::WorkflowOutputScope>,
+    pub output_scope: Option<crate::host::TurnOutputScope>,
 }
 
 impl FusionInheritance {
@@ -448,9 +448,9 @@ impl FusionInheritance {
         self
     }
 
-    /// Carry the workflow's already-captured account without re-resolving it.
+    /// Carry the turn's already-captured account without re-resolving it.
     #[must_use]
-    pub fn with_output_scope(mut self, scope: Option<crate::host::WorkflowOutputScope>) -> Self {
+    pub fn with_output_scope(mut self, scope: Option<crate::host::TurnOutputScope>) -> Self {
         self.output_scope = scope;
         self
     }

@@ -17,7 +17,6 @@ schemars = { version = "0.8", optional = true }
 skill = { path = "../skill", optional = true }
 icu_collator = { path = "../../third_party/icu_collator", version = "=2.3.1", default-features = false, features = ["compiled_data"] }
 icu_locale = "=2.3.1"
-workflow = { path = "../workflow", optional = true }
 cron = { path = "../cron", optional = true }
 permission = { path = "../permission", optional = true }
 telemetry = { path = "../telemetry" }
@@ -52,7 +51,6 @@ default = []
 builtin-handlers = [
     "dep:schemars",
     "dep:skill",
-    "dep:workflow",
     "dep:cron",
     "dep:permission",
     "dep:cost",

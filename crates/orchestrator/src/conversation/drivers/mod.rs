@@ -1322,9 +1322,6 @@ impl ConversationOrchestrator {
         // A3: token-budget continuation bookkeeping. `Some` only when the gate
         // is enabled AND a budget is set; otherwise the budget check is a
         // NO-OP and the loop stops at the first `end_turn` (parity default).
-        // Turn-start output baseline (claude-code `xtr` via `UAc(e)`): snapshot the
-        // cumulative pool as this turn begins, so a workflow launched this turn
-        // reads `budget.spent()` = `pool - baseline` (output spent THIS turn).
         let turn_message_id = MessageId::new();
         self.begin_output_turn(turn_message_id).await?;
         // claude-code `D = Date.now()` at the top of the query generator: the
@@ -4103,9 +4100,6 @@ impl ConversationOrchestrator {
         // bumped per block; ends the turn via the cap once it would exceed
         // LINGXI_STOP_HOOK_BLOCK_CAP (default 8). Fresh per turn-driver run.
         // A3: token-budget continuation bookkeeping (no-op unless gated + set).
-        // Turn-start output baseline (claude-code `xtr` via `UAc(e)`): snapshot
-        // the cumulative pool as this turn begins, so a workflow launched this
-        // turn reads `budget.spent()` = output spent THIS turn.
         let turn_message_id = MessageId::new();
         self.begin_output_turn(turn_message_id).await?;
         // claude-code `D = Date.now()` at the top of the query generator: the

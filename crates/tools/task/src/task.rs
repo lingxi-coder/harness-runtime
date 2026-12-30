@@ -13,7 +13,7 @@
 //!   `lingxi_core::TodoState` = `pending`/`in_progress`/`completed`). They do NOT use
 //!   `validate_task_id`, `TASK_TYPES`, or `TASK_STATUSES`.
 //! - **Product-B (background-registry):** `TaskStop` / `TaskOutput` dispatch the
-//!   M1 background `TaskRegistry` (9-char `[bartwmdksfe][0-9a-z]{8}` ids).
+//!   M1 background `TaskRegistry` (9-char `[bartmdksfe][0-9a-z]{8}` ids).
 //!
 //! `validate_task_id` / `TASK_TYPES` / `TASK_STATUSES` are Product-B SHAPES,
 //! not Product-B code paths: neither `TaskStop` nor `TaskOutput` calls them.
@@ -72,10 +72,7 @@ pub const TASK_STOP_TOOL_NAME: &str = "TaskStop";
 /// Tool name `'TaskOutput'` (claude-code `TASK_OUTPUT_TOOL_NAME`).
 pub const TASK_OUTPUT_TOOL_NAME: &str = "TaskOutput";
 
-/// The 10 background task-type wire strings — the nine claude-code variants
-/// plus LingXi's `local_fusion`. Byte-aligned with `tasks::TaskType` variants
-/// (snake_case). The array has held ten entries since `local_fusion` landed;
-/// the count in this sentence had not been updated.
+/// Background task wire names, aligned with `tasks::TaskType`.
 ///
 // Product-B SHAPE — no production caller; see the module header.
 pub const TASK_TYPES: &[&str] = &[
@@ -83,7 +80,6 @@ pub const TASK_TYPES: &[&str] = &[
     "local_agent",
     "remote_agent",
     "in_process_teammate",
-    "local_workflow",
     "monitor_mcp",
     "monitor_ws",
     "mcp_task",
@@ -97,8 +93,8 @@ pub const TASK_TYPES: &[&str] = &[
 // Product-B SHAPE — no production caller; see the module header.
 pub const TASK_STATUSES: &[&str] = &["pending", "running", "completed", "failed", "killed"];
 
-/// Validate the task-id format `[bartwmdksfe][0-9a-z]{8}` (9 chars total) —
-/// nine claude-code type prefixes plus LingXi's `f` (`local_fusion`).
+/// Validate the task-id format `[bartmdksfe][0-9a-z]{8}` (9 chars total) —
+/// ten type prefixes, including LingXi's `f` (`local_fusion`).
 ///
 /// NO production caller: this pins the id grammar for the locked
 /// `parity_agent_task_tools` fixture. `TaskStop`/`TaskOutput` resolve ids
@@ -110,20 +106,20 @@ pub const TASK_STATUSES: &[&str] = &["pending", "running", "completed", "failed"
 pub fn validate_task_id(s: &str) -> Result<(), String> {
     if s.chars().count() != 9 {
         return Err(format!(
-            "Task: malformed task_id '{s}' (expected 9-char [bartwmdksfe][0-9a-z]{{8}})"
+            "Task: malformed task_id '{s}' (expected 9-char [bartmdksfe][0-9a-z]{{8}})"
         ));
     }
     let mut chars = s.chars();
     let prefix = chars.next().expect("len==9");
-    if !"bartwmdksfe".contains(prefix) {
+    if !"bartmdksfe".contains(prefix) {
         return Err(format!(
-            "Task: malformed task_id '{s}' (expected 9-char [bartwmdksfe][0-9a-z]{{8}})"
+            "Task: malformed task_id '{s}' (expected 9-char [bartmdksfe][0-9a-z]{{8}})"
         ));
     }
     for c in chars {
         if !(c.is_ascii_digit() || (c.is_ascii_lowercase() && c.is_ascii_alphabetic())) {
             return Err(format!(
-                "Task: malformed task_id '{s}' (expected 9-char [bartwmdksfe][0-9a-z]{{8}})"
+                "Task: malformed task_id '{s}' (expected 9-char [bartmdksfe][0-9a-z]{{8}})"
             ));
         }
     }
@@ -131,7 +127,7 @@ pub fn validate_task_id(s: &str) -> Result<(), String> {
 }
 
 /// Generate a fresh task-id matching the task-registry format
-/// (`[bartwmdksfe][0-9a-z]{8}`).
+/// (`[bartmdksfe][0-9a-z]{8}`).
 ///
 /// Mirrors `tasks::id::generate_task_id` without taking the
 /// cyclic dep on `lingxi-tasks`. Retained for test fixtures + parity
@@ -2787,7 +2783,7 @@ impl Tool for TaskStopTool {
         // stop, or refuse on ownership a task that was never running.
         let ended_with_live_loop = !record.is_parked
             && matches!(record.status.as_str(), "completed" | "failed" | "killed")
-            && matches!(record.task_type.as_str(), "local_agent" | "local_workflow")
+            && record.task_type == "local_agent"
             && registry.has_live_task_loop(&task_id).await;
         if record.status != "running"
             && !record.is_observer

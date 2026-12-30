@@ -753,7 +753,7 @@ fn source_text_failure_and_task_events_round_trip_full_tagged_envelopes() {
         failure
     );
 
-    let task_json = r#"{"type":"task_row","task":{"task_id":"b12345678","task_type":"local_agent","status":{"type":"running"},"description":"task \ud800","can_resume":false,"awaiting_plan_approval":false,"unread":false}}"#;
+    let task_json = r#"{"type":"task_row","task":{"task_id":"b12345678","task_type":"local_agent","status":{"type":"running"},"description":"task \ud800","awaiting_plan_approval":false,"unread":false}}"#;
     let task_event: ClientEvent = serde_json::from_str(task_json).unwrap();
     let ClientEvent::TaskRow { task } = &task_event else {
         panic!("expected TaskRow");

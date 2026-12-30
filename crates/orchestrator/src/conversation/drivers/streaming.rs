@@ -5420,8 +5420,7 @@ impl StreamingTurnDriver<'_> {
         if !transient_rewake {
             for (input, message) in &submissions {
                 // Synthetic entries (cron fires, `/loop` wakeups) are not user
-                // prompts: firing the hook for them double-counts telemetry and
-                // re-runs `append_ultracode_attachments` per batch entry.
+                // prompts: firing the hook for them double-counts telemetry.
                 if input.is_meta
                     || input.prompt_ingress_kind
                         == Some(crate::request_context::PromptIngressKind::DirectBash)

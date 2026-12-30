@@ -101,7 +101,7 @@ pub struct ToolUseContext {
     /// Trusted session that originated a nested subagent tool invocation.
     /// Main-loop calls normally leave this unset because [`Self::session`]
     /// exposes the live session directly. Subagent dispatch has no writable
-    /// session state, so recursive Agent, Fusion, and Workflow calls use this
+    /// session state, so recursive Agent and Fusion calls use this
     /// immutable identity to keep their cost and budget accounting attached to
     /// the originating conversation.
     pub origin_session_id: Option<SessionId>,

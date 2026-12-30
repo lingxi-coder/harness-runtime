@@ -77,7 +77,6 @@ fn task(id: &str, kind: &str) -> hooks::HookBackgroundTask {
         agent_type: None,
         server: None,
         tool: None,
-        name: None,
     }
 }
 
@@ -208,7 +207,7 @@ async fn a_stop_with_no_active_goal_emits_nothing() {
 }
 
 /// `Xe = {activeAgents: j(An, A9t), activeShells: j(An, v9t)}`, set only where
-/// `We = "deferred"`. `A9t` covers the four agent-ish task types and `v9t` the
+/// `We = "deferred"`. `A9t` covers the three agent-ish task types and `v9t` the
 /// single shell type, so the two counts are independent — not a total and a
 /// remainder.
 #[tokio::test]
@@ -219,7 +218,6 @@ async fn a_deferred_evaluation_splits_agents_from_shells() {
         task("a1", "subagent"),
         task("a2", "subagent"),
         task("t1", "teammate"),
-        task("w1", "workflow"),
         task("c1", "cloud session"),
     ])));
     set_goal(&orch, 7).await;
@@ -231,8 +229,8 @@ async fn a_deferred_evaluation_splits_agents_from_shells() {
     assert_eq!(int_field(&md, "activeShells"), 1);
     assert_eq!(
         int_field(&md, "activeAgents"),
-        5,
-        "subagent + subagent + teammate + workflow + cloud session"
+        4,
+        "subagent + subagent + teammate + cloud session"
     );
     assert_eq!(
         int_field(&md, "iterations"),

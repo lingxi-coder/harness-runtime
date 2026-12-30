@@ -10,7 +10,7 @@
 //! ```
 //!
 //! The compact interactive menu label takes priority over the full
-//! description. Static help lists 73 visible builtins and the bundled
+//! description. Static help lists 72 visible builtins and the bundled
 //! doctor. Live hosts can add skills, platform commands and model details.
 
 use crate::builtin_support::names::{
@@ -105,8 +105,8 @@ mod tests {
     }
 
     #[test]
-    fn output_has_exactly_75_lines_at_default_native_factory_gates() {
-        // 1 header + 74 visible commands = 75 lines. This is 81 builtins minus
+    fn output_has_exactly_74_lines_at_default_native_factory_gates() {
+        // 1 header + 73 visible commands = 74 lines. This is 80 builtins minus
         // 8 hidden/default-disabled rows, plus bundled `/doctor`; `/commit` is
         // absent while its GrowthBook gate is at the Native default false.
         // Serialize with the env-gate mutators (names::ENV_LOCK) so a concurrent
@@ -122,8 +122,8 @@ mod tests {
         );
         let n = s.matches('\n').count();
         assert_eq!(
-            n, 75,
-            "expected 75 lines (1 header + 74 visible commands), got {n}"
+            n, 74,
+            "expected 74 lines (1 header + 73 visible commands), got {n}"
         );
     }
 

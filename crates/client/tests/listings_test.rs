@@ -863,7 +863,6 @@ fn task_row_round_trips() {
             task_type: "background".to_string(),
             status: TaskStatusDto::Running,
             description: client::protocol::text::ClientTextDto::from_utf8("Build the docs"),
-            can_resume: false,
             started_at_ms: None,
             error: None,
             stage: None,

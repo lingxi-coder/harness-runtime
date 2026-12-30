@@ -22,8 +22,8 @@ impl SdkResultHold {
             return false;
         }
         let delegated = |task: &&TaskRecord| {
-            (task.task_type == "local_workflow"
-                || task.task_type == "local_agent" && !task.is_observer)
+            task.task_type == "local_agent"
+                && !task.is_observer
                 && task.is_backgrounded != Some(false)
         };
         if tasks

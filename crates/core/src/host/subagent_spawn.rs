@@ -243,7 +243,7 @@ pub enum SubagentStopScope {
 /// input, keeping the spawner independent of the tool implementation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SubagentSpawnRequest {
-    /// Agent-tool admission capability; absent for skills, workflows and internal agents.
+    /// Agent-tool admission capability; absent for skills and internal agents.
     #[serde(skip)]
     pub agent_spawn_token: Option<crate::host::agent_statistics::AgentSpawnToken>,
     /// Trusted consumer scope; model/plugin JSON cannot claim lifecycle ownership.
@@ -342,7 +342,7 @@ pub struct SubagentSpawnRequest {
     #[serde(default)]
     pub mode: Option<String>,
     /// Isolation mode (`"worktree"` | `"remote"`, TS `isolation`). `worktree`
-    /// is realized by the Agent/workflow spawn entrypoints before dispatch so
+    /// is realized by the Agent spawn entrypoints before dispatch so
     /// both sync and async children run in the resolved cwd. `remote` survives
     /// deserialization and must be rejected before local execution.
     #[serde(default)]
@@ -407,26 +407,23 @@ pub struct SubagentSpawnRequest {
     /// Structured-output schema (JSON Schema, serialised as a string) the child
     /// must satisfy: the runner injects a forced `StructuredOutput` tool whose
     /// `input_schema` IS this schema, forces `tool_choice` to it, and returns the
-    /// model's tool input as the result (claude-code's workflow `agent({schema})`
-    /// — validation happens at the tool-call layer). `None` ⇒ free-form text.
+    /// model's tool input as the result. Without a schema, it returns free-form text.
     #[serde(default)]
     pub schema: Option<String>,
     /// Per-turn `tool_choice` policy applied while [`Self::schema`] is `Some`.
     /// Additive — `#[serde(default)]` resolves to [`StructuredOutputMode::Forced`],
-    /// byte-identical to the pre-existing behavior for every caller that predates
-    /// this field (workflow `agent({schema})`). Fusion panels (`fusion::panel::spawn_request`)
+    /// preserving the behavior of earlier callers. Fusion panels
     /// request [`StructuredOutputMode::WhenDone`] so the panel can use its Read /
     /// Grep / Glob / WebFetch tools instead of being forced to call
     /// `StructuredOutput` on turn 1.
     #[serde(default)]
     pub structured_output_mode: StructuredOutputMode,
     /// Opt-in malformed StructuredOutput argument recovery; supported range is 0..=2.
-    /// A Host-verified Create workflow also shares this budget with malformed
+    /// A Host-verified Create request also shares this budget with malformed
     /// arguments to advertised local tools; ordinary callers retain the default.
     #[serde(default, skip_serializing_if = "is_zero_parse_retries")]
     pub structured_output_parse_retries: u32,
-    /// Per-spawn thinking-effort override (claude-code workflow `agent({effort})`
-    /// — `me={...ie,effort:ae}`): a level string (`"low"`..`"max"`) or an integer
+    /// Per-spawn thinking-effort override: a level string (`"low"`..`"max"`) or an integer
     /// budget. When set, the spawner overrides the resolved agent definition's
     /// `effort`. `None` ⇒ the definition's own effort (frontmatter) stands.
     #[serde(default)]
@@ -438,10 +435,7 @@ pub struct SubagentSpawnRequest {
     #[serde(default)]
     pub tool_use_id: Option<String>,
     /// Per-spawn system-prompt override: replaces the resolved `AgentDefinition`'s
-    /// `system_prompt` field before the `Notes:` trailer is appended. Used by the
-    /// workflow runtime to substitute the schema-variant xBp prompt when
-    /// `agent({schema})` is called without an explicit `agentType`
-    /// (claude-code `DBp.getSystemPrompt => xBp`). `None` ⇒ use the definition's own body.
+    /// `system_prompt` field before the `Notes:` trailer is appended.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -450,9 +444,7 @@ pub struct SubagentSpawnRequest {
     )]
     pub system_prompt_override: Option<Utf16JsonProjection>,
     /// Per-spawn system-prompt addendum: appended to the fully-rendered system
-    /// prompt (after Notes + env block). Used by the workflow runtime to inject
-    /// the HBp/IBp NOTE addendum when the caller specifies an explicit `agentType`
-    /// (claude-code's appended NOTE for workflow-context agents). `None` ⇒ no addendum.
+    /// prompt (after Notes + env block).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -461,9 +453,7 @@ pub struct SubagentSpawnRequest {
     )]
     pub system_prompt_addendum: Option<Utf16JsonProjection>,
     /// Per-spawn additional disallowed tools: unioned with the resolved
-    /// `AgentDefinition`'s `disallowed_tools` before tool resolution. Used by
-    /// the workflow runtime to enforce `{SendUserMessage, Agent, Workflow}` on
-    /// user-specified agentType spawns (claude-code's disallow union, §6). Empty ⇒ no extra tools denied.
+    /// `AgentDefinition`'s `disallowed_tools` before tool resolution.
     #[serde(default)]
     pub additional_disallowed_tools: Vec<String>,
     /// The CHILD's recursion depth = the spawning agent's depth + 1 (claude
@@ -612,35 +602,35 @@ impl Default for SubagentSpawnRequest {
     }
 }
 
-/// Workflow-scoped model-query stall policy.
+/// Subagent model-query stall policy.
 ///
 /// The timeout is an *idle* timeout: it is applied independently to opening a
 /// response stream and to each `stream.next()` wait. A stream that continues to
 /// produce events may run longer than this duration. `max_retries` counts
 /// retries after the initial attempt (default: one initial attempt plus at most
 /// five retries). Response-body recovery is disabled unless a trusted host-managed
-/// creation workflow explicitly enables it.
+/// creation request explicitly enables it.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct WorkflowQueryWatchdog {
+pub struct SubagentQueryWatchdog {
     /// Maximum idle time for stream-open or the next stream event.
     pub stall_timeout_ms: u64,
     /// Retry limit for watchdog timeouts, also shared by opted-in body recovery.
     pub max_retries: u32,
-    /// Host-only opt-in for host-managed app creation. Ordinary workflows retain their
+    /// Host-only opt-in for host-managed app creation. Ordinary callers retain their
     /// existing watchdog behavior, and serialized callers cannot enable it.
     #[serde(skip)]
     pub retry_response_body: bool,
 }
 
-impl WorkflowQueryWatchdog {
-    /// Claude Code workflow query stall timeout: three minutes.
+impl SubagentQueryWatchdog {
+    /// Subagent query stall timeout: three minutes.
     pub const DEFAULT_STALL_TIMEOUT_MS: u64 = 180_000;
-    /// Claude Code workflow query retry cap.
+    /// Subagent query retry cap.
     pub const DEFAULT_MAX_RETRIES: u32 = 5;
 }
 
-impl Default for WorkflowQueryWatchdog {
+impl Default for SubagentQueryWatchdog {
     fn default() -> Self {
         Self {
             stall_timeout_ms: Self::DEFAULT_STALL_TIMEOUT_MS,
@@ -789,9 +779,9 @@ pub enum SubagentObservation {
         /// Cumulative billable tokens reported by completed model round-trips.
         token_count: u64,
     },
-    /// A workflow-scoped model query stalled and will be retried.
+    /// A subagent model query stalled and will be retried.
     Retry {
-        /// Child whose workflow query is retrying.
+        /// Child whose query is retrying.
         agent_id: AgentId,
         /// One-based model-attempt number. Initial query is attempt 1, so the
         /// first retry is 2 and the final default retry is attempt 6.
@@ -1247,7 +1237,7 @@ pub const FORWARD_SUBAGENT_SERVER_FALLBACK_API_ERROR_SENTINEL: &str =
 
 /// Stable prefix used when the provider-stream idle watchdog terminates a
 /// subagent. Callers use this category without exposing provider error text.
-pub const SUBAGENT_QUERY_TIMEOUT_REASON_PREFIX: &str = "subagent workflow query timeout:";
+pub const SUBAGENT_QUERY_TIMEOUT_REASON_PREFIX: &str = "subagent query timeout:";
 
 /// Claude Code 2.1.217's default number of concurrently-running subagents.
 pub const DEFAULT_MAX_CONCURRENT_SUBAGENTS: usize = 20;
@@ -1401,13 +1391,13 @@ pub trait SubagentSpawner: Send + Sync {
 
     /// Consume a previously reserved slot from this same pool. Implementations
     /// must preserve watchdog/observer cleanup and must never reacquire.
-    async fn spawn_workflow_with_observer_admitted(
+    async fn spawn_with_watchdog_admitted(
         &self,
         _request: SubagentSpawnRequest,
         _inherit: SubagentInheritance,
         _progress: Option<tokio::sync::mpsc::Sender<String>>,
         _observer: Option<Arc<dyn SubagentSpawnObserver>>,
-        _watchdog: WorkflowQueryWatchdog,
+        _watchdog: SubagentQueryWatchdog,
         _permit: crate::host::PanelPoolPermit,
     ) -> Result<SubagentResult, SubagentSpawnError> {
         Err(SubagentSpawnError::Runtime(
@@ -1521,18 +1511,18 @@ pub trait SubagentSpawner: Send + Sync {
     }
 
     /// Spawn path with a bounded idle watchdog around model stream
-    /// establishment and each response event. Workflow and Fusion use this
+    /// establishment and each response event. Fusion uses this
     /// path; the watchdog deliberately excludes tool execution. The default
     /// delegates to [`Self::spawn_with_observer`], preserving compatibility for
     /// mock and non-pool spawners; the production pool implementation applies
     /// `watchdog` to this child only.
-    async fn spawn_workflow_with_observer(
+    async fn spawn_with_watchdog(
         &self,
         request: SubagentSpawnRequest,
         inherit: SubagentInheritance,
         progress: Option<tokio::sync::mpsc::Sender<String>>,
         observer: Option<Arc<dyn SubagentSpawnObserver>>,
-        _watchdog: WorkflowQueryWatchdog,
+        _watchdog: SubagentQueryWatchdog,
     ) -> Result<SubagentResult, SubagentSpawnError> {
         self.spawn_with_observer(request, inherit, progress, observer)
             .await
@@ -1885,22 +1875,22 @@ mod tests {
     }
 
     #[test]
-    fn workflow_body_recovery_is_host_only_and_defaults_to_disabled() {
-        use super::WorkflowQueryWatchdog;
+    fn subagent_body_recovery_is_host_only_and_defaults_to_disabled() {
+        use super::SubagentQueryWatchdog;
 
-        let policy = WorkflowQueryWatchdog::default();
+        let policy = SubagentQueryWatchdog::default();
         assert!(!policy.retry_response_body);
         let value = serde_json::to_value(policy).unwrap();
         assert_eq!(
             value,
             serde_json::json!({
-                "stallTimeoutMs": WorkflowQueryWatchdog::DEFAULT_STALL_TIMEOUT_MS,
-                "maxRetries": WorkflowQueryWatchdog::DEFAULT_MAX_RETRIES,
+                "stallTimeoutMs": SubagentQueryWatchdog::DEFAULT_STALL_TIMEOUT_MS,
+                "maxRetries": SubagentQueryWatchdog::DEFAULT_MAX_RETRIES,
             })
         );
-        let restored: WorkflowQueryWatchdog = serde_json::from_value(value).unwrap();
+        let restored: SubagentQueryWatchdog = serde_json::from_value(value).unwrap();
         assert!(!restored.retry_response_body);
-        let forged: WorkflowQueryWatchdog = serde_json::from_value(serde_json::json!({
+        let forged: SubagentQueryWatchdog = serde_json::from_value(serde_json::json!({
             "stallTimeoutMs": 1000,
             "maxRetries": 2,
             "retryResponseBody": true,

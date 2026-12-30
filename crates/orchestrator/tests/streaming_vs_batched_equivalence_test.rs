@@ -383,11 +383,6 @@ fn one_task_notification() -> lingxi_core::host::task_registry::TaskNotification
         killed_by: None,
         worktree_path: None,
         worktree_branch: None,
-        workflow_failures: Vec::new(),
-        workflow_agent_count: None,
-        workflow_total_tokens: None,
-        workflow_total_tool_calls: None,
-        workflow_duration_ms: None,
         ..Default::default()
     }
 }

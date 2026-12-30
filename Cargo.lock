@@ -874,7 +874,6 @@ dependencies = [
  "tool-api",
  "tracing",
  "unicode-normalization",
- "workflow",
  "yaml_serde",
 ]
 
@@ -2019,14 +2018,12 @@ dependencies = [
  "tool-task",
  "tool-ui",
  "tool-web",
- "tool-workflow",
  "tool-worktree",
  "tracing",
  "uniffi",
  "url",
  "uuid",
  "visualization",
- "workflow",
  "zip",
 ]
 
@@ -3941,7 +3938,6 @@ dependencies = [
  "tool-shell-mobile",
  "tool-skill",
  "tool-task",
- "tool-workflow",
  "tool-worktree",
  "tracing",
  "tracing-subscriber",
@@ -4373,7 +4369,6 @@ dependencies = [
  "tool-mcp",
  "tracing",
  "url",
- "workflow",
  "yaml_serde",
  "zip",
 ]
@@ -5830,7 +5825,6 @@ dependencies = [
  "tokio-util",
  "tool-api",
  "tracing",
- "workflow",
 ]
 
 [[package]]
@@ -6689,23 +6683,6 @@ dependencies = [
  "tokio",
  "tool-api",
  "url",
-]
-
-[[package]]
-name = "tool-workflow"
-version = "0.12.0"
-dependencies = [
- "async-trait",
- "branding",
- "command-api",
- "core",
- "once_cell",
- "permission",
- "serde",
- "serde_json",
- "tokio",
- "tool-api",
- "workflow",
 ]
 
 [[package]]
@@ -7614,20 +7591,6 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
-
-[[package]]
-name = "workflow"
-version = "0.12.0"
-dependencies = [
- "branding",
- "core",
- "once_cell",
- "rquickjs-core",
- "serde",
- "serde_json",
- "tree-sitter",
- "tree-sitter-javascript",
-]
 
 [[package]]
 name = "write16"

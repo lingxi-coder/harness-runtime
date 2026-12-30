@@ -311,7 +311,7 @@ const UTF8_BOM: char = '\u{feff}';
 /// ([`validate_manifest_fields`]) rejects (§19.1 "manifest field / default /
 /// unknown-field / strict validation"). Component path fields follow Claude
 /// Code's field-specific merge rules in [`detect_components`]: commands,
-/// agents, output styles, and workflows replace their default directories;
+/// agents and output styles replace their default directories;
 /// skills extend the default; hooks, MCP, and LSP declarations merge with
 /// their conventional files.
 /// Binary: `PluginManifestSchema` in `schemas.ts`.
@@ -357,11 +357,6 @@ struct RawManifest {
     /// `outputStyles`). Binary `pt`: `themes: union([path, path[]])`.
     #[serde(default)]
     themes: Option<PathDecl>,
-    /// Explicitly declared workflow directories/`.js` files. Presence
-    /// suppresses the `workflows/` auto-scan. Binary `Ls`: `workflows:
-    /// union([path, path[]]).optional()`.
-    #[serde(default)]
-    workflows: Option<PathDecl>,
     /// Components whose manifest shape may still change (oracle `Vs`). The
     /// ONLY layer that accepts `syntaxHighlighting` — see
     /// [`RawExperimental`]. A top-level `syntaxHighlighting` key is not in
@@ -2006,7 +2001,6 @@ const CLI_PLUGIN_CONTENT_NAMES: &[&str] = &[
     "themes",
     "output-styles",
     "monitors",
-    "workflows",
     "SKILL.md",
     ".mcp.json",
     ".lsp.json",
@@ -2022,7 +2016,6 @@ const CLI_PLUGIN_COMPONENT_DIR_NAMES: &[&str] = &[
     "themes",
     "output-styles",
     "monitors",
-    "workflows",
 ];
 
 async fn child_has_readable_manifest(dir: &Path) -> bool {
@@ -2983,7 +2976,6 @@ pub(crate) fn plugin_component_inventory(
     add_paths("agent", &manifest.components.agents);
     add_paths("outputStyle", &manifest.components.output_styles);
     add_paths("theme", &manifest.components.themes);
-    add_paths("workflow", &manifest.components.workflows);
 
     if !manifest.components.hooks.is_empty() {
         inventory.insert(
@@ -3122,22 +3114,6 @@ pub(crate) async fn plugin_component_inventory_for_path(
     }
     inventory.insert("outputStyle".to_string(), output_styles);
 
-    let mut workflows = BTreeSet::new();
-    for component in &manifest.components.workflows {
-        let Ok(raw) = tokio::fs::read_to_string(&component.path).await else {
-            continue;
-        };
-        if workflow::validate_meta(&raw).is_err() {
-            continue;
-        }
-        let Some(name) = workflow::meta_string_value(&raw, "name") else {
-            continue;
-        };
-        if !name.is_empty() {
-            workflows.insert(format!("{}:{name}", manifest.name));
-        }
-    }
-    inventory.insert("workflow".to_string(), workflows);
     inventory
 }
 
@@ -3369,7 +3345,6 @@ pub(crate) async fn emit_folder_shadowed_event(
         "agent" => "agents",
         "outputStyle" => "output-styles",
         "theme" => "themes",
-        "workflow" => "workflows",
         "hook" => "hooks",
         "mcp" => "mcpServers",
         "lsp" => "lspServers",
@@ -3729,12 +3704,11 @@ async fn detect_components(
         }
     }
     let default_output_styles = glob_md(&plugin_dir.join("output-styles")).await;
-    // Themes (`.json`) and workflows (`.js`) auto-scan a SINGLE directory
+    // Themes (`.json`) auto-scan a SINGLE directory
     // level — unlike `glob_md`'s recursive DFS for commands/agents/output-
-    // styles, the oracle's theme/workflow directory readers are flat
+    // styles, the oracle's theme directory readers are flat
     // `readdir()` calls with no subdirectory recursion.
     let default_themes = glob_ext_flat(&plugin_dir.join("themes"), "json").await;
-    let default_workflows = glob_ext_flat(&plugin_dir.join("workflows"), "js").await;
     let standard_hooks = load_standard_hooks(plugin_dir).await;
     let default_mcp_servers = if skip_mcp_discovery {
         IndexMap::new()
@@ -3773,10 +3747,6 @@ async fn detect_components(
     let themes = match declared_themes {
         Some(paths) => resolve_ext_declared_paths(plugin_dir, paths.clone(), "json").await,
         None => default_themes,
-    };
-    let workflows = match &parsed.workflows {
-        Some(paths) => resolve_workflow_declared_paths(plugin_dir, paths.clone()).await,
-        None => default_workflows,
     };
     let mut hooks = standard_hooks.hooks;
     hooks.extend(load_declared_hooks(plugin_dir, parsed.hooks.clone()).await);
@@ -3821,7 +3791,6 @@ async fn detect_components(
         skills,
         output_styles,
         themes,
-        workflows,
         hljs_languages,
         binaries,
         monitors,
@@ -4143,7 +4112,7 @@ fn parse_monitor_array(raw: &str) -> Option<Vec<PluginMonitor>> {
 /// present") — a bare JSON array of monitor objects, same shape as the
 /// inline manifest form. Only reached when the manifest declares no
 /// `monitors` field at all (REPLACE, not merge — same rule
-/// `outputStyles`/`themes`/`workflows` already follow).
+/// `outputStyles`/`themes` already follow).
 async fn load_default_monitors(plugin_dir: &Path) -> Vec<PluginMonitor> {
     let path = plugin_dir.join("monitors").join("monitors.json");
     let Some(path) = canonical_regular_path_under(plugin_dir, &path) else {
@@ -4236,12 +4205,12 @@ async fn resolve_markdown_declared_paths(plugin_dir: &Path, paths: PathDecl) -> 
     out
 }
 
-/// Resolve a `themes`/`workflows`-shaped declaration (oracle `union([path,
+/// Resolve a `themes`-shaped declaration (oracle `union([path,
 /// path[]])`): a directory entry is FLAT-scanned (one level, no recursion —
 /// see [`glob_ext_flat`]) for files matching `ext`; a file entry is kept only
 /// when its own extension matches `ext`. Mirrors
 /// [`resolve_markdown_declared_paths`] but for a non-`.md` extension and a
-/// non-recursive directory scan (the oracle's theme/workflow directory
+/// non-recursive directory scan (the oracle's theme directory
 /// readers are single-level `readdir()` calls, unlike the recursive
 /// `.md` walk `glob_md` models for commands/agents/output-styles).
 async fn resolve_ext_declared_paths(
@@ -4277,133 +4246,6 @@ async fn resolve_ext_declared_paths(
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     dedup_component_paths(&mut out);
-    out
-}
-
-/// Resolve declared workflow paths with the Native workflow boundary:
-/// normalize the `./`-relative spelling, then realpath and contain the target
-/// under the plugin root. This is intentionally separate from themes and
-/// other components, whose existing no-symlink policy remains unchanged.
-async fn resolve_workflow_declared_paths(plugin_dir: &Path, paths: PathDecl) -> Vec<ComponentPath> {
-    let Some(canonical_root) = tokio::fs::canonicalize(plugin_dir).await.ok() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for raw in paths.into_vec() {
-        let Some(relative) = normalize_native_workflow_path(&raw) else {
-            tracing::warn!(path = %raw, "skipping invalid plugin manifest workflow path");
-            continue;
-        };
-        let spelled = plugin_dir.join(relative);
-        let Some(target) = canonical_workflow_target(&canonical_root, &spelled).await else {
-            tracing::warn!(path = %raw, "skipping missing or out-of-root plugin workflow path");
-            continue;
-        };
-        let Ok(metadata) = tokio::fs::metadata(&target).await else {
-            continue;
-        };
-        if metadata.is_dir() {
-            // A declared symlinked directory is followed only after its
-            // canonical target has passed the plugin-root containment check.
-            let mut found = glob_workflow_ext_flat(&target, &canonical_root).await;
-            stamp_component_root(&mut found, &target);
-            out.extend(found);
-        } else if metadata.is_file() && has_native_workflow_js_suffix(&spelled) {
-            // Keep the declared spelling through discovery so the manager
-            // applies Native's `.endsWith(".js")` test before following a
-            // file symlink. The manager canonicalizes and rechecks the target
-            // immediately before opening it.
-            let parent = spelled.parent().unwrap_or(plugin_dir).to_path_buf();
-            out.push(ComponentPath {
-                path: spelled,
-                metadata: component_root_metadata(&parent),
-            });
-        }
-    }
-    dedup_component_paths(&mut out);
-    out
-}
-
-/// Normalize a Native `./` workflow declaration without allowing it to climb
-/// above the plugin root. Ordinary `..` segments are valid when normalization
-/// remains inside the root (`./a/../inside.js`); backslashes are rejected by
-/// the Native workflow path validator.
-fn normalize_native_workflow_path(raw: &str) -> Option<PathBuf> {
-    let relative = raw.strip_prefix("./")?;
-    if relative.contains('\\') {
-        return None;
-    }
-
-    let mut normalized = PathBuf::new();
-    for component in Path::new(relative).components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::Normal(part) => normalized.push(part),
-            std::path::Component::ParentDir => {
-                if !normalized.pop() {
-                    return None;
-                }
-            }
-            std::path::Component::RootDir | std::path::Component::Prefix(_) => return None,
-        }
-    }
-    Some(normalized)
-}
-
-fn has_native_workflow_js_suffix(path: &Path) -> bool {
-    path.file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|name| name.ends_with(".js"))
-}
-
-async fn canonical_workflow_target(root: &Path, spelled: &Path) -> Option<PathBuf> {
-    let target = tokio::fs::canonicalize(spelled).await.ok()?;
-    target.starts_with(root).then_some(target)
-}
-
-/// Flat workflow scan that accepts symlink entries only when their resolved
-/// targets remain within the already-validated plugin root. This follows the
-/// workflow loader's symlink behavior without changing theme scanning.
-async fn glob_workflow_ext_flat(dir: &Path, plugin_root: &Path) -> Vec<ComponentPath> {
-    let mut out = Vec::new();
-    let Some(canonical_root) = tokio::fs::canonicalize(plugin_root).await.ok() else {
-        return out;
-    };
-    let Some(canonical_dir) = tokio::fs::canonicalize(dir).await.ok() else {
-        return out;
-    };
-    if !canonical_dir.starts_with(&canonical_root)
-        || !tokio::fs::metadata(&canonical_dir)
-            .await
-            .is_ok_and(|metadata| metadata.is_dir())
-    {
-        return out;
-    }
-    let Ok(mut entries) = tokio::fs::read_dir(&canonical_dir).await else {
-        return out;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let path = entry.path();
-        if !has_native_workflow_js_suffix(&path) {
-            continue;
-        }
-        let Ok(metadata) = tokio::fs::metadata(&path).await else {
-            continue;
-        };
-        if !metadata.is_file() {
-            continue;
-        }
-        let Ok(target) = tokio::fs::canonicalize(&path).await else {
-            continue;
-        };
-        if !target.starts_with(&canonical_root) {
-            continue;
-        }
-        out.push(ComponentPath {
-            path,
-            metadata: component_root_metadata(&canonical_dir),
-        });
-    }
     out
 }
 
@@ -4819,9 +4661,7 @@ async fn skipped_symlink_or_escape(path: &Path, canonical_root: &Path) -> bool {
 /// Collect every file directly under `dir` whose extension matches `ext`
 /// (case-insensitive), sorted by path. Unlike [`glob_md`], this does NOT
 /// recurse into subdirectories — a bare, single-level `readdir()`, matching
-/// the oracle's theme (`.json`) and workflow (`.js`) directory readers (both
-/// a plain `fs.readdir(dir)` over just that directory's direct entries, with
-/// no subdirectory walk). Returns an empty vec when `dir` does not exist.
+/// the theme directory reader. A missing directory produces no entries.
 async fn glob_ext_flat(dir: &Path, ext: &str) -> Vec<ComponentPath> {
     let mut out = Vec::new();
     let Some(canonical_root) = canonical_plain_directory(dir).await else {
@@ -5759,19 +5599,13 @@ mod tests {
         assert!(plugin_manifest_version(plugin).await.is_err());
     }
 
-    /// Themes (`.json`) and workflows (`.js`) auto-scan when the manifest
-    /// declares neither — and the scan is FLAT (one level): a file nested one
-    /// directory deeper than the component root is not picked up, matching
-    /// the oracle's plain (non-recursive) `readdir()` reader for both
-    /// component kinds (unlike the recursive `.md` walk `commands`/`agents`/
-    /// `output-styles` use).
+    /// Undeclared themes are discovered only in the top-level theme directory.
     #[tokio::test]
-    async fn themes_and_workflows_auto_scan_flat_when_undeclared() {
+    async fn themes_auto_scan_flat_when_undeclared() {
         let tmp = tempfile::tempdir().unwrap();
         let plugin = tmp.path();
         fs::create_dir_all(plugin.join(branding::PLUGIN_MANIFEST_DIR)).unwrap();
         fs::create_dir_all(plugin.join("themes/nested")).unwrap();
-        fs::create_dir_all(plugin.join("workflows/nested")).unwrap();
         fs::write(
             plugin
                 .join(branding::PLUGIN_MANIFEST_DIR)
@@ -5781,8 +5615,6 @@ mod tests {
         .unwrap();
         fs::write(plugin.join("themes/dark.json"), "{}").unwrap();
         fs::write(plugin.join("themes/nested/deep.json"), "{}").unwrap();
-        fs::write(plugin.join("workflows/deploy.js"), "// workflow").unwrap();
-        fs::write(plugin.join("workflows/nested/deep.js"), "// workflow").unwrap();
 
         let (_id, manifest) = load_plugin_from_path(plugin).await.unwrap();
         let themes: Vec<_> = manifest
@@ -5792,43 +5624,29 @@ mod tests {
             .map(|c| c.path.file_name().unwrap().to_str().unwrap().to_string())
             .collect();
         assert_eq!(themes, vec!["dark.json"], "flat scan only, no nested/");
-
-        let workflows: Vec<_> = manifest
-            .components
-            .workflows
-            .iter()
-            .map(|c| c.path.file_name().unwrap().to_str().unwrap().to_string())
-            .collect();
-        assert_eq!(workflows, vec!["deploy.js"], "flat scan only, no nested/");
     }
 
-    /// A manifest-declared `themes`/`workflows` path REPLACES (does not merge
+    /// A manifest-declared `themes` path REPLACES (does not merge
     /// with) the directory auto-scan — same rule as `outputStyles`/`agents`.
-    /// Also exercises the `union([path, path[]])` array form and the
-    /// single-file-path form.
     #[tokio::test]
-    async fn declared_themes_and_workflows_replace_the_auto_scan() {
+    async fn declared_themes_replace_the_auto_scan() {
         let tmp = tempfile::tempdir().unwrap();
         let plugin = tmp.path();
         fs::create_dir_all(plugin.join(branding::PLUGIN_MANIFEST_DIR)).unwrap();
         fs::create_dir_all(plugin.join("themes")).unwrap();
         fs::create_dir_all(plugin.join("custom-themes")).unwrap();
-        fs::create_dir_all(plugin.join("workflows")).unwrap();
         fs::write(
             plugin
                 .join(branding::PLUGIN_MANIFEST_DIR)
                 .join("plugin.json"),
             r#"{
                 "name":"demo",
-                "themes":["./custom-themes"],
-                "workflows":"./workflows/solo.js"
+                "themes":["./custom-themes"]
             }"#,
         )
         .unwrap();
         fs::write(plugin.join("themes/auto.json"), "{}").unwrap();
         fs::write(plugin.join("custom-themes/custom.json"), "{}").unwrap();
-        fs::write(plugin.join("workflows/solo.js"), "// solo").unwrap();
-        fs::write(plugin.join("workflows/ignored.js"), "// ignored").unwrap();
 
         let (_id, manifest) = load_plugin_from_path(plugin).await.unwrap();
         let themes: Vec<_> = manifest
@@ -5838,77 +5656,6 @@ mod tests {
             .map(|c| c.path.file_name().unwrap().to_str().unwrap().to_string())
             .collect();
         assert_eq!(themes, vec!["custom.json"], "auto-scan suppressed");
-
-        let workflows: Vec<_> = manifest
-            .components
-            .workflows
-            .iter()
-            .map(|c| c.path.file_name().unwrap().to_str().unwrap().to_string())
-            .collect();
-        assert_eq!(
-            workflows,
-            vec!["solo.js"],
-            "single declared .js file, not the whole directory"
-        );
-    }
-
-    #[tokio::test]
-    async fn declared_workflow_file_suffix_is_case_sensitive() {
-        let tmp = tempfile::tempdir().unwrap();
-        let plugin = tmp.path();
-        fs::create_dir_all(plugin.join("scripts")).unwrap();
-        write_manifest(
-            plugin,
-            &serde_json::json!({
-                "name": "demo",
-                "workflows": [
-                    "./scripts/.js",
-                    "./scripts/lower.js",
-                    "./scripts/upper.JS"
-                ]
-            }),
-        );
-        fs::write(plugin.join("scripts/.js"), "// dotfile suffix").unwrap();
-        fs::write(plugin.join("scripts/lower.js"), "// lower").unwrap();
-        fs::write(plugin.join("scripts/upper.JS"), "// upper").unwrap();
-
-        let (_id, manifest) = load_plugin_from_path(plugin).await.unwrap();
-        let names = manifest
-            .components
-            .workflows
-            .iter()
-            .map(|component| component.path.file_name().unwrap().to_str().unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(names, vec![".js", "lower.js"]);
-    }
-
-    #[tokio::test]
-    async fn declared_workflow_directory_uses_case_sensitive_js_suffix() {
-        let tmp = tempfile::tempdir().unwrap();
-        let plugin = tmp.path();
-        fs::create_dir_all(plugin.join("workflow-files")).unwrap();
-        write_manifest(
-            plugin,
-            &serde_json::json!({
-                "name": "demo",
-                "workflows": "./workflow-files"
-            }),
-        );
-        fs::write(plugin.join("workflow-files/.js"), "// dotfile suffix").unwrap();
-        fs::write(plugin.join("workflow-files/lower.js"), "// lower").unwrap();
-        fs::write(plugin.join("workflow-files/upper.JS"), "// upper").unwrap();
-
-        let (_id, manifest) = load_plugin_from_path(plugin).await.unwrap();
-        let mut names = manifest
-            .components
-            .workflows
-            .iter()
-            .map(|component| component.path.file_name().unwrap().to_str().unwrap())
-            .collect::<Vec<_>>();
-        // A declared directory is listed in readdir order, which is sorted on
-        // APFS but not on ext4; this test is about the suffix filter only.
-        names.sort_unstable();
-        assert_eq!(names, vec![".js", "lower.js"]);
     }
 
     /// `themes` is declared at TWO layers — `pt` is spread into both the
@@ -5921,11 +5668,6 @@ mod tests {
     /// So all three arms below are one oracle fact: `experimental.themes`
     /// wins over the top-level key, and hides the `themes/` folder even when
     /// the top-level key is absent.
-    ///
-    /// ⚠️ Workflows are DIFFERENT: `Be=!A.workflows&&fe` /
-    /// `if(A.workflows){…}` (@162826334) read the top-level key alone, with
-    /// no `experimental` alias — the last arm pins that asymmetry so a
-    /// "make it symmetric" tidy-up cannot land silently.
     #[tokio::test]
     async fn experimental_themes_outrank_the_top_level_themes_key() {
         let themes_of = |manifest: &PluginManifest| -> Vec<String> {
@@ -5940,11 +5682,9 @@ mod tests {
             fs::create_dir_all(plugin.join("themes")).unwrap();
             fs::create_dir_all(plugin.join("palettes")).unwrap();
             fs::create_dir_all(plugin.join("custom-themes")).unwrap();
-            fs::create_dir_all(plugin.join("workflows")).unwrap();
             fs::write(plugin.join("themes/legacy.json"), "{}").unwrap();
             fs::write(plugin.join("palettes/purple.json"), "{}").unwrap();
             fs::write(plugin.join("custom-themes/custom.json"), "{}").unwrap();
-            fs::write(plugin.join("workflows/auto.js"), "// auto").unwrap();
         };
 
         // (1) `experimental.themes` alone — beats the `themes/` auto-scan.
@@ -5991,7 +5731,7 @@ mod tests {
             &serde_json::json!({
                 "name": "acme",
                 "themes": ["./custom-themes"],
-                "experimental": {"workflows": "./palettes"}
+                "experimental": {}
             }),
         );
         let (_id, manifest) = load_plugin_from_path(tmp.path()).await.unwrap();
@@ -5999,19 +5739,6 @@ mod tests {
             themes_of(&manifest),
             vec!["custom.json"],
             "an experimental block with no themes key must not shadow the top-level one"
-        );
-        // …and `experimental.workflows` is NOT read (no oracle alias): the
-        // `workflows/` auto-scan still wins.
-        let workflows: Vec<_> = manifest
-            .components
-            .workflows
-            .iter()
-            .map(|c| c.path.file_name().unwrap().to_str().unwrap().to_string())
-            .collect();
-        assert_eq!(
-            workflows,
-            vec!["auto.js"],
-            "workflows has no experimental alias in the oracle"
         );
     }
 
@@ -6440,19 +6167,12 @@ mod tests {
             )
             .unwrap();
         writer
-            .write_all(br#"{"name":"weather","version":"2.0.0","commands":"./commands","workflows":"./workflows"}"#)
+            .write_all(br#"{"name":"weather","version":"2.0.0","commands":"./commands"}"#)
             .unwrap();
         writer
             .start_file("commands/ping.md", zip::write::SimpleFileOptions::default())
             .unwrap();
         writer.write_all(b"# from cached ZIP").unwrap();
-        writer
-            .start_file(
-                "workflows/deploy.js",
-                zip::write::SimpleFileOptions::default(),
-            )
-            .unwrap();
-        writer.write_all(b"// workflow from cached ZIP").unwrap();
         let bytes = writer.finish().unwrap().into_inner();
         fs::write(&archive, bytes).unwrap();
 
@@ -6487,15 +6207,10 @@ mod tests {
         assert_eq!(bootstrapped[0].2, concurrent[0].2);
         assert_eq!(bootstrapped[0].1.name, "weather");
         assert_eq!(bootstrapped[0].1.version, "2.0.0");
-        assert_eq!(bootstrapped[0].1.components.workflows.len(), 1);
         assert_ne!(bootstrapped[0].2, archive);
         assert_eq!(
             fs::read_to_string(bootstrapped[0].2.join("commands/ping.md")).unwrap(),
             "# from cached ZIP"
-        );
-        assert_eq!(
-            fs::read_to_string(bootstrapped[0].2.join("workflows/deploy.js")).unwrap(),
-            "// workflow from cached ZIP"
         );
 
         // The installed-record inventory uses the same V2 source adapter.
@@ -6522,21 +6237,12 @@ mod tests {
             )
             .unwrap();
         replacement_writer
-            .write_all(br#"{"name":"weather","version":"2.0.0","commands":"./commands","workflows":"./workflows"}"#)
+            .write_all(br#"{"name":"weather","version":"2.0.0","commands":"./commands"}"#)
             .unwrap();
         replacement_writer
             .start_file("commands/ping.md", zip::write::SimpleFileOptions::default())
             .unwrap();
         replacement_writer.write_all(b"# replacement ZIP").unwrap();
-        replacement_writer
-            .start_file(
-                "workflows/deploy.js",
-                zip::write::SimpleFileOptions::default(),
-            )
-            .unwrap();
-        replacement_writer
-            .write_all(b"// replacement workflow")
-            .unwrap();
         fs::write(&archive, replacement_writer.finish().unwrap().into_inner()).unwrap();
 
         let refreshed = discover_enabled_plugins(&plugins_dir, &enabled, &context).await;
@@ -6842,86 +6548,6 @@ mod tests {
             .components
             .commands
             .is_empty());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn declared_workflow_paths_follow_only_in_root_symlinks_and_normalize_inside_parent_segments(
-    ) {
-        use std::os::unix::fs::symlink;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let plugin = tmp.path().join("plugin");
-        let outside = tmp.path().join("outside");
-        fs::create_dir_all(plugin.join("real-workflows")).unwrap();
-        fs::create_dir_all(&outside).unwrap();
-        write_manifest(
-            &plugin,
-            &serde_json::json!({
-                "name": "safe",
-                "workflows": [
-                    "./aliases/deploy.js",
-                    "./aliases-directory",
-                    "./missing-parent/../inside/normalized.js",
-                    "./",
-                    "./outside.js",
-                    "./loop.js",
-                    "./real-workflows/escape.js",
-                    "./../outside/outside.js",
-                    "./real-workflows\\escape.js"
-                ]
-            }),
-        );
-        fs::write(plugin.join("real-workflows/deploy-target.mjs"), "// deploy").unwrap();
-        fs::write(plugin.join("real-workflows/inside.js"), "// inside").unwrap();
-        fs::create_dir_all(plugin.join("inside")).unwrap();
-        fs::write(plugin.join("inside/normalized.js"), "// normalized").unwrap();
-        fs::write(outside.join("outside.js"), "// outside").unwrap();
-        fs::create_dir_all(plugin.join("aliases")).unwrap();
-        symlink(
-            plugin.join("real-workflows/deploy-target.mjs"),
-            plugin.join("aliases/deploy.js"),
-        )
-        .unwrap();
-        symlink(
-            plugin.join("real-workflows"),
-            plugin.join("aliases-directory"),
-        )
-        .unwrap();
-        symlink(outside.join("outside.js"), plugin.join("outside.js")).unwrap();
-        symlink(plugin.join("loop.js"), plugin.join("loop.js")).unwrap();
-        symlink(
-            outside.join("outside.js"),
-            plugin.join("real-workflows/escape.js"),
-        )
-        .unwrap();
-
-        let (_id, manifest) = load_plugin_from_path(&plugin)
-            .await
-            .expect("plugin manifest loads");
-        let names = manifest
-            .components
-            .workflows
-            .iter()
-            .map(|component| {
-                component
-                    .path
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            names,
-            vec!["deploy.js", "inside.js", "normalized.js"],
-            "in-root file/directory aliases and an in-root normalized `..` survive; outside and looping links do not"
-        );
-        assert_eq!(
-            manifest.components.workflows[0].path,
-            plugin.join("aliases/deploy.js"),
-            "preserve the .js symlink alias for the manager's pre-follow filename check"
-        );
     }
 
     /// Oracle `gt`'s `type` is a fixed enum (`string`/`number`/`boolean`/
@@ -8621,7 +8247,7 @@ mod tests {
         assert_eq!(manifest.components.monitors.len(), 1);
         assert_eq!(
             manifest.components.monitors[0].name, "declared",
-            "a declared `monitors` field REPLACES the auto-scan, same rule as themes/workflows"
+            "a declared `monitors` field REPLACES the auto-scan, same rule as themes"
         );
     }
 

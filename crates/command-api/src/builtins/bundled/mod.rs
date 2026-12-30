@@ -23,7 +23,6 @@ pub mod run_skill_generator_skill;
 pub mod simplify_skill;
 pub mod update_config_skill;
 pub mod verify_skill;
-pub mod workflow_authoring_skill;
 
 /// Register all bundled skills onto `reg` (port of `registerBundledSkills`,
 /// `bundledSkills.ts`).
@@ -40,9 +39,6 @@ pub fn register_bundled_skills(reg: &mut CommandRegistry, cron_enabled: bool) {
 /// Build the native print catalog at registration, before user and plugin overrides.
 pub fn register_for_host(reg: &mut CommandRegistry, cron_enabled: bool, native_defaults: bool) {
     reg.set_native_command_defaults(native_defaults);
-    // Native 2.1.295 Kbo puts workflow commands before v9's bundledSkills,
-    // then builtin-plugin skills afterwards. SEe/Ws append order is retained
-    // before the independent user/model invocation projections.
     register_dataviz_skill(reg);
     register_update_config_skill(reg);
     register_keybindings_help_skill(reg);
@@ -61,7 +57,6 @@ pub fn register_for_host(reg: &mut CommandRegistry, cron_enabled: bool, native_d
     } else {
         register_lingxi_api_skill(reg);
     }
-    register_workflow_authoring_skill(reg);
     register_run_skill(reg);
     register_run_skill_generator_skill(reg);
     register_plugin_authoring_skill(reg, native_defaults);
@@ -493,33 +488,6 @@ fn register_checkup_skill(reg: &mut CommandRegistry, native_defaults: bool) {
     });
 }
 
-/// `dCr()` — the `workflow-authoring` skill.
-///
-/// Registered unconditionally; see the module doc for why this port does not
-/// mirror upstream's `isEnabled: () => qc()`.
-fn register_workflow_authoring_skill(reg: &mut CommandRegistry) {
-    reg.register_command(SlashCommand {
-        name: "workflow-authoring".into(),
-        description: workflow_authoring_skill::WORKFLOW_AUTHORING_DESCRIPTION.into(),
-        menu_description: Some(
-            workflow_authoring_skill::WORKFLOW_AUTHORING_MENU_DESCRIPTION.into(),
-        ),
-        source: CommandSource::Bundled,
-        native_source: Some("built-in".into()),
-        native_type: Some(crate::model::NativeCommandType::Prompt),
-        kind: SlashCommandKind::Bundled {
-            frontmatter: CommandFrontmatter::default(),
-            prompt_fn: Some(Arc::new(
-                workflow_authoring_skill::WorkflowAuthoringPromptFn,
-            )),
-        },
-        loaded_from: Some("bundled".into()),
-        user_invocable: Some(true),
-        has_user_specified_description: true,
-        ..SlashCommand::default()
-    });
-}
-
 fn register_simplify_skill(reg: &mut CommandRegistry) {
     reg.register_command(SlashCommand {
         name: "simplify".into(),
@@ -816,10 +784,6 @@ mod tests {
             // key the loader would reject.
             "update-config".to_string(),
             "verify".to_string(),
-            // Ported 2026-09-10 with the 2.1.267 Workflow description split:
-            // this skill IS the 17 KB script-writing reference that the tool
-            // description no longer inlines on every request.
-            "workflow-authoring".to_string(),
         ];
         assert_eq!(
             got, want,

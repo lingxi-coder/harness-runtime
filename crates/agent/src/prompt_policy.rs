@@ -528,7 +528,7 @@ pub async fn rerender_tools(
     };
     let mut tools = Vec::new();
     for schema in previous {
-        // A schema-bearing workflow owns this tool's narrowed input schema.
+        // A schema-bearing child owns this tool's narrowed input schema.
         if schema.name == "StructuredOutput" && context.schema.is_some() {
             continue;
         }

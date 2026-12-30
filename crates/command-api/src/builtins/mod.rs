@@ -77,7 +77,6 @@ pub mod team_onboarding;
 pub mod templates;
 pub mod usage;
 pub mod version;
-pub mod workflows;
 
 mod core_placeholders;
 
@@ -141,7 +140,6 @@ pub use team_onboarding::{
 pub use templates::INIT_PROMPT;
 pub use usage::UsageHandler;
 pub use version::{runtime_build_info, BuildInfo, VersionHandler};
-pub use workflows::WorkflowsHandler;
 
 pub use custom_commands::{
     load_and_register_additional_skill_commands, load_and_register_custom_commands,
