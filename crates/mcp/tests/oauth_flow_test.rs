@@ -663,32 +663,6 @@ fn xaa_oauth() -> McpOAuthConfigDto {
     }
 }
 
-fn oauth_deps(
-    http: Arc<dyn HttpTransport>,
-    clock: Arc<dyn Clock>,
-    storage: Arc<dyn SecureStorage>,
-    on_authorization_url: OnAuthorizationUrl,
-    xaa_config: Option<Arc<dyn XaaConfigProvider>>,
-) -> OAuthDeps {
-    OAuthDeps {
-        http,
-        clock,
-        storage,
-        on_authorization_url,
-        xaa_config,
-    }
-}
-
-fn xaa_oauth() -> McpOAuthConfigDto {
-    McpOAuthConfigDto {
-        client_id: Some("as-client".into()),
-        callback_port: None,
-        auth_server_metadata_url: None,
-        scopes: None,
-        xaa: Some(true),
-    }
-}
-
 /// `on_authorization_url` hook that pushes the surfaced URL onto a channel so
 /// the test can drive the fake browser.
 fn url_capture() -> (
