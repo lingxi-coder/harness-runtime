@@ -369,7 +369,7 @@ SELF_ARTIFACTS = frozenset({
 # digests. This is intentionally a file-level allowlist, not a directory rule.
 BRAND_SOURCE_PROVENANCE = "scripts/checks/brand_source_provenance.json"
 BRAND_SOURCE_PROVENANCE_SHA256 = (
-    "dcf89590180c4a19c6d5c4ff346cc1182b7cdbc1d4599915feda779acd0bae19"
+    "8a0dff8349850b1ed80e9c111ae602b74de966509b27c25cc1edc4ac22d41108"
 )
 NATIVE_295_BINARY_SHA256 = (
     "0116ee2e0a513900b633d9951367f18747686478e2b462805b8c31609f047f70"

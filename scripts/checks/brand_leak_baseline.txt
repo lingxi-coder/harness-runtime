@@ -511,7 +511,6 @@ G1	crates/runtime/src/mobile/host/scheduled_workspaces.rs	\.lingxi
 G1	crates/runtime/src/mobile/host/tests/bash_precommit_wiring_tests.rs	\.lingxi
 G1	crates/runtime/src/mobile/host/tests/cron_automation_tests.rs	\.lingxi
 G1	crates/runtime/src/mobile/host/tests/tests.rs	LINGXI
-G1	crates/runtime/src/mobile/host/tests/tests.rs	\.claude(?![A-Za-z0-9_.\-])
 G1	crates/runtime/src/mobile/host/tests/tests.rs	\.lingxi
 G1	crates/runtime/src/mobile/host/workspace_commands.rs	\.lingxi
 G1	crates/runtime/src/mobile/mobile_lsp.rs	\.lingxi
