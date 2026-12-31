@@ -146,11 +146,12 @@ impl MobileEngineHandle {
                 let _scheduled_guard = gate.lock_owned().await;
                 handle.reload_scheduled_if_needed().await?;
                 let result = handle.publish_branch(session_id, mode, Some(reply)).await?;
-                result
-                    .authority
-                    .path()
-                    .to_str()
-                    .map(str::to_owned)
+                // Resume and the session catalog use the guest namespace. The
+                // publication authority itself always points at the host file.
+                let path = result.authority.path();
+                handle
+                    .logical_path_for_host(&path)
+                    .or_else(|| path.to_str().map(str::to_owned))
                     .ok_or_else(|| ClientError::Rejected {
                         message: "Invalid transcript path".into(),
                     })

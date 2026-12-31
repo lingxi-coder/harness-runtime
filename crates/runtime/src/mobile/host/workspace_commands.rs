@@ -750,6 +750,61 @@ mod tests {
     }
 
     #[test]
+    fn fork_session_receipt_uses_the_same_guest_namespace_as_resume() {
+        let (_temp, directories, cfg, platform) = fixture();
+        let handle = new_engine_with_streaming(
+            cfg,
+            platform,
+            Arc::new(FakeListener::default()),
+            Arc::new(CollectingPermissionSink::default()),
+            None,
+        )
+        .unwrap();
+        let initial = handle.workspace_state_snapshot();
+        let id = initial.session_id;
+        let source = handle.inner.session_writer.active_path();
+        let user = uuid::Uuid::new_v4();
+        let reply = uuid::Uuid::new_v4();
+        let rows = [
+            serde_json::json!({"type":"fixed-session-mode","sessionId":id,"sessionMode":"code","instructionEpoch":0}),
+            serde_json::json!({"type":"user","uuid":user,"sessionId":id,"parentUuid":null,
+                "cwd":initial.cwd,"timestamp":"2026-05-25T12:00:00.000Z","message":{"role":"user","content":"hello"}}),
+            serde_json::json!({"type":"assistant","uuid":reply,"sessionId":id,"parentUuid":user,
+                "cwd":initial.cwd,"timestamp":"2026-05-25T12:00:01.000Z","message":{"role":"assistant","content":"answer"}}),
+        ];
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(
+            source,
+            rows.iter()
+                .map(|row| format!("{row}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        handle.runtime().block_on(async {
+            handle
+                .resume_workspace_session(id.clone(), initial.transcript_path)
+                .await
+                .unwrap();
+            let path = handle
+                .branch_at_reply(id, reply.to_string(), super::super::SessionModeDto::Code)
+                .await
+                .unwrap();
+            assert!(Path::new(&path).starts_with(&directories.guest_home));
+            let child = Path::new(&path)
+                .file_stem()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned();
+            handle
+                .resume_workspace_session(child, path.clone())
+                .await
+                .unwrap();
+            assert_eq!(handle.workspace_state_snapshot().transcript_path, path);
+        });
+    }
+
+    #[test]
     fn directory_move_and_cold_resume_share_guest_identity_and_exact_source() {
         let (_temp, directories, cfg, platform) = fixture();
         let handle = new_engine_with_streaming(

@@ -11692,25 +11692,49 @@ fn submit_fork_session_at_reply_excludes_later_turns() {
     handle.runtime().block_on(async {
         handle.resume_seeded_test_session(id.clone()).await.unwrap();
         let before = std::fs::read(&path).unwrap();
+        for invalid in [
+            rows[1]["uuid"].as_str().unwrap().to_owned(),
+            uuid::Uuid::new_v4().to_string(),
+            "invalid".into(),
+        ] {
+            assert!(handle
+                .branch_at_reply(id.clone(), invalid, SessionModeDto::Code)
+                .await
+                .is_err());
+        }
         assert!(handle
-            .branch_at_reply(
-                id.clone(),
-                uuid::Uuid::new_v4().to_string(),
-                SessionModeDto::Code
-            )
+            .branch_at_reply(id.clone(), reply.into(), SessionModeDto::Chat)
             .await
             .is_err());
         let target = handle
-            .branch_at_reply(id, reply.to_string(), SessionModeDto::Code)
+            .branch_at_reply(id.clone(), reply.to_string(), SessionModeDto::Code)
             .await
             .unwrap();
-        let fork = std::fs::read_to_string(target).unwrap();
+        assert_eq!(handle.active_session_id(), id);
+        let fork = std::fs::read_to_string(&target).unwrap();
         assert!(
             fork.contains("resumed!")
                 && fork.contains("second block")
                 && !fork.contains("later question")
         );
         assert_eq!(std::fs::read(path).unwrap(), before);
+        let child = std::path::Path::new(&target)
+            .file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert_ne!(child, id);
+        handle
+            .resume_workspace_session(child.clone(), target)
+            .await
+            .unwrap();
+        assert_eq!(handle.active_session_id(), child);
+        // A stale menu from the original conversation cannot fork the new selection.
+        assert!(handle
+            .branch_at_reply(id, reply.into(), SessionModeDto::Code)
+            .await
+            .is_err());
     });
 }
 
