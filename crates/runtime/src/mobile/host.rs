@@ -37,6 +37,7 @@ mod assembly;
 mod audio_context;
 mod audio_realtime_owner;
 mod automation;
+mod branch;
 mod configuration;
 mod linux_runtime;
 mod list_agents;
@@ -9787,151 +9788,12 @@ impl MobileEngineHandle {
                 session_id,
                 target_mode,
             } => {
-                if self.active_cancel.lock().await.is_some() {
-                    return Err(ClientError::Rejected {
-                        message: "cannot fork a session while a turn is in flight".into(),
-                    });
-                }
-                let source_uuid =
-                    uuid::Uuid::parse_str(&session_id).map_err(|error| ClientError::Rejected {
-                        message: format!("fork: malformed session id {session_id:?}: {error}"),
-                    })?;
-                let target_mode = match target_mode {
-                    SessionModeDto::Chat => session::jsonl::SessionMode::Chat,
-                    SessionModeDto::Code => session::jsonl::SessionMode::Code,
-                };
-                let cwd = self.session_cwd();
-                let source_id = lingxi_core::types::SessionId::from_uuid(source_uuid);
-                let source_uuid_text = source_uuid.to_string();
-                if source_uuid != handle.current_session_id().await.as_uuid() {
-                    return Err(ClientError::Rejected {
-                        message: "fork: select the source conversation first".into(),
-                    });
-                }
-                let source_path = self.inner.session_writer.active_path();
-                let source_authority = self
-                    .inner
-                    .session_writer
-                    .active_transcript_authority()
-                    .ok_or_else(|| ClientError::Rejected {
-                        message: "fork: active session has no captured source".into(),
-                    })?;
-                let live = lingxi_core::host::live_sessions::LiveSessionDir::at_live(
-                    self.lingxi_home.join("sessions"),
-                );
-                let source_lease = live
-                    .claim_session_id(&source_uuid_text, std::process::id())
-                    .map_err(|error| ClientError::Rejected {
-                        message: format!("fork: source session is in use: {error}"),
-                    })?
-                    .into_shared();
-                let authority = crate::mobile::transcript::MobileTranscriptSessionSwitcher::new(
-                    self.lingxi_home.clone(),
-                )
-                .writer(source_id)
-                .await
-                .map_err(|error| ClientError::Rejected {
-                    message: format!("fork: source transcript authority failed: {error}"),
-                })?;
-                let source = tokio::task::spawn_blocking(move || {
-                    authority.with_transaction(|_| {
-                        let bytes = source_authority.read_checked()?;
-                        String::from_utf8(bytes).map_err(|error| {
-                            lingxi_core::host::FsError::Io(error.to_string()).into()
-                        })
-                    })
-                })
-                .await
-                .map_err(|error| ClientError::Internal {
-                    message: format!("fork: source capture task failed: {error}"),
-                })?
-                .map_err(|error| ClientError::Rejected {
-                    message: format!("fork: source transcript unavailable: {error}"),
-                })?;
-                let loaded = session::jsonl::loader::route_captured_session_source(
-                    &source_path,
-                    source_uuid,
-                    &source,
-                )
-                .map_err(|error| ClientError::Rejected {
-                    message: format!("fork: invalid source: {error}"),
-                })?;
-                if loaded.malformed_line_count != 0 {
-                    return Err(ClientError::Rejected {
-                        message: "fork: source transcript is malformed".into(),
-                    });
-                }
-                let source_mode = session::jsonl::JsonlWriter::fixed_session_mode_from_source(
-                    &source,
-                    &source_uuid_text,
-                )
-                .map_err(|error| ClientError::Rejected {
-                    message: format!("fork: invalid source mode: {error}"),
-                })?;
-                if source_mode != target_mode {
-                    return Err(ClientError::Rejected {
-                        message: "fork: the target mode must match the source session".into(),
-                    });
-                }
-                let target_uuid = uuid::Uuid::new_v4();
-                let _target_lease = live
-                    .claim_session_id(&target_uuid.to_string(), std::process::id())
-                    .map_err(|error| ClientError::Rejected {
-                        message: format!("fork: could not claim branch session: {error}"),
-                    })?
-                    .into_shared();
-                let recovery = crate::branch_recovery::capture_branch_recovery(
-                    &self.lingxi_home,
-                    source_uuid,
-                    source_lease.clone(),
-                )
-                .await
-                .map_err(|error| ClientError::Rejected {
-                    message: format!("fork: resume the original session first: {error}"),
-                })?;
-                orchestrator::native_computer::validate_independent_branch(
-                    source_uuid,
-                    &source,
-                    &loaded.messages_in_order,
-                    recovery.as_ref(),
-                )
-                .map_err(|message| ClientError::Rejected { message })?;
-                let result = session::branch::create_branch_from_captured(
-                    session::branch::CapturedBranch {
-                        lingxi_home: &self.lingxi_home,
-                        source_cwd: &cwd,
-                        target_cwd: &cwd,
-                        source_session_id: source_uuid,
-                        target_session_id: target_uuid,
-                        source_content: &source,
-                        messages: &loaded.messages_in_order,
-                        custom_title: None,
-                        mode: Some(target_mode),
-                    },
-                    self.host_fs.clone(),
-                )
-                .await
-                .map_err(|error| ClientError::Rejected {
-                    message: format!("fork: could not duplicate session {session_id}: {error}"),
-                })?;
-                let published =
-                    result
-                        .authority
-                        .read_checked()
-                        .map_err(|error| ClientError::Rejected {
-                            message: format!("fork: published session changed: {error}"),
-                        })?;
-                if published != result.content.as_bytes() {
-                    return Err(ClientError::Rejected {
-                        message: "fork: published session changed".into(),
-                    });
-                }
-                drop(source_lease);
+                let result = self.publish_branch(session_id, target_mode, None).await?;
                 self.event_sink
                     .emit(ClientEvent::SessionForked {
-                        source_session_id: source_uuid.to_string(),
+                        source_session_id: result.result.source_session_id.to_string(),
                         session_id: result.result.new_session_id.to_string(),
-                        mode: lower_session_mode(target_mode),
+                        mode: target_mode,
                     })
                     .await;
                 Ok(())

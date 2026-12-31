@@ -11659,6 +11659,63 @@ fn anchored_session_with_deferred_tool_is_not_restored_as_empty() {
 
 #[cfg(unix)]
 #[test]
+fn submit_fork_session_at_reply_excludes_later_turns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (id, _) = seed_replay_valid_session(tmp.path());
+    let cfg = test_config(tmp.path());
+    let path = session::jsonl::session_path(&cfg.lingxi_home, &cfg.cwd.to_string_lossy(), &id);
+    let reply = "cccccccc-3333-4333-8333-cccccccccccc";
+    let mut rows = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    let first = rows.last_mut().unwrap();
+    first["message"]["id"] = serde_json::json!("provider-response");
+    let mut sibling = first.clone();
+    let last = uuid::Uuid::new_v4();
+    sibling["uuid"] = serde_json::json!(last);
+    sibling["parentUuid"] = serde_json::json!(reply);
+    sibling["message"]["content"][0]["text"] = serde_json::json!("second block");
+    let mut later = rows[1].clone();
+    later["uuid"] = serde_json::json!(uuid::Uuid::new_v4());
+    later["parentUuid"] = serde_json::json!(last);
+    later["message"]["content"] = serde_json::json!("later question");
+    later["timestamp"] = serde_json::json!("2026-05-25T12:00:02.000Z");
+    rows.extend([sibling, later]);
+    let transcript = rows
+        .iter()
+        .map(|row| format!("{row}\n"))
+        .collect::<String>();
+    std::fs::write(&path, transcript).unwrap();
+    let (handle, _listener) = build_submit_handle_with_config(cfg, tmp.path());
+    handle.runtime().block_on(async {
+        handle.resume_seeded_test_session(id.clone()).await.unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(handle
+            .branch_at_reply(
+                id.clone(),
+                uuid::Uuid::new_v4().to_string(),
+                SessionModeDto::Code
+            )
+            .await
+            .is_err());
+        let target = handle
+            .branch_at_reply(id, reply.to_string(), SessionModeDto::Code)
+            .await
+            .unwrap();
+        let fork = std::fs::read_to_string(target).unwrap();
+        assert!(
+            fork.contains("resumed!")
+                && fork.contains("second block")
+                && !fork.contains("later question")
+        );
+        assert_eq!(std::fs::read(path).unwrap(), before);
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn submit_fork_session_copies_context_into_target_mode_without_mutating_source() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let (source_session_id, visible_message_count) = seed_replay_valid_session(tmp.path());
