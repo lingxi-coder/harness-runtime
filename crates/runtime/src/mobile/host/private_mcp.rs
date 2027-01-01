@@ -1,0 +1,230 @@
+//! A personal Bot uses an explicitly admitted workspace and a separate,
+//! device-local connection document. Missing or invalid private data must
+//! never select MCP servers from the ordinary conversation or the project.
+use super::{mobile_mcp_preflight, MobileConfig};
+use lingxi_core::host::{McpHeaders, McpTransportSpec, Platform, SecureStorage};
+use mcp::{ConfigScope, McpServerConfig};
+use serde::Deserialize;
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    #[serde(rename = "mcpServers")]
+    servers: BTreeMap<String, Server>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Server {
+    #[serde(rename = "type")]
+    transport: String,
+    url: String,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+}
+
+fn valid_text(text: &str) -> bool {
+    !text.contains("${") && !text.chars().any(char::is_control)
+}
+
+// Use literal endpoints and headers. Commands, helpers, interpolated process
+// variables, automatic grants and OAuth settings are not part of this format.
+fn parse(bytes: &[u8]) -> Option<Vec<McpServerConfig>> {
+    if bytes.len() > 64 * 1024 {
+        return None;
+    }
+    let doc: Document = serde_json::from_slice(bytes).ok()?;
+    if doc.servers.len() > 32 {
+        return None;
+    }
+    doc.servers
+        .into_iter()
+        .map(|(name, server)| {
+            if name.len() > 64
+                || !name
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                || name.contains("__")
+                || name.ends_with('_')
+                || matches!(name.as_str(), "bots" | "lingxi-local-apps")
+                || mcp::normalization::is_reserved_mcp_server_name(&name)
+            {
+                return None;
+            }
+            let url = server.url;
+            let parsed = url::Url::parse(&url).ok()?;
+            let (_, authority) = url.split_once("://")?;
+            let host = authority.split(['/', '?', '#']).next()?;
+            if !valid_text(&url)
+                || url.chars().any(char::is_whitespace)
+                || url.contains('\\')
+                || host.is_empty()
+                || host.contains('@')
+                || parsed.port() == Some(0)
+                || !matches!(parsed.scheme(), "http" | "https")
+                || !parsed.has_host()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.fragment().is_some()
+            {
+                return None;
+            }
+            let mut headers = McpHeaders::new();
+            let mut seen = HashSet::new();
+            for (key, value) in server.headers {
+                if key.is_empty()
+                    || !key
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c))
+                    || !seen.insert(key.to_ascii_lowercase())
+                    || !valid_text(&value)
+                {
+                    return None;
+                }
+                headers.insert(key, value);
+            }
+            let spec = match server.transport.as_str() {
+                "http" => McpTransportSpec::Http {
+                    url,
+                    headers,
+                    headers_helper: None,
+                    oauth: None,
+                },
+                "sse" => McpTransportSpec::Sse {
+                    url,
+                    headers,
+                    headers_helper: None,
+                    oauth: None,
+                },
+                _ => return None,
+            };
+            Some(McpServerConfig {
+                name,
+                spec,
+                scope: ConfigScope::Dynamic,
+                disabled: false,
+                timeout_ms: None,
+                discovery_cache: Some(false),
+                always_load: false,
+                tools: Vec::new(),
+                tool_permissions: Default::default(),
+                config_error: None,
+                metadata: Default::default(),
+            })
+        })
+        .collect()
+}
+
+fn account<'a>(cfg: &MobileConfig, workspace: &'a Path) -> Option<&'a str> {
+    if cfg.logical_cwd.as_deref() != Some(workspace) {
+        return None;
+    }
+    let id = workspace.parent()?.file_name()?.to_str()?;
+    let expected = cfg
+        .brand_runtime_profile
+        .projects_guest_path()
+        .join(id)
+        .join("workspace");
+    (uuid::Uuid::parse_str(id).ok()?.to_string() == id && workspace == expected).then_some(id)
+}
+
+async fn load(
+    cfg: &MobileConfig,
+    workspace: &Path,
+    storage: &dyn SecureStorage,
+) -> Option<Vec<McpServerConfig>> {
+    let id = account(cfg, workspace)?;
+    let secret = storage
+        .retrieve_uncached(crate::mobile::BOT_MCP_SERVICE, id)
+        .await
+        .ok()??;
+    parse(secret.expose_secret_bytes())
+}
+
+pub(super) async fn configured_servers(
+    cfg: &MobileConfig,
+    platform: &dyn Platform,
+) -> Vec<McpServerConfig> {
+    if cfg.app_agent_host || cfg.scheduler_controller {
+        return Vec::new();
+    }
+    let storage = platform
+        .secure_storage()
+        .filter(|store| store.is_encrypted());
+    let servers = if let Some(workspace) = &cfg.session_mcp_workspace {
+        let Some(store) = &storage else {
+            return Vec::new();
+        };
+        load(cfg, workspace, store.as_ref())
+            .await
+            .unwrap_or_default()
+    } else {
+        mcp::load_mcp_servers(
+            &cfg.cwd.join(".mcp.json"),
+            &cfg.lingxi_home.join("mcp-config.json"),
+            &cfg.cwd,
+        )
+    };
+    mobile_mcp_preflight(servers, storage.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bot_mcp_only_accepts_literal_http_and_sse_servers() {
+        let valid = json!({"type":"http","url":"https://docs.example/mcp","headers":{"Authorization":"Bearer abc"}});
+        let data = json!({"mcpServers":{"docs":valid, "retrieval":{"type":"sse","url":"https://docs.example/sse"}}});
+        let servers = parse(data.to_string().as_bytes()).unwrap();
+        assert_eq!(servers.len(), 2);
+        assert!(
+            matches!(&servers[0].spec, McpTransportSpec::Http { headers, .. } if headers["Authorization"] == "Bearer abc")
+        );
+        assert!(matches!(&servers[1].spec, McpTransportSpec::Sse { .. }));
+        assert!(servers
+            .iter()
+            .all(|s| s.scope == ConfigScope::Dynamic && s.discovery_cache == Some(false)));
+        for bad in [
+            json!({"type":"stdio","command":"sh"}),
+            json!({"type":"http","url":"https://docs.example","headersHelper":"cmd"}),
+            json!({"type":"sse","url":"file:///secret"}),
+            json!({"type":"http","url":"https://login:secret@example.com"}),
+            json!({"type":"http","url":"https://@example.com"}),
+            json!({"type":"http","url":"http://example.com:0"}),
+            json!({"type":"http","url":"https://example.com#private"}),
+            json!({"type":"http","url":"https://example.com","headers":{"X":"bad\r\nheader"}}),
+            json!({"type":"http","url":"https://example.com","headers":{"X":"1","x":"2"}}),
+            json!({"type":"http","url":"https://example.com","headers":{"X":"${TOKEN}"}}),
+            json!({"type":"http","url":"https://example.com","tools":["auto"]}),
+        ] {
+            let mixed = json!({"mcpServers":{"good":valid, "bad":bad}});
+            assert!(parse(mixed.to_string().as_bytes()).is_none());
+        }
+        for name in [
+            "",
+            "bots",
+            "lingxi-local-apps",
+            "workspace",
+            "computer-use",
+            "a__b",
+            "name_",
+            "_test",
+            "invalid.name",
+        ] {
+            assert!(parse(json!({"mcpServers":{(name):valid}}).to_string().as_bytes()).is_none());
+        }
+        assert!(parse(&vec![b' '; 65537]).is_none());
+        let servers: BTreeMap<_, _> = (0..33)
+            .map(|n| (format!("docs{n}"), valid.clone()))
+            .collect();
+        assert!(parse(json!({"mcpServers":servers}).to_string().as_bytes()).is_none());
+    }
+}

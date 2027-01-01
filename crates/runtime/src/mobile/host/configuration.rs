@@ -69,6 +69,10 @@ pub struct MobileConfig {
     /// Optional host-owned model-invocable skill grants for this session.
     /// `None` offers every eligible skill; an empty list offers none.
     pub session_skill_allowlist: Option<Vec<String>>,
+    /// A native host that has admitted a personal Bot pins its logical
+    /// workspace here. Only that Bot's secure store supplies MCP servers,
+    /// including on refresh and in transient scheduled children.
+    pub session_mcp_workspace: Option<std::path::PathBuf>,
     /// Whether the selected mobile workspace has passed the host trust flow.
     /// Defaults false so `/goal` and other hook-backed persistent behaviors fail
     /// closed until the Android/iOS host explicitly records trust.
@@ -272,6 +276,7 @@ impl Default for MobileConfig {
             initial_session_transcript_path: None,
             scheduler_controller: false,
             session_skill_allowlist: None,
+            session_mcp_workspace: None,
             workspace_trusted: false,
             inline_visualization: false,
             local_apps: false,

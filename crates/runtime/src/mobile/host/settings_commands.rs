@@ -413,6 +413,9 @@ impl MobileEngineHandle {
     pub(super) fn mobile_mcp_paths(
         &self,
     ) -> Result<::configuration_admin::mcp_bridge::McpPaths, String> {
+        if self.firer_cfg.session_mcp_workspace.is_some() {
+            return Err("Manage this Bot's MCP servers from its private settings.".into());
+        }
         Ok(::configuration_admin::mcp_bridge::McpPaths {
             project_dir: self
                 .current_mobile_config()

@@ -202,6 +202,16 @@ pub(super) async fn capture_initial_mobile_session(
         })
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| logical.clone());
+    // A relocation marker can point into this Bot from another project's
+    // transcript, or out of this Bot. Reject both before a warm resume or a
+    // cold/scheduled mount can reuse the Bot's private MCP connections.
+    if cfg
+        .session_mcp_workspace
+        .as_deref()
+        .is_some_and(|workspace| workspace != logical || workspace != project_root)
+    {
+        return Err(fail("session does not belong to this Bot workspace".into()));
+    }
     let permission_mode = loaded.permission_modes.get(&id_text).cloned();
     let replayed = if loaded.messages_in_order.is_empty()
         && loaded.mobile_empty_sessions.contains(&id_text)

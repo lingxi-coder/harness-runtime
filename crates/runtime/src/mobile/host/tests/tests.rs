@@ -2907,6 +2907,224 @@ fn mobile_engine_exports_copyable_mcp_oauth_url_getters() {
     assert_eq!(handle.mobile_mcp_oauth_authorization_url(), None);
 }
 
+// Each credential sees a different tool on the same HTTP endpoint. This
+// exercises the real transport, not just the parsed in-memory header map.
+async fn bot_mcp_http_reply(mut socket: tokio::net::TcpStream) -> std::io::Result<()> {
+    use serde_json::json;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let mut reader = BufReader::new(&mut socket);
+    let mut line = String::new();
+    reader.read_line(&mut line).await?;
+    let post = line.starts_with("POST ");
+    let mut length = 0;
+    let mut tool = "unknown";
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).await? == 0 || line == "\r\n" {
+            break;
+        }
+        if let Some((key, value)) = line.split_once(':') {
+            if key.eq_ignore_ascii_case("Content-Length") {
+                length = value.trim().parse::<usize>().unwrap();
+            } else if key.eq_ignore_ascii_case("Authorization") {
+                tool = match value.trim() {
+                    "Bearer test-a" => "alpha",
+                    "Bearer test-b" => "beta",
+                    "Bearer test-new" => "updated",
+                    _ => "unknown",
+                };
+            }
+        }
+    }
+    if !post {
+        return socket.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+    }
+    let mut bytes = vec![0; length.min(64 * 1024)];
+    reader.read_exact(&mut bytes).await?;
+    let request: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let Some(id) = request.get("id") else {
+        return socket
+            .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
+    };
+    let result = match request["method"].as_str() {
+        Some("initialize") => json!({
+            "protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+            "serverInfo": {"name":"docs","version":"1"}
+        }),
+        Some("tools/list") => json!({"tools":[{
+            "name":tool,"description":"Read a document","inputSchema":{"type":"object"}
+        }]}),
+        _ => json!({}),
+    };
+    let body = json!({"jsonrpc":"2.0","id":id,"result":result}).to_string();
+    let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    socket.write_all(response.as_bytes()).await
+}
+
+#[test]
+fn bot_mcp_private_http_credentials_are_isolated_across_boot_refresh_and_removal() {
+    use crate::mobile::test_support::MountTableRuntime;
+    use lingxi_core::host::SecureStorage;
+    use lingxi_core::types::{SecretKindDto, SecureStorageData, SecureStorageMetadata};
+    use mobile_linux_api::MobileLinuxRuntime;
+    use serde_json::json;
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs =
+        crate::mobile::mobile_user_directories(tmp.path().join("runtime").display().to_string())
+            .unwrap();
+    dirs.prepare().unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let url = format!("http://{}/mcp", server.local_addr().unwrap());
+    rt.spawn(async move {
+        while let Ok((socket, _)) = server.accept().await {
+            tokio::spawn(bot_mcp_http_reply(socket));
+        }
+    });
+    let storage = Arc::new(FakeEncryptedStore::default());
+    let linux = Arc::new(MountTableRuntime::default());
+    rt.block_on(linux.configure_mounts(vec![mobile_linux_api::MountSpec {
+        host_path: dirs.projects.clone().into(),
+        guest_path: dirs.projects_guest_path.clone(),
+        read_only: false,
+        purpose: mobile_linux_api::MountPurpose::Workspace,
+    }]))
+    .unwrap();
+    let platform = Arc::new(
+        HostFakePlatform::new(tmp.path().to_owned())
+            .with_mobile_linux(linux)
+            .with_secure_storage(storage.clone()),
+    );
+    let save = |id: &str, auth: &str| {
+        let bytes = serde_json::to_vec(&json!({"mcpServers":{"docs":{
+            "type":"http","url":url,"headers":{"Authorization":auth}
+        }}}))
+        .unwrap();
+        rt.block_on(storage.store(
+            "lingxi-bot-mcp",
+            id,
+            SecureStorageData::new(
+                bytes,
+                SecureStorageMetadata {
+                    created_at: std::time::SystemTime::now(),
+                    last_accessed: None,
+                    kind: SecretKindDto("bot-mcp".into()),
+                },
+            ),
+        ))
+        .unwrap();
+    };
+    let boot = |id: &str| {
+        let cwd = Path::new(&dirs.projects).join(id).join("workspace");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut cfg = test_config(&cwd);
+        cfg.lingxi_home = dirs.config_home.clone().into();
+        cfg.logical_cwd = Some(
+            cfg.brand_runtime_profile
+                .projects_guest_path()
+                .join(id)
+                .join("workspace"),
+        );
+        cfg.session_mcp_workspace = cfg.logical_cwd.clone();
+        std::fs::write(
+            cwd.join(".mcp.json"),
+            json!({"mcpServers":{"project":{"type":"http","url":url}}}).to_string(),
+        )
+        .unwrap();
+        let listener = Arc::new(FakeListener::default());
+        let handle = build_mobile_engine(
+            cfg,
+            platform.clone(),
+            listener.clone(),
+            Arc::new(RecordingPermissionSink::default()),
+        )
+        .unwrap();
+        (handle, listener)
+    };
+    let verify = |handle: &MobileEngineHandle, expected: Option<&str>| {
+        handle.runtime().block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let matches = ["alpha", "beta", "updated", "unknown"].iter().all(|name| {
+                        let present = handle
+                            .inner
+                            .mcp_tool_registry
+                            .find_by_name(&format!("mcp__docs__{name}"))
+                            .is_some();
+                        present == (Some(*name) == expected)
+                    });
+                    if matches
+                        && handle.inner.mcp_registry.get_config("docs").await.is_some()
+                            == expected.is_some()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("private HTTP tool catalog did not match this Bot");
+            let intents = handle.inner.mcp_reload_generations.lock().unwrap();
+            assert!(!intents.contains_key("global") && !intents.contains_key("project"));
+        });
+    };
+    let one = uuid::Uuid::new_v4().to_string();
+    let two = uuid::Uuid::new_v4().to_string();
+    std::fs::write(
+        Path::new(&dirs.config_home).join("mcp-config.json"),
+        json!({"mcpServers":{"global":{"type":"http","url":url}}}).to_string(),
+    )
+    .unwrap();
+    save(&one, "Bearer test-a");
+    save(&two, "Bearer test-b");
+    let (first, listener) = boot(&one);
+    let (second, _) = boot(&two);
+    verify(&first, Some("alpha"));
+    verify(&second, Some("beta"));
+    first.runtime().block_on(async {
+        first
+            .submit(ClientCommand::McpAdmin {
+                command: serde_json::from_value(json!({"action":"get_snapshot"})).unwrap(),
+            })
+            .await
+            .unwrap();
+        let snapshot = drained(&listener)
+            .await
+            .into_iter()
+            .find_map(|event| match event {
+                Ev::McpConfigurationSnapshot { snapshot_json } => Some(snapshot_json),
+                _ => None,
+            })
+            .expect("MCP snapshot");
+        assert!(!snapshot.contains("Bearer") && !snapshot.contains(&url));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&snapshot).unwrap()["scopes"],
+            json!([])
+        );
+    });
+    let refresh = || {
+        first
+            .runtime()
+            .block_on(first.submit(ClientCommand::RefreshListings {
+                which: vec![client::protocol::commands::ListingKindDto::Mcp],
+            }))
+            .unwrap()
+    };
+    save(&one, "Bearer test-new");
+    refresh();
+    verify(&first, Some("updated"));
+    rt.block_on(storage.delete("lingxi-bot-mcp", &one)).unwrap();
+    refresh();
+    verify(&first, None);
+    verify(&second, Some("beta"));
+}
+
 #[test]
 fn chat_mcp_listing_and_reload_keep_the_connected_server() {
     let tmp = tempfile::tempdir().expect("tempdir");

@@ -78,6 +78,9 @@ mod turn_durability;
 
 #[cfg(feature = "mobile")]
 mod mcp_transport;
+/// Native service for personal Bot MCP documents, keyed by Bot project UUID.
+#[cfg(feature = "mobile")]
+pub const BOT_MCP_SERVICE: &str = "lingxi-bot-mcp";
 #[cfg(feature = "mobile")]
 mod mobile_lsp;
 

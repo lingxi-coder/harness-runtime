@@ -262,6 +262,19 @@ impl MobileEngineHandle {
         } else {
             host.clone()
         };
+        // A private MCP registry belongs to one Bot engine. Validate the
+        // resolved guest path before /cd, /add-dir or NewSession can change
+        // the live session, its transcript aliases or the advertised roots.
+        if self
+            .firer_cfg
+            .session_mcp_workspace
+            .as_deref()
+            .is_some_and(|workspace| workspace != logical)
+        {
+            return Err(ClientError::Rejected {
+                message: "Open another workspace in a separate session outside this Bot.".into(),
+            });
+        }
         Ok((logical, host))
     }
 
@@ -801,6 +814,87 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(handle.workspace_state_snapshot().transcript_path, path);
+        });
+    }
+
+    #[test]
+    fn private_mcp_rejects_other_workspace_targets_before_mutating_the_session() {
+        let (_temp, directories, mut cfg, platform) = fixture();
+        cfg.session_mcp_workspace = cfg.logical_cwd.clone();
+        let handle = new_engine_with_streaming(
+            cfg,
+            platform,
+            Arc::new(FakeListener::default()),
+            Arc::new(CollectingPermissionSink::default()),
+            None,
+        )
+        .unwrap();
+        let before = handle.workspace_state_snapshot();
+        let other = format!("{}/b", directories.projects_guest_path);
+        handle.runtime().block_on(async {
+            assert!(handle.workspace_target(&before.cwd).is_ok());
+            assert!(handle
+                .add_workspace_directory(other.clone(), before.session_id.clone())
+                .await
+                .is_err());
+            assert!(handle
+                .change_workspace(other.clone(), before.session_id.clone())
+                .await
+                .is_err());
+            assert!(handle
+                .submit(client::protocol::commands::ClientCommand::NewSession {
+                    cwd: Some(other),
+                    model: None,
+                    mode: client::protocol::listings::SessionModeDto::Code,
+                })
+                .await
+                .is_err());
+            assert_eq!(handle.workspace_state_snapshot(), before);
+        });
+    }
+
+    #[test]
+    fn private_mcp_requires_both_original_and_current_transcript_workspace() {
+        let (_temp, directories, mut cfg, platform) = fixture();
+        cfg.session_mcp_workspace = cfg.logical_cwd.clone();
+        let handle = new_engine_with_streaming(
+            cfg.clone(),
+            platform.clone(),
+            Arc::new(FakeListener::default()),
+            Arc::new(CollectingPermissionSink::default()),
+            None,
+        )
+        .unwrap();
+        let before = handle.workspace_state_snapshot();
+        let own = before.cwd.as_str();
+        let other = format!("{}/b", directories.projects_guest_path);
+        let other = other.as_str();
+        handle.runtime().block_on(async {
+            for (root, cwd) in [(other, own), (own, other), (other, other), (own, own)] {
+                let id = uuid::Uuid::new_v4().to_string();
+                let path = session::jsonl::session_path(&handle.lingxi_home, root, &id);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let records = [
+                    serde_json::json!({"type":"fixed-session-mode","sessionId":id,"sessionMode":"code","instructionEpoch":0}),
+                    serde_json::json!({"type":"user","uuid":uuid::Uuid::new_v4(),"sessionId":id,"parentUuid":null,
+                        "cwd":root,"timestamp":"2026-05-25T12:00:00.000Z","message":{"role":"user","content":"hello"}}),
+                    serde_json::json!({"type":"relocated","sessionId":id,"relocatedCwd":cwd}),
+                ];
+                std::fs::write(&path, records.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+                cfg.initial_session_id = Some(id.clone());
+                cfg.initial_session_transcript_path = Some(path.clone());
+                let captured = super::super::restoration::capture_initial_mobile_session(&cfg, &platform).await;
+                let resumed = handle.resume_workspace_session(id.clone(), path.display().to_string()).await;
+                if root == own && cwd == own {
+                    assert!(captured.unwrap().is_some());
+                    resumed.unwrap();
+                    assert_eq!(handle.active_session_id(), id);
+                } else {
+                    assert!(captured.err().unwrap().to_string().contains("Bot workspace"));
+                    assert!(resumed.unwrap_err().to_string().contains("Bot workspace"));
+                    assert_eq!(handle.workspace_state_snapshot(), before);
+                }
+            }
         });
     }
 

@@ -41,6 +41,7 @@ mod branch;
 mod configuration;
 mod linux_runtime;
 mod list_agents;
+mod private_mcp;
 mod provider_services;
 mod restoration;
 mod scheduled_workspaces;
@@ -1729,6 +1730,8 @@ pub struct MobileEngineHandle {
     /// engine handle in this process. Plugin toggles and reasoning selection
     /// both read-modify-write the same document.
     settings_write_lock: Arc<Mutex<()>>,
+    /// Keep secure store reads in order through publication of reload intents.
+    private_mcp_refresh: Mutex<()>,
     /// The session enumerator's `cwd` key (its sanitized form selects the project
     /// subdir under `lingxi_home/projects/`). Captured from the `MobileConfig`.
     /// Lifecycle watermark used by the child-agent pump. Session switches
@@ -11210,12 +11213,16 @@ impl MobileEngineHandle {
             }
             ProtocolListingKind::Mcp => {
                 self.reload_configured_mcp().await;
-                let servers = handle
-                    .list_mcp_servers()
-                    .await
-                    .iter()
-                    .map(lower_mcp_server_info)
-                    .collect();
+                let mut live = handle.list_mcp_servers().await;
+                if self.firer_cfg.session_mcp_workspace.is_some() {
+                    // Transport diagnostics may quote an endpoint or headers.
+                    for server in &mut live {
+                        if let lingxi_core::host::McpStatus::Error(reason) = &mut server.status {
+                            *reason = "Bot MCP connection failed".to_owned();
+                        }
+                    }
+                }
+                let servers = live.iter().map(lower_mcp_server_info).collect();
                 self.event_sink
                     .emit(ClientEvent::McpServers { servers })
                     .await;
@@ -11290,18 +11297,15 @@ impl MobileEngineHandle {
     /// the registry changes and updates the model-facing tools asynchronously.
     /// The listing and the next turn therefore use the same live registry.
     async fn reload_configured_mcp(&self) {
+        let _private_refresh = if self.firer_cfg.session_mcp_workspace.is_some() {
+            Some(self.private_mcp_refresh.lock().await)
+        } else {
+            None
+        };
         let Ok(cfg) = self.current_mobile_config() else {
             return;
         };
-        let cwd = cfg.cwd;
-        let configured = mobile_mcp_preflight(
-            mcp::load_mcp_servers(
-                &cwd.join(".mcp.json"),
-                &self.lingxi_home.join("mcp-config.json"),
-                &cwd,
-            ),
-            self.inner.oauth_supported,
-        );
+        let configured = private_mcp::configured_servers(&cfg, self.firer_platform.as_ref()).await;
         let desired: std::collections::HashMap<String, McpServerConfig> = configured
             .iter()
             .cloned()

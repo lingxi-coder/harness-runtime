@@ -38,7 +38,7 @@ use super::{
     anthropic_models, apply_mobile_profile_allowlist, build_mobile_runtime_environment,
     build_mobile_subagent_env_renderer, builtin_provider_catalog, fast_mode_preference,
     gate_mobile_git_ctx, gate_mobile_shell_ctx, mobile_launch_is_interactive,
-    mobile_mcp_oauth_authorization_callback, mobile_mcp_preflight, mobile_mcp_record_reload_intent,
+    mobile_mcp_oauth_authorization_callback, mobile_mcp_record_reload_intent,
     mobile_mcp_run_reload_job, mobile_provider_settings, mobile_reload_skills_handler,
     mobile_settings_write_lock, mobile_skill_listing_provider_with_settings,
     mobile_typescript_lsp_mode, mobile_typescript_lsp_ready, model_listings, model_preference,
@@ -633,6 +633,15 @@ pub(super) async fn build_mobile_inner_with_ask(
 
     let cwd = cfg.cwd.clone();
     let logical_cwd = cfg.logical_cwd.clone().unwrap_or_else(|| cwd.clone());
+    if cfg
+        .session_mcp_workspace
+        .as_ref()
+        .is_some_and(|root| cfg.app_agent_host || cfg.logical_cwd.as_ref() != Some(root))
+    {
+        return Err(MobileBuildError::Orchestrator(
+            "Bot workspace mismatch".into(),
+        ));
+    }
     if initial_session.is_some() && new_session_id.is_some() {
         return Err(MobileBuildError::Orchestrator(
             "captured and new session identities conflict".into(),
@@ -779,11 +788,23 @@ pub(super) async fn build_mobile_inner_with_ask(
     .with_projects_session_host(projects_session_host.clone())
     .with_connection_admission(plugin_mcp_admission.clone())
     .with_plugin_mcp_admission(plugin_mcp_admission)
-    .with_headers_helper_cwd(cwd.clone())
-    .with_discovery_cache_store(mcp::DiscoveryCacheStore::new(
-        cfg.lingxi_home.join("mcp-discovery-cache"),
-    ));
-    if oauth_supported {
+    .with_headers_helper_cwd(cwd.clone());
+    // Private connections authenticate with the Bot's explicit headers.
+    // Never borrow cached tools or OAuth grants from an identically named
+    // ordinary connection, even when both use the same endpoint.
+    if cfg.session_mcp_workspace.is_some() {
+        mcp_registry = mcp_registry.with_plugin_mcp_admission(Arc::new(|_| {
+            Some(mcp::PluginMcpRefusal::new(
+                "policy",
+                "Personal Bots use their own MCP servers.".to_owned().into(),
+            ))
+        }));
+    } else {
+        mcp_registry = mcp_registry.with_discovery_cache_store(mcp::DiscoveryCacheStore::new(
+            cfg.lingxi_home.join("mcp-discovery-cache"),
+        ));
+    }
+    if oauth_supported && cfg.session_mcp_workspace.is_none() {
         mcp_registry = mcp_registry.with_oauth(OAuthDeps {
             http: http.clone(),
             clock: clock.clone(),
@@ -796,21 +817,7 @@ pub(super) async fn build_mobile_inner_with_ask(
     // Subscribe before any server connects so initialization-time catalog
     // notifications are retained until the shared ToolRegistry is ready below.
     let mut mcp_catalog_changes = mcp_registry.subscribe_catalog_changes();
-    // Keep iOS/Android MCP discovery on the same parser and precedence rules
-    // as desktop. The app-private settings file is the mobile equivalent of
-    // the user global config; `.mcp.json` remains project-scoped.
-    let configured_mcp = if cfg.app_agent_host || cfg.scheduler_controller {
-        Vec::new()
-    } else {
-        mobile_mcp_preflight(
-            mcp::load_mcp_servers(
-                &cwd.join(".mcp.json"),
-                &cfg.lingxi_home.join("mcp-config.json"),
-                &cwd,
-            ),
-            oauth_supported,
-        )
-    };
+    let configured_mcp = super::private_mcp::configured_servers(&cfg, platform.as_ref()).await;
     // Keep the config-side policy declarations while startup connections are
     // driven through the guarded, nonblocking mobile reconciliation path.
     let configured_mcp_policy_rules: Vec<permission::PermissionRule> = configured_mcp
@@ -4794,6 +4801,7 @@ fn build_mobile_engine_on_worker(
         skill_count,
         lingxi_home,
         settings_write_lock,
+        private_mcp_refresh: Mutex::new(()),
         session_lifecycle_tx,
         fs,
         initialized_session_anchor: Mutex::new(None),
