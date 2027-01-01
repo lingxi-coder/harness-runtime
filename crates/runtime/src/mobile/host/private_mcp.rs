@@ -121,8 +121,18 @@ fn parse(bytes: &[u8]) -> Option<Vec<McpServerConfig>> {
         .collect()
 }
 
+/// The caller resolves symlinks and maps the canonical host path back to a
+/// guest path. Reject parent components even for a host-supplied boot path.
+pub(super) fn contains_workspace_path(root: &Path, cwd: &Path) -> bool {
+    cwd.strip_prefix(root).is_ok_and(|relative| {
+        relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+    })
+}
+
 fn account<'a>(cfg: &MobileConfig, workspace: &'a Path) -> Option<&'a str> {
-    if cfg.logical_cwd.as_deref() != Some(workspace) {
+    if !contains_workspace_path(workspace, cfg.logical_cwd.as_deref()?) {
         return None;
     }
     let id = workspace.parent()?.file_name()?.to_str()?;

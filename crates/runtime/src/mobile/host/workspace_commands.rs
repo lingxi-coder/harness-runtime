@@ -262,20 +262,44 @@ impl MobileEngineHandle {
         } else {
             host.clone()
         };
-        // A private MCP registry belongs to one Bot engine. Validate the
-        // resolved guest path before /cd, /add-dir or NewSession can change
-        // the live session, its transcript aliases or the advertised roots.
+        // Resolve aliases first. A session can work in subdirectories without
+        // changing which Bot owns its registry.
         if self
             .firer_cfg
             .session_mcp_workspace
             .as_deref()
-            .is_some_and(|workspace| workspace != logical)
+            .is_some_and(|root| !super::private_mcp::contains_workspace_path(root, &logical))
         {
             return Err(ClientError::Rejected {
                 message: "Open another workspace in a separate session outside this Bot.".into(),
             });
         }
         Ok((logical, host))
+    }
+
+    /// A new Bot transcript must be anchored at the original project root,
+    /// even when the previous session was working in a subdirectory.
+    pub(super) fn new_session_workspace(
+        &self,
+        input: Option<&str>,
+    ) -> Result<Option<PathBuf>, ClientError> {
+        let requested = input
+            .filter(|path| !path.is_empty())
+            .map(|path| self.workspace_target(path).map(|(logical, _)| logical))
+            .transpose()?;
+        let Some(root) = self.firer_cfg.session_mcp_workspace.as_deref() else {
+            return Ok(requested);
+        };
+        if requested.as_deref().is_some_and(|cwd| cwd != root) {
+            return Err(ClientError::Rejected {
+                message: "New Bot sessions must start in the Bot workspace root.".into(),
+            });
+        }
+        if self.inner.session_cwd.cwd() == root {
+            return Ok(None);
+        }
+        let (logical, _) = self.workspace_target(&root.to_string_lossy())?;
+        Ok(Some(logical))
     }
 
     pub(super) async fn change_workspace_inner(&self, input: &str) -> Result<(), ClientError> {
@@ -821,6 +845,9 @@ mod tests {
     fn private_mcp_rejects_other_workspace_targets_before_mutating_the_session() {
         let (_temp, directories, mut cfg, platform) = fixture();
         cfg.session_mcp_workspace = cfg.logical_cwd.clone();
+        std::fs::create_dir_all(Path::new(&directories.projects).join("a-sibling")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../b", cfg.cwd.join("outside")).unwrap();
         let handle = new_engine_with_streaming(
             cfg,
             platform,
@@ -833,6 +860,12 @@ mod tests {
         let other = format!("{}/b", directories.projects_guest_path);
         handle.runtime().block_on(async {
             assert!(handle.workspace_target(&before.cwd).is_ok());
+            assert!(handle
+                .workspace_target(&format!("{}-sibling", before.cwd))
+                .is_err());
+            assert!(handle.workspace_target("../b").is_err());
+            #[cfg(unix)]
+            assert!(handle.workspace_target("outside").is_err());
             assert!(handle
                 .add_workspace_directory(other.clone(), before.session_id.clone())
                 .await
@@ -853,6 +886,27 @@ mod tests {
         });
     }
 
+    fn recorded_workspace_session(home: &Path, root: &str, cwd: &str) -> (String, PathBuf) {
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = session::jsonl::session_path(home, root, &id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let records = [
+            serde_json::json!({"type":"fixed-session-mode","sessionId":id,"sessionMode":"code","instructionEpoch":0}),
+            serde_json::json!({"type":"user","uuid":uuid::Uuid::new_v4(),"sessionId":id,"parentUuid":null,
+                "cwd":root,"timestamp":"2026-05-25T12:00:00.000Z","message":{"role":"user","content":"hello"}}),
+            serde_json::json!({"type":"relocated","sessionId":id,"relocatedCwd":cwd}),
+        ];
+        std::fs::write(
+            &path,
+            records
+                .iter()
+                .map(|row| format!("{row}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        (id, path)
+    }
+
     #[test]
     fn private_mcp_requires_both_original_and_current_transcript_workspace() {
         let (_temp, directories, mut cfg, platform) = fixture();
@@ -869,32 +923,128 @@ mod tests {
         let own = before.cwd.as_str();
         let other = format!("{}/b", directories.projects_guest_path);
         let other = other.as_str();
+        std::fs::create_dir_all(cfg.cwd.join("sub")).unwrap();
+        let sub = format!("{own}/sub");
         handle.runtime().block_on(async {
-            for (root, cwd) in [(other, own), (own, other), (other, other), (own, own)] {
-                let id = uuid::Uuid::new_v4().to_string();
-                let path = session::jsonl::session_path(&handle.lingxi_home, root, &id);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                let records = [
-                    serde_json::json!({"type":"fixed-session-mode","sessionId":id,"sessionMode":"code","instructionEpoch":0}),
-                    serde_json::json!({"type":"user","uuid":uuid::Uuid::new_v4(),"sessionId":id,"parentUuid":null,
-                        "cwd":root,"timestamp":"2026-05-25T12:00:00.000Z","message":{"role":"user","content":"hello"}}),
-                    serde_json::json!({"type":"relocated","sessionId":id,"relocatedCwd":cwd}),
-                ];
-                std::fs::write(&path, records.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+            for (root, cwd) in [
+                (other, own),
+                (own, other),
+                (other, other),
+                (sub.as_str(), own),
+                (own, own),
+                (own, sub.as_str()),
+            ] {
+                let (id, path) = recorded_workspace_session(&handle.lingxi_home, root, cwd);
                 cfg.initial_session_id = Some(id.clone());
                 cfg.initial_session_transcript_path = Some(path.clone());
-                let captured = super::super::restoration::capture_initial_mobile_session(&cfg, &platform).await;
-                let resumed = handle.resume_workspace_session(id.clone(), path.display().to_string()).await;
-                if root == own && cwd == own {
+                let captured =
+                    super::super::restoration::capture_initial_mobile_session(&cfg, &platform)
+                        .await;
+                let resumed = handle
+                    .resume_workspace_session(id.clone(), path.display().to_string())
+                    .await;
+                if root == own && cwd != other {
                     assert!(captured.unwrap().is_some());
                     resumed.unwrap();
                     assert_eq!(handle.active_session_id(), id);
+                    assert_eq!(handle.session_cwd(), cwd);
                 } else {
-                    assert!(captured.err().unwrap().to_string().contains("Bot workspace"));
+                    assert!(captured
+                        .err()
+                        .unwrap()
+                        .to_string()
+                        .contains("Bot workspace"));
                     assert!(resumed.unwrap_err().to_string().contains("Bot workspace"));
                     assert_eq!(handle.workspace_state_snapshot(), before);
                 }
             }
+        });
+    }
+
+    #[test]
+    fn private_mcp_cold_resume_keeps_bot_root_when_the_session_changed_directories() {
+        use client::protocol::commands::ClientCommand;
+        use client::protocol::listings::SessionModeDto;
+        let (_temp, _, mut cfg, platform) = fixture();
+        let root = cfg.logical_cwd.as_ref().unwrap().display().to_string();
+        cfg.session_mcp_workspace = cfg.logical_cwd.clone();
+        std::fs::create_dir_all(cfg.cwd.join("sub")).unwrap();
+        let sub = format!("{root}/sub");
+        let (id, path) = recorded_workspace_session(&cfg.lingxi_home, &root, &sub);
+        cfg.initial_session_id = Some(id);
+        cfg.initial_session_transcript_path = Some(path);
+        let handle = new_engine_with_streaming(
+            cfg,
+            platform,
+            Arc::new(FakeListener::default()),
+            Arc::new(CollectingPermissionSink::default()),
+            None,
+        )
+        .unwrap();
+        let before = handle.workspace_state_snapshot();
+        assert_eq!(before.cwd, sub);
+        assert_eq!(before.project_root, root);
+        handle.runtime().block_on(async {
+            let new_session = |cwd| ClientCommand::NewSession {
+                cwd,
+                model: None,
+                mode: SessionModeDto::Code,
+            };
+            assert!(handle.submit(new_session(Some(sub))).await.is_err());
+            assert_eq!(handle.workspace_state_snapshot(), before);
+            handle.submit(new_session(None)).await.unwrap();
+            let after = handle.workspace_state_snapshot();
+            assert_ne!(before.session_id, after.session_id);
+            assert_eq!(after.cwd, root);
+            assert_eq!(after.project_root, root);
+        });
+    }
+
+    #[test]
+    fn private_mcp_metadata_edit_does_not_mount_another_workspace() {
+        use client::protocol::listings::SessionModeDto;
+        let (_temp, directories, mut cfg, platform) = fixture();
+        cfg.session_mcp_workspace = cfg.logical_cwd.clone();
+        let other = format!("{}/b", directories.projects_guest_path);
+        let (id, path) = recorded_workspace_session(&cfg.lingxi_home, &other, &other);
+        let selected = path.display().to_string();
+        let handle = new_engine_with_streaming(
+            cfg,
+            platform,
+            Arc::new(FakeListener::default()),
+            Arc::new(CollectingPermissionSink::default()),
+            None,
+        )
+        .unwrap();
+        let before = handle.workspace_state_snapshot();
+        handle.runtime().block_on(async {
+            assert!(handle
+                .capture_workspace_metadata(id.clone(), selected.clone(), SessionModeDto::Chat)
+                .await
+                .is_err());
+            let receipt = handle
+                .capture_workspace_metadata(id.clone(), selected.clone(), SessionModeDto::Code)
+                .await
+                .unwrap();
+            handle
+                .rename_workspace_session(receipt.clone(), "Renamed".into())
+                .await
+                .unwrap();
+            handle
+                .touch_workspace_session(receipt.clone())
+                .await
+                .unwrap();
+            let renamed = std::fs::read_to_string(&path).unwrap();
+            assert!(renamed.contains("Renamed"));
+            assert!(handle.resume_workspace_session(id, selected).await.is_err());
+            std::fs::rename(&path, path.with_extension("old")).unwrap();
+            std::fs::write(&path, &renamed).unwrap();
+            assert!(handle
+                .rename_workspace_session(receipt, "Stale".into())
+                .await
+                .is_err());
+            assert_eq!(std::fs::read_to_string(path).unwrap(), renamed);
+            assert_eq!(handle.workspace_state_snapshot(), before);
         });
     }
 

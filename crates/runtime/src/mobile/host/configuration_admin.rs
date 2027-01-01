@@ -365,9 +365,14 @@ impl MobileEngineHandle {
 
     pub(super) async fn emit_mcp_configuration_snapshot(&self, sink: &dyn ClientEventSink) {
         if self.firer_cfg.session_mcp_workspace.is_some() {
+            // A completed, restricted snapshot is distinct from a pending
+            // fetch. Native settings route editing to the Bot's own page.
             sink.emit(ClientEvent::McpConfigurationSnapshot {
-                snapshot_json: json!({"scopes": [], "runtime_servers": [], "approval": {}})
-                    .to_string(),
+                snapshot_json: json!({
+                    "configuration_owner": "personal_bot",
+                    "scopes": [], "runtime_servers": [], "approval": {}
+                })
+                .to_string(),
             })
             .await;
             return;

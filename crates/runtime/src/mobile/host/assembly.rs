@@ -633,11 +633,17 @@ pub(super) async fn build_mobile_inner_with_ask(
 
     let cwd = cfg.cwd.clone();
     let logical_cwd = cfg.logical_cwd.clone().unwrap_or_else(|| cwd.clone());
-    if cfg
-        .session_mcp_workspace
-        .as_ref()
-        .is_some_and(|root| cfg.app_agent_host || cfg.logical_cwd.as_ref() != Some(root))
-    {
+    if cfg.session_mcp_workspace.as_ref().is_some_and(|root| {
+        cfg.app_agent_host
+            || !cfg.logical_cwd.as_deref().is_some_and(|cwd| {
+                if let Some(initial) = &initial_session {
+                    initial.project_root == *root
+                        && super::private_mcp::contains_workspace_path(root, cwd)
+                } else {
+                    cwd == root
+                }
+            })
+    }) {
         return Err(MobileBuildError::Orchestrator(
             "Bot workspace mismatch".into(),
         ));

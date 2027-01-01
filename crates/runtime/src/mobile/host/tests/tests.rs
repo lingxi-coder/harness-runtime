@@ -3103,11 +3103,25 @@ fn bot_mcp_private_http_credentials_are_isolated_across_boot_refresh_and_removal
             })
             .expect("MCP snapshot");
         assert!(!snapshot.contains("Bearer") && !snapshot.contains(&url));
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&snapshot).unwrap()["scopes"],
-            json!([])
-        );
+        let snapshot: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
+        assert_eq!(snapshot["configuration_owner"], "personal_bot");
+        assert_eq!(snapshot["scopes"], json!([]));
+        assert_eq!(snapshot["runtime_servers"], json!([]));
+        assert!(first.mobile_mcp_paths().is_err());
     });
+    // The credential key remains the admitted Bot UUID after a real /cd.
+    let state = first.workspace_state_snapshot();
+    let sub = format!("{}/notes", state.cwd);
+    std::fs::create_dir_all(Path::new(&dirs.projects).join(&one).join("workspace/notes")).unwrap();
+    first
+        .runtime()
+        .block_on(first.change_workspace(sub.clone(), state.session_id))
+        .unwrap();
+    assert_eq!(first.session_cwd(), sub);
+    assert_eq!(
+        first.workspace_state_snapshot().project_root,
+        state.project_root
+    );
     let refresh = || {
         first
             .runtime()

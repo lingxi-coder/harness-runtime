@@ -25,6 +25,49 @@ pub(super) async fn capture_initial_mobile_session(
     cfg: &super::MobileConfig,
     platform: &std::sync::Arc<dyn lingxi_core::host::Platform>,
 ) -> Result<Option<InitialMobileSession>, super::MobileBuildError> {
+    let initial = capture_mobile_source(cfg, platform).await?;
+    if let (Some(root), Some(session)) = (&cfg.session_mcp_workspace, &initial) {
+        // A relocation may move within a Bot, never into or out of it.
+        if root != &session.project_root
+            || !super::private_mcp::contains_workspace_path(root, &session.logical_cwd)
+        {
+            return Err(super::MobileBuildError::Orchestrator(
+                "initial session resume: session does not belong to this Bot workspace".into(),
+            ));
+        }
+    }
+    Ok(initial)
+}
+
+/// A catalog edit checks the selected transcript without mounting it on the
+/// active engine. Only return the file authority and writer coordinates.
+pub(super) struct MetadataSource {
+    pub transcript_root: std::path::PathBuf,
+    pub transcript_relative: std::path::PathBuf,
+    pub transcript_identity: lingxi_core::host::rooted_fs::RootIdentity,
+    pub transcript_file_identity: lingxi_core::host::rooted_fs::RootIdentity,
+    pub logical_cwd: std::path::PathBuf,
+}
+
+pub(super) async fn capture_metadata_source(
+    cfg: &super::MobileConfig,
+    platform: &std::sync::Arc<dyn lingxi_core::host::Platform>,
+) -> Result<Option<MetadataSource>, super::MobileBuildError> {
+    Ok(capture_mobile_source(cfg, platform)
+        .await?
+        .map(|source| MetadataSource {
+            transcript_root: source.transcript_root,
+            transcript_relative: source.transcript_relative,
+            transcript_identity: source.transcript_identity,
+            transcript_file_identity: source.transcript_file_identity,
+            logical_cwd: source.logical_cwd,
+        }))
+}
+
+async fn capture_mobile_source(
+    cfg: &super::MobileConfig,
+    platform: &std::sync::Arc<dyn lingxi_core::host::Platform>,
+) -> Result<Option<InitialMobileSession>, super::MobileBuildError> {
     use std::path::{Path, PathBuf};
 
     let fail = |reason: String| {
@@ -202,16 +245,6 @@ pub(super) async fn capture_initial_mobile_session(
         })
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| logical.clone());
-    // A relocation marker can point into this Bot from another project's
-    // transcript, or out of this Bot. Reject both before a warm resume or a
-    // cold/scheduled mount can reuse the Bot's private MCP connections.
-    if cfg
-        .session_mcp_workspace
-        .as_deref()
-        .is_some_and(|workspace| workspace != logical || workspace != project_root)
-    {
-        return Err(fail("session does not belong to this Bot workspace".into()));
-    }
     let permission_mode = loaded.permission_modes.get(&id_text).cloned();
     let replayed = if loaded.messages_in_order.is_empty()
         && loaded.mobile_empty_sessions.contains(&id_text)

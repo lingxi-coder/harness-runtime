@@ -86,7 +86,7 @@ impl MobileEngineHandle {
         id: SessionId,
         path: &str,
         mode: SessionModeDto,
-    ) -> Result<super::restoration::InitialMobileSession, ClientError> {
+    ) -> Result<super::restoration::MetadataSource, ClientError> {
         // Resolve the selected guest path through the same pinned, no-follow
         // capture used at cold start. In particular, never accept a host path
         // from a serialized receipt without checking the catalog again.
@@ -94,7 +94,7 @@ impl MobileEngineHandle {
         config.initial_session_id = Some(id.as_uuid().to_string());
         config.initial_session_transcript_path = Some(path.into());
         config.session_mode = fixed_mode(mode);
-        super::restoration::capture_initial_mobile_session(&config, &self.firer_platform)
+        super::restoration::capture_metadata_source(&config, &self.firer_platform)
             .await
             .map_err(rejected)?
             .ok_or_else(|| rejected("session source unavailable"))

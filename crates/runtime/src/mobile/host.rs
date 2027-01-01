@@ -9744,6 +9744,7 @@ impl MobileEngineHandle {
                         message: "cannot clear the session while a turn is in flight".into(),
                     });
                 }
+                let requested_workspace = self.new_session_workspace(None)?;
                 let handle: Arc<dyn OrchestratorHandle> = self.inner.orchestrator.clone();
                 handle
                     .clear_session()
@@ -9751,6 +9752,10 @@ impl MobileEngineHandle {
                     .map_err(|e| ClientError::Internal {
                         message: format!("clear_session failed: {e}"),
                     })?;
+                if let Some(logical) = requested_workspace {
+                    self.change_workspace_inner(&logical.to_string_lossy())
+                        .await?;
+                }
                 self.retarget_session_writer(
                     handle.current_session_id().await,
                     &self.session_cwd(),
@@ -9815,11 +9820,7 @@ impl MobileEngineHandle {
                 model,
                 mode: _,
             } => {
-                let requested_workspace = cwd
-                    .as_deref()
-                    .filter(|path| !path.is_empty())
-                    .map(|path| self.workspace_target(path))
-                    .transpose()?;
+                let requested_workspace = self.new_session_workspace(cwd.as_deref())?;
                 // Reject mid-turn (same contract as `ClearSession`): a new session
                 // must not race an in-flight turn.
                 let mid_turn = self.active_cancel.lock().await.is_some();
@@ -9870,7 +9871,7 @@ impl MobileEngineHandle {
                         message: format!("new session (clear_session) failed: {error}"),
                     });
                 }
-                if let Some((logical, _)) = requested_workspace {
+                if let Some(logical) = requested_workspace {
                     self.change_workspace_inner(&logical.to_string_lossy())
                         .await?;
                 }
