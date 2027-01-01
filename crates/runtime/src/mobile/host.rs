@@ -651,6 +651,7 @@ pub struct MobileRuntime {
     /// A detached reload job may only clean up or publish work while its
     /// watermark is still current.
     mcp_reload_generations: Arc<StdMutex<HashMap<String, MobileMcpReloadIntent>>>,
+    retry_private_mcp_startup: bool,
     /// Most recent MCP OAuth authorization URL. Retained for hosts without a
     /// native deep-link opener so the user can copy it.
     pub mcp_oauth_authorization_url: Arc<StdMutex<Option<String>>>,
@@ -1049,13 +1050,29 @@ fn mobile_mcp_state_is_transitional(state: &mcp::connection::McpConnectionState)
     )
 }
 
+// Reconciliation never needs discovery payloads (including potentially
+// large tool schemas). Release the registry read lock before comparing.
+struct MobileMcpSnapshot {
+    config: McpServerConfig,
+    transitional: bool,
+}
+
+impl From<&mcp::connection::McpConnectionState> for MobileMcpSnapshot {
+    fn from(state: &mcp::connection::McpConnectionState) -> Self {
+        Self {
+            config: state.config().clone(),
+            transitional: mobile_mcp_state_is_transitional(state),
+        }
+    }
+}
+
 fn mobile_mcp_reload_requires_replacement(
-    current: &mcp::connection::McpConnectionState,
+    current: &MobileMcpSnapshot,
     desired: &McpServerConfig,
     intent_changed: bool,
 ) -> bool {
-    if mobile_mcp_config_unchanged(current.config(), desired) {
-        return mobile_mcp_state_is_transitional(current) && intent_changed;
+    if mobile_mcp_config_unchanged(&current.config, desired) {
+        return current.transitional && intent_changed;
     }
     true
 }
@@ -1106,10 +1123,29 @@ fn mobile_mcp_record_reload_intent(
             desired: None,
         });
     if !unchanged {
-        intent.generation = intent.generation.saturating_add(1);
+        // A name may disappear and be reused while an older connect is
+        // still in flight. Never restart its generation at one after pruning.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        intent.generation = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         intent.desired = desired.cloned();
     }
     (intent.generation, !unchanged)
+}
+
+fn mobile_mcp_forget_removal(
+    generations: &StdMutex<HashMap<String, MobileMcpReloadIntent>>,
+    name: &str,
+    generation: u64,
+) {
+    let mut intents = generations
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if intents
+        .get(name)
+        .is_some_and(|intent| intent.generation == generation && intent.desired.is_none())
+    {
+        intents.remove(name);
+    }
 }
 
 fn mobile_mcp_reload_generation_is_current(
@@ -1154,6 +1190,7 @@ async fn mobile_mcp_run_reload_job(
             let _ = registry
                 .remove_without_revoking_auth_if_config_guarded(&name, &expected, guard)
                 .await;
+            mobile_mcp_forget_removal(&generations, &name, generation);
         }
         MobileMcpReloadJob::Connect {
             name,
@@ -1731,7 +1768,7 @@ pub struct MobileEngineHandle {
     /// both read-modify-write the same document.
     settings_write_lock: Arc<Mutex<()>>,
     /// Keep secure store reads in order through publication of reload intents.
-    private_mcp_refresh: Mutex<()>,
+    private_mcp_refresh: Mutex<u64>,
     /// The session enumerator's `cwd` key (its sanitized form selects the project
     /// subdir under `lingxi_home/projects/`). Captured from the `MobileConfig`.
     /// Lifecycle watermark used by the child-agent pump. Session switches
@@ -11169,14 +11206,43 @@ impl MobileEngineHandle {
         Ok(())
     }
 
+    async fn emit_mcp_listing(&self) {
+        use client::adapter::lowering::lower_mcp_server_info;
+        let handle: Arc<dyn OrchestratorHandle> = self.inner.orchestrator.clone();
+        let mut live = handle.list_mcp_servers().await;
+        if self.firer_cfg.session_mcp_workspace.is_some() {
+            // Refused plugin connections can still appear as failed
+            // registry entries. Only expose this Bot's current list.
+            let intents = self
+                .inner
+                .mcp_reload_generations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            live.retain(|server| {
+                intents
+                    .get(&server.name)
+                    .is_some_and(|intent| intent.desired.is_some())
+            });
+            // Transport diagnostics may quote an endpoint or headers.
+            for server in &mut live {
+                if let lingxi_core::host::McpStatus::Error(reason) = &mut server.status {
+                    *reason = "Bot MCP connection failed".to_owned();
+                }
+            }
+        }
+        let servers = live.iter().map(lower_mcp_server_info).collect();
+        self.event_sink
+            .emit(ClientEvent::McpServers { servers })
+            .await;
+    }
+
     /// Pull a single listing kind and emit its listing event through the
     /// connection's event sink, reusing the shared `client::adapter::lowering`
     /// parity fns (decision §0.2). Skill mentions need the discovered source
     /// directories in addition to the slash command names.
     async fn emit_listing(&self, kind: ProtocolListingKind) {
         use client::adapter::lowering::{
-            lower_agent_info, lower_doctor_report, lower_hook_info, lower_mcp_server_info,
-            lower_status_snapshot,
+            lower_agent_info, lower_doctor_report, lower_hook_info, lower_status_snapshot,
         };
         let handle: Arc<dyn OrchestratorHandle> = self.inner.orchestrator.clone();
         match kind {
@@ -11231,31 +11297,7 @@ impl MobileEngineHandle {
             }
             ProtocolListingKind::Mcp => {
                 self.reload_configured_mcp().await;
-                let mut live = handle.list_mcp_servers().await;
-                if self.firer_cfg.session_mcp_workspace.is_some() {
-                    // Refused plugin connections can still appear as failed
-                    // registry entries. Only expose this Bot's current list.
-                    let intents = self
-                        .inner
-                        .mcp_reload_generations
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    live.retain(|server| {
-                        intents
-                            .get(&server.name)
-                            .is_some_and(|intent| intent.desired.is_some())
-                    });
-                    // Transport diagnostics may quote an endpoint or headers.
-                    for server in &mut live {
-                        if let lingxi_core::host::McpStatus::Error(reason) = &mut server.status {
-                            *reason = "Bot MCP connection failed".to_owned();
-                        }
-                    }
-                }
-                let servers = live.iter().map(lower_mcp_server_info).collect();
-                self.event_sink
-                    .emit(ClientEvent::McpServers { servers })
-                    .await;
+                self.emit_mcp_listing().await;
             }
             ProtocolListingKind::SlashCommands => {
                 // `/reload-skills` reconciles project/user SKILL.md files into
@@ -11327,32 +11369,71 @@ impl MobileEngineHandle {
     /// the registry changes and updates the model-facing tools asynchronously.
     /// The listing and the next turn therefore use the same live registry.
     async fn reload_configured_mcp(&self) {
-        let _private_refresh = if self.firer_cfg.session_mcp_workspace.is_some() {
-            Some(self.private_mcp_refresh.lock().await)
-        } else {
-            None
-        };
-        let configured = match self.current_mobile_config() {
+        if self.firer_cfg.session_mcp_workspace.is_some() {
+            let mut epoch = self.private_mcp_refresh.lock().await;
+            *epoch = epoch.wrapping_add(1);
+            if self.refresh_private_mcp().await {
+                self.retry_private_mcp(*epoch);
+            }
+        } else if let Ok(cfg) = self.current_mobile_config() {
+            if let Ok(configured) =
+                private_mcp::configured_servers(&cfg, self.firer_platform.as_ref()).await
+            {
+                self.reconcile_mcp(configured).await;
+            }
+        }
+    }
+
+    // Called under the per-handle refresh lock. Even a transient read failure
+    // must invalidate earlier connects before scheduling another attempt.
+    async fn refresh_private_mcp(&self) -> bool {
+        let loaded = match self.current_mobile_config() {
             Ok(cfg) => private_mcp::configured_servers(&cfg, self.firer_platform.as_ref()).await,
-            // An unavailable mount must not let a revoked credential remain
-            // live or let a previous startup finish after this refresh.
-            Err(_) if self.firer_cfg.session_mcp_workspace.is_some() => Vec::new(),
-            Err(_) => return,
+            Err(_) => Err(private_mcp::LoadError::Unavailable),
         };
-        let desired: std::collections::HashMap<String, McpServerConfig> = configured
-            .iter()
-            .cloned()
+        let retry = matches!(loaded, Err(private_mcp::LoadError::Transient));
+        if loaded.is_err() && !retry {
+            tracing::warn!("Private Bot MCP configuration unavailable or invalid");
+        }
+        self.reconcile_mcp(loaded.unwrap_or_default()).await;
+        retry
+    }
+
+    fn retry_private_mcp(&self, epoch: u64) {
+        let weak = self.self_weak.clone();
+        self.runtime().spawn(async move {
+            for delay in [150, 600] {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                let Some(handle) = weak.upgrade() else { return };
+                let current = handle.private_mcp_refresh.lock().await;
+                if *current != epoch {
+                    return;
+                }
+                // Read the current account and mount again, never replay credentials.
+                if !handle.refresh_private_mcp().await {
+                    drop(current);
+                    handle.emit_mcp_listing().await;
+                    return;
+                }
+            }
+            tracing::warn!("Private Bot MCP storage still unavailable after retry");
+        });
+    }
+
+    async fn reconcile_mcp(&self, configured: Vec<McpServerConfig>) {
+        let mut desired: std::collections::HashMap<String, McpServerConfig> = configured
+            .into_iter()
             .map(|config| (config.name.clone(), config))
             .collect();
         let generations = self.inner.mcp_reload_generations.clone();
-        let current_states: std::collections::HashMap<_, _> = self
+        let mut current_states: std::collections::HashMap<_, _> = self
             .inner
             .mcp_registry
             .connections
             .read()
             .await
             .iter()
-            .map(|(name, state)| (name.clone(), state.clone()))
+            .map(|(name, state)| (name.clone(), MobileMcpSnapshot::from(state)))
             .collect();
         let current_names: std::collections::HashSet<String> =
             current_states.keys().cloned().collect();
@@ -11362,7 +11443,7 @@ impl MobileEngineHandle {
             // that disappeared from desired state. A desired name collision is
             // an overlap/replacement, not a retained plugin.
             .filter(|(name, state)| {
-                !desired.contains_key(*name) && is_plugin_owned_mcp_config(state.config())
+                !desired.contains_key(*name) && is_plugin_owned_mcp_config(&state.config)
             })
             .map(|(name, _)| name.clone())
             .collect();
@@ -11391,14 +11472,14 @@ impl MobileEngineHandle {
         let mut to_replace_count = 0_usize;
         let mut jobs = Vec::new();
         for name in reconcile_names {
-            let current_state = current_states.get(&name).cloned();
-            let mut desired_config = desired.get(&name).cloned();
+            let current_state = current_states.remove(&name);
+            let mut desired_config = desired.remove(&name);
             if let (Some(current), Some(desired)) =
                 (current_state.as_ref(), desired_config.as_mut())
             {
                 // Oracle retention carries plugin provenance across a desired
                 // collision even though the transport config is replaced.
-                if is_plugin_owned_mcp_config(current.config()) {
+                if is_plugin_owned_mcp_config(&current.config) {
                     desired.metadata.agent_source = Some(mcp::McpAgentSource::Plugin);
                 }
             }
@@ -11407,6 +11488,7 @@ impl MobileEngineHandle {
                 let (generation, _) =
                     mobile_mcp_record_reload_intent(&generations, &name, desired_config_ref);
                 let Some(config) = desired_config else {
+                    mobile_mcp_forget_removal(&generations, &name, generation);
                     continue;
                 };
                 to_add_count += 1;
@@ -11418,7 +11500,6 @@ impl MobileEngineHandle {
                 });
                 continue;
             };
-            let expected = current_state.config().clone();
             let (generation, intent_changed) =
                 mobile_mcp_record_reload_intent(&generations, &name, desired_config_ref);
             if let Some(config) = desired_config {
@@ -11434,14 +11515,14 @@ impl MobileEngineHandle {
                     name,
                     generation,
                     desired: config,
-                    previous: Some(expected),
+                    previous: Some(current_state.config),
                 });
             } else {
                 to_remove_count += 1;
                 jobs.push(MobileMcpReloadJob::Remove {
                     name,
                     generation,
-                    expected,
+                    expected: current_state.config,
                 });
             }
         }

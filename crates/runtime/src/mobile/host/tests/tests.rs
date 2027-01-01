@@ -1338,6 +1338,8 @@ async fn lightweight_cron_store_expiry_round_trips_and_stops_due_occurrences() {
 /// writes without involving a platform keychain.
 #[derive(Default)]
 struct FakeEncryptedStore {
+    bot_read_failures: std::sync::atomic::AtomicUsize,
+    bot_reads: std::sync::atomic::AtomicUsize,
     map: StdMutex<HashMap<(String, String), lingxi_core::types::SecureStorageData>>,
 }
 
@@ -1362,6 +1364,18 @@ impl lingxi_core::host::SecureStorage for FakeEncryptedStore {
         account: &str,
     ) -> Result<Option<lingxi_core::types::SecureStorageData>, lingxi_core::host::SecureStorageError>
     {
+        if service == crate::mobile::BOT_MCP_SERVICE {
+            self.bot_reads.fetch_add(1, Ordering::SeqCst);
+            if self
+                .bot_read_failures
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return Err(lingxi_core::host::SecureStorageError::BackendUnavailable(
+                    "locked".into(),
+                ));
+            }
+        }
         Ok(self
             .map
             .lock()
@@ -3084,6 +3098,7 @@ fn bot_mcp_private_http_credentials_are_isolated_across_boot_refresh_and_removal
     .unwrap();
     save(&one, "Bearer test-a");
     save(&two, "Bearer test-b");
+    storage.bot_read_failures.store(1, Ordering::SeqCst);
     let (first, listener) = boot(&one);
     let (second, _) = boot(&two);
     verify(&first, Some("alpha"));
@@ -3151,13 +3166,37 @@ fn bot_mcp_private_http_credentials_are_isolated_across_boot_refresh_and_removal
             }))
             .unwrap()
     };
+    // Transient failures revoke the old intent synchronously. The bounded
+    // retry reads the current document without a second notification.
     save(&one, "Bearer test-new");
+    storage.bot_read_failures.store(1, Ordering::SeqCst);
     refresh();
+    assert!(!first
+        .inner
+        .mcp_reload_generations
+        .lock()
+        .unwrap()
+        .get("docs")
+        .is_some_and(|i| i.desired.is_some()));
     verify(&first, Some("updated"));
+
+    let reads = storage.bot_reads.load(Ordering::SeqCst);
+    storage.bot_read_failures.store(10, Ordering::SeqCst);
+    refresh();
+    verify(&first, None);
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(storage.bot_reads.load(Ordering::SeqCst) - reads, 3);
+
+    // Deletion supersedes a pending recovery without redialing the old URL.
+    storage.bot_read_failures.store(1, Ordering::SeqCst);
+    refresh();
     rt.block_on(storage.delete("lingxi-bot-mcp", &one)).unwrap();
     refresh();
     verify(&first, None);
     verify(&second, Some("beta"));
+    let after_delete = storage.bot_reads.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(storage.bot_reads.load(Ordering::SeqCst), after_delete);
     // A removed mount used to prevent reconciliation entirely. A stale
     // catalog must also be cleared when the workspace cannot be translated.
     save(&one, "Bearer test-a");
@@ -3741,7 +3780,7 @@ fn mobile_mcp_repeated_identical_reload_keeps_blocked_startup_owner() {
         assert_eq!(repeat_generation, generation);
         assert!(!intent_changed);
         assert!(
-            !mobile_mcp_reload_requires_replacement(&current, &config, intent_changed),
+            !mobile_mcp_reload_requires_replacement(&(&current).into(), &config, intent_changed),
             "an identical reload must retain the blocked startup owner"
         );
         assert_eq!(transport.connect_calls.load(Ordering::SeqCst), 1);
@@ -3765,12 +3804,12 @@ fn mobile_mcp_repeated_identical_reload_keeps_blocked_startup_owner() {
             .cloned()
             .expect("startup owner remains connected");
         assert!(
-            !mobile_mcp_reload_requires_replacement(&connected, &config, false),
+            !mobile_mcp_reload_requires_replacement(&(&connected).into(), &config, false),
             "a settled identical reload must remain read-only"
         );
         let changed = mobile_reload_test_config("http://127.0.0.1:1/replacement");
         assert!(
-            mobile_mcp_reload_requires_replacement(&connected, &changed, false),
+            mobile_mcp_reload_requires_replacement(&(&connected).into(), &changed, false),
             "a settled changed config must schedule replacement"
         );
     });
@@ -4069,6 +4108,28 @@ fn mobile_mcp_changed_to_disabled_reloads_without_dialing() {
         assert_eq!(transport.connect_calls.load(Ordering::SeqCst), 0);
         assert!(generation_disabled > generation_a);
     });
+}
+
+#[test]
+fn mobile_mcp_reload_forgets_removed_names_without_reviving_old_guards() {
+    let generations = Arc::new(StdMutex::new(HashMap::new()));
+    let config = mobile_reload_test_config("http://127.0.0.1:1/a");
+    let (original, _) = mobile_mcp_record_reload_intent(&generations, "remote", Some(&config));
+    let (removed, _) = mobile_mcp_record_reload_intent(&generations, "remote", None);
+    super::mobile_mcp_forget_removal(&generations, "remote", removed);
+    assert!(generations.lock().unwrap().is_empty());
+    let (new, _) = mobile_mcp_record_reload_intent(&generations, "remote", Some(&config));
+    super::mobile_mcp_forget_removal(&generations, "remote", removed);
+    assert!(!super::mobile_mcp_reload_generation_is_current(
+        &generations,
+        "remote",
+        original
+    ));
+    assert!(super::mobile_mcp_reload_generation_is_current(
+        &generations,
+        "remote",
+        new
+    ));
 }
 
 #[test]

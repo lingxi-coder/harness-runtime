@@ -824,6 +824,14 @@ pub(super) async fn build_mobile_inner_with_ask(
     // notifications are retained until the shared ToolRegistry is ready below.
     let mut mcp_catalog_changes = mcp_registry.subscribe_catalog_changes();
     let configured_mcp = super::private_mcp::configured_servers(&cfg, platform.as_ref()).await;
+    let retry_private_mcp_startup = matches!(
+        configured_mcp,
+        Err(super::private_mcp::LoadError::Transient)
+    );
+    if configured_mcp.is_err() && !retry_private_mcp_startup {
+        tracing::warn!("Private Bot MCP configuration unavailable or invalid at startup");
+    }
+    let configured_mcp = configured_mcp.unwrap_or_default();
     // Keep the config-side policy declarations while startup connections are
     // driven through the guarded, nonblocking mobile reconciliation path.
     let configured_mcp_policy_rules: Vec<permission::PermissionRule> = configured_mcp
@@ -3875,6 +3883,7 @@ pub(super) async fn build_mobile_inner_with_ask(
         lsp_registry: plugin_lsp_registry,
         typescript_lsp_runtime_available: mobile_lsp_ready,
         mcp_reload_generations,
+        retry_private_mcp_startup,
         mcp_oauth_authorization_url: mcp_auth_url,
         routable_listings: default_listings.clone(),
         provider_model_catalog: full_provider_model_catalog,
@@ -4807,7 +4816,7 @@ fn build_mobile_engine_on_worker(
         skill_count,
         lingxi_home,
         settings_write_lock,
-        private_mcp_refresh: Mutex::new(()),
+        private_mcp_refresh: Mutex::new(0),
         session_lifecycle_tx,
         fs,
         initialized_session_anchor: Mutex::new(None),
@@ -4815,6 +4824,9 @@ fn build_mobile_engine_on_worker(
         firer_cfg,
         firer_platform,
     });
+    if handle.inner.retry_private_mcp_startup {
+        handle.retry_private_mcp(0);
+    }
     if let Some(source) = &handle.inner.official_catalog {
         let mut updates = source.subscribe();
         let weak = Arc::downgrade(&handle);

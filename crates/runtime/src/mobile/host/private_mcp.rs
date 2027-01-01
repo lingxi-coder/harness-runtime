@@ -143,36 +143,46 @@ fn account<'a>(cfg: &MobileConfig, workspace: &'a Path) -> Option<&'a str> {
     (uuid::Uuid::parse_str(id).ok()?.to_string() == id && workspace == expected).then_some(id)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum LoadError {
+    Transient,
+    Invalid,
+    Unavailable,
+}
+
 async fn load(
     cfg: &MobileConfig,
     workspace: &Path,
     storage: &dyn SecureStorage,
-) -> Option<Vec<McpServerConfig>> {
-    let id = account(cfg, workspace)?;
-    let secret = storage
+) -> Result<Vec<McpServerConfig>, LoadError> {
+    use lingxi_core::host::SecureStorageError;
+    let id = account(cfg, workspace).ok_or(LoadError::Unavailable)?;
+    match storage
         .retrieve_uncached(crate::mobile::BOT_MCP_SERVICE, id)
         .await
-        .ok()??;
-    parse(secret.expose_secret_bytes())
+    {
+        Ok(Some(secret)) => parse(secret.expose_secret_bytes()).ok_or(LoadError::Invalid),
+        Ok(None) | Err(SecureStorageError::NotFound { .. }) => Ok(Vec::new()),
+        Err(SecureStorageError::BackendUnavailable(_) | SecureStorageError::Io(_)) => {
+            Err(LoadError::Transient)
+        }
+        Err(_) => Err(LoadError::Unavailable),
+    }
 }
 
 pub(super) async fn configured_servers(
     cfg: &MobileConfig,
     platform: &dyn Platform,
-) -> Vec<McpServerConfig> {
+) -> Result<Vec<McpServerConfig>, LoadError> {
     if cfg.app_agent_host || cfg.scheduler_controller {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let storage = platform
         .secure_storage()
         .filter(|store| store.is_encrypted());
     let servers = if let Some(workspace) = &cfg.session_mcp_workspace {
-        let Some(store) = &storage else {
-            return Vec::new();
-        };
-        load(cfg, workspace, store.as_ref())
-            .await
-            .unwrap_or_default()
+        let store = storage.as_ref().ok_or(LoadError::Unavailable)?;
+        load(cfg, workspace, store.as_ref()).await?
     } else {
         mcp::load_mcp_servers(
             &cfg.cwd.join(".mcp.json"),
@@ -180,7 +190,7 @@ pub(super) async fn configured_servers(
             &cfg.cwd,
         )
     };
-    mobile_mcp_preflight(servers, storage.is_some())
+    Ok(mobile_mcp_preflight(servers, storage.is_some()))
 }
 
 #[cfg(test)]
