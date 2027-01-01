@@ -2998,13 +2998,14 @@ fn bot_mcp_private_http_credentials_are_isolated_across_boot_refresh_and_removal
     .unwrap();
     let platform = Arc::new(
         HostFakePlatform::new(tmp.path().to_owned())
-            .with_mobile_linux(linux)
+            .with_mobile_linux(linux.clone())
             .with_secure_storage(storage.clone()),
     );
     let save = |id: &str, auth: &str| {
-        let bytes = serde_json::to_vec(&json!({"mcpServers":{"docs":{
-            "type":"http","url":url,"headers":{"Authorization":auth}
-        }}}))
+        let bytes = serde_json::to_vec(&json!({"mcpServers":{
+            "docs": {"type":"http","url":url,"headers":{"Authorization":auth}},
+            "broken": {"type":"http","url":"http://127.0.0.256/mcp"}
+        }}))
         .unwrap();
         rt.block_on(storage.store(
             "lingxi-bot-mcp",
@@ -3088,6 +3089,26 @@ fn bot_mcp_private_http_credentials_are_isolated_across_boot_refresh_and_removal
     verify(&first, Some("alpha"));
     verify(&second, Some("beta"));
     first.runtime().block_on(async {
+        let mut plugin = mobile_reload_test_config(&url);
+        plugin.name = "plugin:fixture:docs".into();
+        plugin.metadata.agent_source = Some(mcp::McpAgentSource::Plugin);
+        assert!(first.inner.mcp_registry.connect(plugin).await.is_err());
+        assert!(first
+            .inner
+            .mcp_registry
+            .get_config("plugin:fixture:docs")
+            .await
+            .is_some());
+        first
+            .submit(ClientCommand::RefreshListings {
+                which: vec![client::protocol::commands::ListingKindDto::Mcp],
+            })
+            .await
+            .unwrap();
+        assert!(drained(&listener).await.iter().any(|event| matches!(event,
+            Ev::McpServers { servers } if servers.iter().any(|server| server.name == "docs")
+                && servers.iter().all(|server| !server.name.starts_with("plugin:"))
+        )));
         first
             .submit(ClientCommand::McpAdmin {
                 command: serde_json::from_value(json!({"action":"get_snapshot"})).unwrap(),
@@ -3137,6 +3158,16 @@ fn bot_mcp_private_http_credentials_are_isolated_across_boot_refresh_and_removal
     refresh();
     verify(&first, None);
     verify(&second, Some("beta"));
+    // A removed mount used to prevent reconciliation entirely. A stale
+    // catalog must also be cleared when the workspace cannot be translated.
+    save(&one, "Bearer test-a");
+    refresh();
+    verify(&first, Some("alpha"));
+    rt.block_on(linux.configure_mounts(Vec::new())).unwrap();
+    assert!(first.current_mobile_config().is_err());
+    rt.block_on(storage.delete("lingxi-bot-mcp", &one)).unwrap();
+    refresh();
+    verify(&first, None);
 }
 
 #[test]

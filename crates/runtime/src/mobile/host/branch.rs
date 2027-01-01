@@ -276,7 +276,7 @@ impl MobileEngineHandle {
             recovery.as_ref(),
         )
         .map_err(|message| ClientError::Rejected { message })?;
-        let (messages, content) = if let Some(reply) = through_reply {
+        let (messages, mut content) = if let Some(reply) = through_reply {
             let (mut chain, _) =
                 session::jsonl::build_conversation_chain(&loaded, &source_uuid_text);
             let end = branch_reply_end(&chain, source_uuid, reply)
@@ -291,11 +291,45 @@ impl MobileEngineHandle {
                 std::borrow::Cow::Borrowed(source.as_str()),
             )
         };
+        // The branch writer stamps every copied message with target_cwd. A
+        // Bot must keep its admitted project root there and carry /cd in a
+        // relocation record, even if that move followed the selected reply.
+        let branch_root = if let Some(root) = self.firer_cfg.session_mcp_workspace.as_deref() {
+            if self.inner.session_cwd.project_root() != root
+                || !super::private_mcp::contains_workspace_path(root, std::path::Path::new(&cwd))
+            {
+                return Err(ClientError::Rejected {
+                    message: "fork: session does not belong to this Bot workspace".into(),
+                });
+            }
+            let root = root.to_str().ok_or_else(|| ClientError::Rejected {
+                message: "fork: invalid Bot workspace path".into(),
+            })?;
+            // Full forks normally already contain the correct relocation.
+            // Avoid copying an entire transcript just to repeat that record.
+            let last_move = loaded.relocated_cwds.get(&source_uuid_text);
+            if (root != cwd || last_move.is_some())
+                && (through_reply.is_some() || last_move != Some(&cwd))
+            {
+                let relocation = serde_json::json!({
+                    "type": "relocated", "sessionId": source_uuid_text, "relocatedCwd": cwd,
+                });
+                let captured = content.to_mut();
+                if !captured.ends_with('\n') {
+                    captured.push('\n');
+                }
+                captured.push_str(&relocation.to_string());
+                captured.push('\n');
+            }
+            root
+        } else {
+            cwd.as_str()
+        };
         let result = session::branch::create_branch_from_captured(
             session::branch::CapturedBranch {
                 lingxi_home: &self.lingxi_home,
-                source_cwd: &cwd,
-                target_cwd: &cwd,
+                source_cwd: branch_root,
+                target_cwd: branch_root,
                 source_session_id: source_uuid,
                 target_session_id: target_uuid,
                 source_content: &content,

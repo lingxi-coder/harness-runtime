@@ -5274,6 +5274,29 @@ impl MobileEngineHandle {
         ensure_mobile_session_identity(&self.inner.session_writer, session_id).await
     }
 
+    // clear_session has already published the new UUID and fixed mode.
+    // Moving that writer back to the Bot root also writes a relocation,
+    // so the mode-only startup check cannot create the empty draft for us.
+    async fn retarget_new_session_writer(
+        &self,
+        session_id: lingxi_core::types::SessionId,
+        anchor: bool,
+    ) -> Result<(), ClientError> {
+        let cwd = self.session_cwd();
+        self.retarget_session_writer(session_id, &cwd).await?;
+        if anchor {
+            self.inner
+                .session_writer
+                .append_mobile_empty_session(&session_id.as_uuid().to_string(), "新对话", &cwd)
+                .await
+                .map_err(|error| ClientError::Internal {
+                    message: format!("new session anchor failed: {error}"),
+                })?;
+            self.ensure_mobile_session_anchor().await?;
+        }
+        Ok(())
+    }
+
     async fn retarget_session_writer(
         &self,
         session_id: lingxi_core::types::SessionId,
@@ -9752,13 +9775,13 @@ impl MobileEngineHandle {
                     .map_err(|e| ClientError::Internal {
                         message: format!("clear_session failed: {e}"),
                     })?;
-                if let Some(logical) = requested_workspace {
+                if let Some(logical) = &requested_workspace {
                     self.change_workspace_inner(&logical.to_string_lossy())
                         .await?;
                 }
-                self.retarget_session_writer(
+                self.retarget_new_session_writer(
                     handle.current_session_id().await,
-                    &self.session_cwd(),
+                    requested_workspace.is_some(),
                 )
                 .await?;
                 self.event_sink.emit(ClientEvent::SessionEnded).await;
@@ -9879,20 +9902,8 @@ impl MobileEngineHandle {
                     .session_cwd
                     .restore_project_root(self.inner.session_cwd.cwd());
                 let new_session_id = handle.current_session_id().await;
-                self.retarget_session_writer(new_session_id, &self.session_cwd())
+                self.retarget_new_session_writer(new_session_id, true)
                     .await?;
-                self.inner
-                    .session_writer
-                    .append_mobile_empty_session(
-                        &new_session_id.as_uuid().to_string(),
-                        "新对话",
-                        &self.session_cwd(),
-                    )
-                    .await
-                    .map_err(|error| ClientError::Internal {
-                        message: format!("new session anchor failed: {error}"),
-                    })?;
-                self.ensure_mobile_session_anchor().await?;
                 if let Some(request) = requested_model {
                     self.switch_model_and_remember(request).await?;
                 }
@@ -11116,9 +11127,15 @@ impl MobileEngineHandle {
         after: &SlashAuthoritySnapshot,
     ) -> Result<(), ClientError> {
         if before.session_id != after.session_id {
-            self.retarget_session_writer(
+            // /clear (including /reset and /new) minted a new UUID inside
+            // the slash dispatcher. This command still owns the transition.
+            let requested_workspace = self.new_session_workspace(None)?;
+            if let Some(root) = &requested_workspace {
+                self.change_owned_workspace(&root.to_string_lossy()).await?;
+            }
+            self.retarget_new_session_writer(
                 self.inner.orchestrator.current_session_id().await,
-                &self.session_cwd(),
+                requested_workspace.is_some(),
             )
             .await?;
             self.event_sink.emit(ClientEvent::SessionEnded).await;
@@ -11216,6 +11233,18 @@ impl MobileEngineHandle {
                 self.reload_configured_mcp().await;
                 let mut live = handle.list_mcp_servers().await;
                 if self.firer_cfg.session_mcp_workspace.is_some() {
+                    // Refused plugin connections can still appear as failed
+                    // registry entries. Only expose this Bot's current list.
+                    let intents = self
+                        .inner
+                        .mcp_reload_generations
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    live.retain(|server| {
+                        intents
+                            .get(&server.name)
+                            .is_some_and(|intent| intent.desired.is_some())
+                    });
                     // Transport diagnostics may quote an endpoint or headers.
                     for server in &mut live {
                         if let lingxi_core::host::McpStatus::Error(reason) = &mut server.status {
@@ -11303,10 +11332,13 @@ impl MobileEngineHandle {
         } else {
             None
         };
-        let Ok(cfg) = self.current_mobile_config() else {
-            return;
+        let configured = match self.current_mobile_config() {
+            Ok(cfg) => private_mcp::configured_servers(&cfg, self.firer_platform.as_ref()).await,
+            // An unavailable mount must not let a revoked credential remain
+            // live or let a previous startup finish after this refresh.
+            Err(_) if self.firer_cfg.session_mcp_workspace.is_some() => Vec::new(),
+            Err(_) => return,
         };
-        let configured = private_mcp::configured_servers(&cfg, self.firer_platform.as_ref()).await;
         let desired: std::collections::HashMap<String, McpServerConfig> = configured
             .iter()
             .cloned()

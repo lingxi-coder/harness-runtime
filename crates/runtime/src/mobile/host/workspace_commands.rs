@@ -308,6 +308,12 @@ impl MobileEngineHandle {
                 message: "working directory can only change while the session is idle".into(),
             });
         }
+        self.change_owned_workspace(input).await
+    }
+
+    /// The caller has reserved the session transition (idle navigation or
+    /// the local slash command that just created a fresh session).
+    pub(super) async fn change_owned_workspace(&self, input: &str) -> Result<(), ClientError> {
         let (logical, host) = self.workspace_target(input)?;
         let (rules, roots) = self
             .inner
@@ -337,6 +343,17 @@ impl MobileEngineHandle {
                     ),
                 });
             }
+        }
+        // A native picker can move a never-persisted draft before its first
+        // user turn. Anchor it at the Bot root before recording the move.
+        // Resets to the root have already changed the active writer UUID.
+        if self
+            .firer_cfg
+            .session_mcp_workspace
+            .as_deref()
+            .is_some_and(|root| logical != root && self.inner.session_cwd.cwd() == root)
+        {
+            self.ensure_mobile_session_anchor().await?;
         }
         let mut trusted = self.inner.session_cwd.trusted_dirs();
         for path in [logical.clone(), host] {
@@ -788,7 +805,20 @@ mod tests {
 
     #[test]
     fn fork_session_receipt_uses_the_same_guest_namespace_as_resume() {
-        let (_temp, directories, cfg, platform) = fixture();
+        fork_and_resume_at_reply(false);
+    }
+
+    #[test]
+    fn private_mcp_fork_after_cd_keeps_bot_root_and_current_subdirectory() {
+        fork_and_resume_at_reply(true);
+    }
+
+    fn fork_and_resume_at_reply(bot: bool) {
+        let (_temp, directories, mut cfg, platform) = fixture();
+        if bot {
+            cfg.session_mcp_workspace = cfg.logical_cwd.clone();
+            std::fs::create_dir_all(cfg.cwd.join("notes")).unwrap();
+        }
         let handle = new_engine_with_streaming(
             cfg,
             platform,
@@ -822,10 +852,21 @@ mod tests {
                 .resume_workspace_session(id.clone(), initial.transcript_path)
                 .await
                 .unwrap();
+            if bot {
+                handle
+                    .change_workspace(format!("{}/notes", initial.cwd), id.clone())
+                    .await
+                    .unwrap();
+            }
+            let original = handle.workspace_state_snapshot();
+            let source = handle.inner.session_writer.active_path();
+            let before = std::fs::read(&source).unwrap();
             let path = handle
                 .branch_at_reply(id, reply.to_string(), super::super::SessionModeDto::Code)
                 .await
                 .unwrap();
+            assert_eq!(std::fs::read(&source).unwrap(), before);
+            assert_eq!(handle.workspace_state_snapshot(), original);
             assert!(Path::new(&path).starts_with(&directories.guest_home));
             let child = Path::new(&path)
                 .file_stem()
@@ -837,7 +878,10 @@ mod tests {
                 .resume_workspace_session(child, path.clone())
                 .await
                 .unwrap();
-            assert_eq!(handle.workspace_state_snapshot().transcript_path, path);
+            let resumed = handle.workspace_state_snapshot();
+            assert_eq!(resumed.transcript_path, path);
+            assert_eq!(resumed.project_root, original.project_root);
+            assert_eq!(resumed.cwd, original.cwd);
         });
     }
 
@@ -997,6 +1041,71 @@ mod tests {
             assert_ne!(before.session_id, after.session_id);
             assert_eq!(after.cwd, root);
             assert_eq!(after.project_root, root);
+        });
+    }
+
+    #[test]
+    fn private_mcp_empty_picker_move_and_slash_clear_preserve_bot_ownership() {
+        use client::protocol::commands::ClientCommand;
+        let (_temp, _, mut cfg, platform) = fixture();
+        let root = cfg.logical_cwd.as_ref().unwrap().display().to_string();
+        cfg.session_mcp_workspace = cfg.logical_cwd.clone();
+        std::fs::create_dir_all(cfg.cwd.join("notes")).unwrap();
+        let handle = new_engine_with_streaming(
+            cfg,
+            platform,
+            Arc::new(FakeListener::default()),
+            Arc::new(CollectingPermissionSink::default()),
+            None,
+        )
+        .unwrap();
+        let before = handle.workspace_state_snapshot();
+        handle.runtime().block_on(async {
+            let notes = format!("{root}/notes");
+            handle
+                .change_workspace(notes.clone(), before.session_id.clone())
+                .await
+                .unwrap();
+            let moved = handle.workspace_state_snapshot();
+            let draft = handle
+                .capture_workspace_session_source(&moved.session_id, &moved.transcript_path)
+                .await
+                .unwrap();
+            assert_eq!(draft.project_root, Path::new(&root));
+            assert_eq!(draft.logical_cwd, Path::new(&notes));
+
+            handle
+                .submit(ClientCommand::RunSlashCommand {
+                    raw: "/clear".into(),
+                    images: vec![],
+                    turn_id: Some(724),
+                })
+                .await
+                .unwrap();
+            let cleared = handle.workspace_state_snapshot();
+            assert_ne!(cleared.session_id, before.session_id);
+            assert_eq!(cleared.cwd, root);
+            assert_eq!(cleared.project_root, root);
+            let fresh = handle
+                .capture_workspace_session_source(&cleared.session_id, &cleared.transcript_path)
+                .await
+                .unwrap();
+            assert_eq!(fresh.project_root, Path::new(&root));
+            assert_eq!(fresh.logical_cwd, Path::new(&root));
+            handle
+                .resume_workspace_session(moved.session_id, moved.transcript_path)
+                .await
+                .unwrap();
+            assert_eq!(handle.workspace_state_snapshot().cwd, notes);
+            handle.submit(ClientCommand::ClearSession).await.unwrap();
+            let cleared = handle.workspace_state_snapshot();
+            assert_eq!(cleared.cwd, root);
+            let fresh = handle
+                .capture_workspace_session_source(&cleared.session_id, &cleared.transcript_path)
+                .await
+                .unwrap();
+            assert_eq!(fresh.project_root, Path::new(&root));
+            assert_eq!(fresh.logical_cwd, Path::new(&root));
         });
     }
 

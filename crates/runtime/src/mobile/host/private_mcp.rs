@@ -58,20 +58,19 @@ fn parse(bytes: &[u8]) -> Option<Vec<McpServerConfig>> {
                 return None;
             }
             let url = server.url;
-            let parsed = url::Url::parse(&url).ok()?;
-            let (_, authority) = url.split_once("://")?;
+            let (scheme, authority) = url.split_once("://")?;
             let host = authority.split(['/', '?', '#']).next()?;
+            // Keep the Bot's literal HTTP policy strict. A malformed host or
+            // port accepted by an older native editor is a connection error
+            // for that server only. The registry's connect_time_url_error()
+            // rejects it before dialing without dropping healthy siblings.
             if !valid_text(&url)
                 || url.chars().any(char::is_whitespace)
-                || url.contains('\\')
+                || url.contains(['\\', '#'])
+                || !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
                 || host.is_empty()
                 || host.contains('@')
-                || parsed.port() == Some(0)
-                || !matches!(parsed.scheme(), "http" | "https")
-                || !parsed.has_host()
-                || !parsed.username().is_empty()
-                || parsed.password().is_some()
-                || parsed.fragment().is_some()
+                || url::Url::parse(&url).is_ok_and(|parsed| parsed.port() == Some(0))
             {
                 return None;
             }
@@ -188,6 +187,28 @@ pub(super) async fn configured_servers(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn bot_mcp_one_bad_native_endpoint_does_not_drop_the_other_servers() {
+        for invalid in [
+            "http://127.0.0.256",
+            "https://[hello]/events",
+            "https://example.test:999999/mcp",
+            "http://4294967296",
+            "https://bad%20host.test",
+        ] {
+            let doc = json!({"mcpServers": {
+                "broken": {"type":"sse", "url":invalid},
+                "docs": {"type":"http", "url":"https://example.test/mcp"},
+            }});
+            let configs = parse(doc.to_string().as_bytes()).unwrap();
+            assert_eq!(configs.len(), 2);
+            assert_eq!(configs[0].name, "broken");
+            assert!(configs[0].connect_time_url_error().is_some());
+            assert_eq!(configs[1].name, "docs");
+            assert!(configs[1].connect_time_url_error().is_none());
+        }
+    }
 
     #[test]
     fn bot_mcp_only_accepts_literal_http_and_sse_servers() {
